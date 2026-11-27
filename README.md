@@ -15,7 +15,7 @@ Zig 製の極限最適化 3D ゲームエンジンの設計プロジェクト。
 | [docs/DESIGN.md](docs/DESIGN.md) | 全体設計: 言語選定、メモリ、ECS、ジョブ、フレーム構造、ロードマップ、確認事項 |
 | [docs/RENDERING.md](docs/RENDERING.md) | 描画設計: ティア構成(T0/T1/T2)、GI、影、負荷を削る原則、フレーム予算、検証基盤 |
 | [docs/ENGINE.md](docs/ENGINE.md) | エンジン基盤: RHI 自作、レンダーグラフ、シェーダ(Slang)、GPU リソース、AI 向け操作面 |
-| [docs/AUTHORING.md](docs/AUTHORING.md) | 将来構想: アーティスト向けシェーダグラフ、流体と FX、ImGui + HIG の UI |
+| [docs/AUTHORING.md](docs/AUTHORING.md) | 将来構想: アーティスト向けシェーダグラフ、流体と FX、ImGui UI(HIG の精神で、プロの深さとやさしさを両立) |
 
 読む順番は DESIGN → RENDERING → ENGINE → AUTHORING。
 
