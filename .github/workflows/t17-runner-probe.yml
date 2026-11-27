@@ -63,3 +63,29 @@ jobs:
         run: |
           zig fmt --check src/bvh src/core/math/bvh_core.zig build/bvh.zig build.zig
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check installed Vulkan SDK and full build
+        if: always()
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          if (-not $env:VULKAN_SDK -and (Test-Path 'C:\VulkanSDK')) {
+            $sdk = Get-ChildItem 'C:\VulkanSDK' -Directory | Where-Object { (Test-Path (Join-Path $_.FullName 'Bin\slangc.exe')) -and (Test-Path (Join-Path $_.FullName 'Bin\spirv-val.exe')) } | Sort-Object Name -Descending | Select-Object -First 1
+            if ($sdk) { $env:VULKAN_SDK = $sdk.FullName; $env:PATH = "$(Join-Path $sdk.FullName 'Bin');$env:PATH" }
+          }
+          Write-Host "SDK available: $([bool]$env:VULKAN_SDK)"
+          Write-Host "slangc available: $([bool](Get-Command slangc -ErrorAction SilentlyContinue))"
+          Write-Host "spirv-val available: $([bool](Get-Command spirv-val -ErrorAction SilentlyContinue))"
+          zig build -j4
+          $buildResult = $LASTEXITCODE
+          Write-Host "FULL_BUILD_EXIT=$buildResult"
+          zig build test -j4
+          $testResult = $LASTEXITCODE
+          Write-Host "FULL_TEST_EXIT=$testResult"
+          zig fmt --check src build.zig build
+          $fmtResult = $LASTEXITCODE
+          Write-Host "FULL_FMT_EXIT=$fmtResult"
+          if ($buildResult -ne 0 -or $testResult -ne 0 -or $fmtResult -ne 0) { exit 1 }
+          foreach ($step in @('smoke','smoke-gpu','gpu-test')) {
+            zig build $step -j4
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
