@@ -46,76 +46,82 @@ jobs:
           "VK_ADD_LAYER_PATH=$($manifest.DirectoryName)" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
           $bin | Out-File $env:GITHUB_PATH -Encoding utf8 -Append
           Write-Host "Vulkan SDK: $sdk"
+          Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion | Format-Table
 
-      - name: Locate Intel New Sponza assets
-        id: locate
+      - name: Build Kestrel (ReleaseFast)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          zig build -Doptimize=ReleaseFast -j4
+          Get-ChildItem 'zig-out\bin' | Select-Object Name,Length | Format-Table
+
+      - name: Run Intel New Sponza headless tests (4 shots + 1080p perf)
         shell: powershell
         run: |
           $ErrorActionPreference = 'Continue'
-          Write-Host "=== DRIVES ==="
-          Get-PSDrive -PSProvider FileSystem | Select-Object Name,Root,Used,Free | Format-Table
+          $base = 'C:/ProgramData/kenji/workspace/admin/Kestrel-Sponza-AO-20261128'
+          $body = "$base/main_sponza/NewSponza_Main_Yup_003.fbx"
+          $curtains = "$base/pkg_a_curtains/NewSponza_Curtains_FBX_YUp.fbx"
+          $tex1 = "$base/main_sponza/textures"
+          $tex2 = "$base/pkg_a_curtains/textures"
+          $cache = "$base/cache"
 
-          $roots = @(
-            'E:\KestrelAssets',
-            'D:\KestrelAssets',
-            'C:\KestrelAssets',
-            'C:\ProgramData\kenji\workspace',
-            'C:\Users'
-          ) | Where-Object { Test-Path $_ }
+          foreach ($p in @($body, $curtains, $tex1, $tex2)) {
+            if (-not (Test-Path $p)) { throw "Missing asset path: $p" }
+          }
+          New-Item -ItemType Directory -Force -Path $cache | Out-Null
+          New-Item -ItemType Directory -Force -Path 'zig-out/sponza-results' | Out-Null
 
-          $found = $null
-          foreach ($r in $roots) {
-            $hit = Get-ChildItem -LiteralPath $r -Recurse -Depth 4 -Filter 'New_Sponza_001.fbx' -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($hit) {
-              $found = Split-Path -Parent (Split-Path -Parent $hit.FullName)
-              Write-Host "FOUND New_Sponza_001.fbx at: $($hit.FullName)"
-              break
+          $exe = (Get-ChildItem 'zig-out/bin/*.exe' | Where-Object { $_.Name -like 'kestrel*' } | Select-Object -First 1).FullName
+          if (-not $exe) { throw 'kestrel executable not found in zig-out/bin' }
+          Write-Host "Executable: $exe"
+
+          $shots = @(
+            @{ name = 'courtyard'; eye = '-11,1.7,0'; target = '4,3,0'; fov = '58'; w = '1920'; h = '1080'; frames = '16' },
+            @{ name = 'gallery';   eye = '-9,1.6,-4'; target = '10,2,-4'; fov = '56'; w = '960'; h = '540'; frames = '8' },
+            @{ name = 'curtains';  eye = '-3,3.2,-2'; target = '0,3,-4'; fov = '57'; w = '960'; h = '540'; frames = '8' },
+            @{ name = 'overhead';  eye = '-4,10,0';   target = '4,0,0'; fov = '65'; w = '960'; h = '540'; frames = '8' }
+          )
+
+          $failed = 0
+          foreach ($s in $shots) {
+            Write-Host "================ SHOT: $($s.name) ($($s.w)x$($s.h), $($s.frames) frames) ================"
+            $argsList = @(
+              '--headless', '--smoke-gpu', '--scene', 'model',
+              '--frames', $s.frames, '--width', $s.w, '--height', $s.h,
+              '--check-zero-alloc', '--check-no-sync-pipeline',
+              '--model', $body, '--model', $curtains,
+              '--two-sided', '--compress', 'bc', '--asset-cache', $cache,
+              '--texture-dir', $tex1, '--texture-dir', $tex2,
+              '--camera-eye', $s.eye, '--camera-target', $s.target, '--camera-fov', $s.fov,
+              '--shadow-distance', '44', '--sun-elevation', '65', '--sun-azimuth', '105',
+              '--screenshot', "zig-out/sponza-results/sponza-$($s.name).png"
+            )
+            if ($s.name -eq 'courtyard') {
+              $argsList += @('--metrics-out', 'zig-out/sponza-results/metrics-courtyard-1080p')
             }
+            & $exe @argsList
+            $code = $LASTEXITCODE
+            Write-Host "SHOT_$($s.name)_EXIT=$code"
+            if ($code -ne 0) { $failed++ }
           }
 
-          if ($found) {
-            $foundFwd = $found -replace '\\','/'
-            Write-Host "SPONZA_DIR=$foundFwd"
-            "sponza_dir=$foundFwd" | Out-File $env:GITHUB_OUTPUT -Encoding utf8 -Append
-            Get-ChildItem -LiteralPath $found | Select-Object Name,Mode | Format-Table
-          } else {
-            Write-Host "New_Sponza_001.fbx NOT FOUND in standard locations."
-            if (Test-Path 'C:\ProgramData\kenji\workspace') {
-              Write-Host "=== kenji workspace top-level ==="
-              Get-ChildItem 'C:\ProgramData\kenji\workspace' -Depth 2 -ErrorAction SilentlyContinue | Select-Object FullName | Format-Table -AutoSize
-            }
-          }
-
-      - name: Run Kestrel Sponza gpu-test (headless)
-        if: steps.locate.outputs.sponza_dir != ''
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Continue'
-          $dir = '${{ steps.locate.outputs.sponza_dir }}'
-          Write-Host "Running: zig build gpu-test -Dsponza-dir=$dir -j4"
-          zig build gpu-test "-Dsponza-dir=$dir" -j4
-          $code = $LASTEXITCODE
-          Write-Host "SPONZA_GPU_TEST_EXIT=$code"
-          if (Test-Path 'zig-out/metrics-sponza-gpu-test') {
-            Write-Host "=== METRICS FILES ==="
-            Get-ChildItem 'zig-out/metrics-sponza-gpu-test' -Recurse -File | ForEach-Object {
-              Write-Host "--- $($_.FullName) ---"
+          if (Test-Path 'zig-out/sponza-results/metrics-courtyard-1080p') {
+            Write-Host "================ COURTYARD 1080p METRICS ================"
+            Get-ChildItem 'zig-out/sponza-results/metrics-courtyard-1080p' -Recurse -File | ForEach-Object {
+              Write-Host "--- $($_.Name) ---"
               Get-Content $_.FullName | Select-Object -First 120
             }
           }
-          if (Test-Path 'zig-out') {
-            Write-Host "=== SCREENSHOTS ==="
-            Get-ChildItem 'zig-out' -Filter 'sponza-*.png' | Select-Object Name,Length | Format-Table
-          }
-          exit $code
+          Write-Host "================ OUTPUT FILES ================"
+          Get-ChildItem 'zig-out/sponza-results' -Recurse -File | Select-Object Name,Length | Format-Table
+          exit $failed
 
       - name: Upload Sponza screenshots and metrics
-        if: always() && steps.locate.outputs.sponza_dir != ''
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: sponza-gpu-test-results
-          path: |
-            zig-out/sponza-*.png
-            zig-out/metrics-sponza-gpu-test*
+          path: zig-out/sponza-results
           if-no-files-found: warn
           retention-days: 3
