@@ -80,7 +80,7 @@ pub const Scene = union(SceneKind) {
             .width = extent.width,
             .height = extent.height,
             .format = .d32_float,
-            .usage = .{ .depth_stencil_attachment = true },
+            .usage = .{ .depth_stencil_attachment = true, .sampled = true },
             .name = "Reversed-Z depth",
         } });
         switch (self.*) {

@@ -99,6 +99,7 @@ pub const ScenePush = extern struct {
     material_id: u32 = 0,
     debug_view: u32 = 0,
     vertex_base: u32 = 0,
+    gtao_image: u32 = 0xffffffff,
 };
 pub const LightingFrame = extern struct {
     environment: Address([4]f32),
@@ -133,6 +134,15 @@ pub const AtmospherePush = extern struct {
     padding: u32 = 0,
 };
 pub const DfgPush = extern struct { destination: Address([2]f32) };
+pub const GtaoPush = extern struct {
+    vp: Matrix,
+    frame: Address(LightingFrame),
+    depth_image: u32,
+    source_image: u32,
+    destination_image: u32,
+    padding: u32 = 0,
+    size: Extent,
+};
 pub const ExposurePush = extern struct {
     histogram: Address(u32),
     adapted: Address([2]f32) = .{ .value = 0 },
@@ -160,6 +170,7 @@ pub const types = .{
     Vertex,       Instance,    CubePush,     Extent,    PostPush, Matrix,   SurfaceMap,    Surface,      Placement,
     Punctual,     DebugVertex, SceneStreams, ScenePush, DfgPush,  TonePush, LightingFrame, AerialSample, AtmospherePush,
     ExposurePush,
+    GtaoPush,
 };
 
 pub fn name(comptime T: type) []const u8 {

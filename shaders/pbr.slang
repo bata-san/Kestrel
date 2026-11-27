@@ -101,6 +101,26 @@ float3 irradiance(Punctual light, float3 world, out float3 l)
     return light.color * (light.intensity * attenuation);
 }
 
+float3 octDecodeGtao(float2 e)
+{
+    float3 v = float3(e.x, e.y, 1 - abs(e.x) - abs(e.y));
+    if (v.z < 0)
+    {
+        float2 s = float2(v.x >= 0 ? 1 : -1, v.y >= 0 ? 1 : -1);
+        v.xy = (1 - abs(v.yx)) * s;
+    }
+    return normalize(v);
+}
+
+// Jimenez et al. (2016) multi-bounce indirect diffuse occlusion approximation.
+float3 multiBounceAo(float vis, float3 albedo)
+{
+    float3 a =  2.0404 * albedo - 0.3324;
+    float3 b = -4.7951 * albedo + 0.6417;
+    float3 c =  2.7552 * albedo + 0.6903;
+    return max(vis, ((vis * a + b) * vis + c) * vis);
+}
+
 uint cascadeFor(LightingFrame* frame, float3 world)
 {
     float z = dot(world - frame->eye, frame->view_direction);
@@ -221,19 +241,51 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
     LightingFrame* frame = push.frame;
     float4* environment = frame->environment;
     uint cascade = cascadeFor(frame, input.world);
-    float visibility = frame->sun.y > 0 ? sunVisibility(cascade, input.world, geometricNormal) : 1;
+    float visibility = 1;
+    if (frame->sun.y > 0)
+    {
+        visibility = sunVisibility(cascade, input.world, geometricNormal);
+        // Smooth cascade transition blend (inspired by nagakagachi/sample_project df_light_pass_ps).
+        if (cascade < 3)
+        {
+            float z = dot(input.world - frame->eye, frame->view_direction);
+            float splitNear = cascade == 0 ? 0.0 : (cascade == 1 ? frame->splits.x : frame->splits.y);
+            float splitFar = cascade == 0 ? frame->splits.x : (cascade == 1 ? frame->splits.y : frame->splits.z);
+            float blendBand = max((splitFar - splitNear) * 0.12, 0.5);
+            float blendT = saturate((z - (splitFar - blendBand)) / blendBand);
+            if (blendT > 0.001)
+                visibility = lerp(visibility, sunVisibility(cascade + 1, input.world, geometricNormal), blendT);
+        }
+    }
     if (push.debug_view == 9)
     {
         const float3 colors[5] = { float3(1, 0.23, 0.21), float3(0.22, 1, 0.3),
             float3(0.26, 0.43, 1), float3(1, 0.77, 0.22), float3(0.35) };
         return float4(colors[cascade] * lerp(0.33, 0.9, visibility), alpha);
     }
-    float3 ambientDiffuse = sampleDiffuse(environment, n) * hdrUnit * diffuse * (1 - f0);
-    float3 ambientSpecular = sampleSpecular(environment, reflect(-v, n), rough) * hdrUnit *
+
+    float gtaoVis = 1.0;
+    float contactShadow = 1.0;
+    float3 bentN = n;
+    if (surface.alpha != 2 && push.gtao_image != 0xffffffff)
+    {
+        float4 gtaoData = sampledImages[push.gtao_image].Load(int3(int2(input.clip.xy), 0));
+        gtaoVis = saturate(gtaoData.z);
+        contactShadow = saturate(gtaoData.w);
+        float3 worldBent = octDecodeGtao(gtaoData.xy);
+        // Blend shading normal toward bent normal proportional to occlusion so fine normal-map detail stays sharp.
+        bentN = normalize(lerp(n, worldBent, saturate(1.0 - gtaoVis) * 0.75));
+    }
+
+    float combinedAo = ao * gtaoVis;
+    float3 diffuseAo = multiBounceAo(combinedAo, base.rgb);
+    float3 ambientDiffuse = sampleDiffuse(environment, bentN) * hdrUnit * diffuse * (1 - f0);
+    float3 specDir = normalize(lerp(reflect(-v, n), bentN, rough * (1.0 - gtaoVis) * 0.5));
+    float3 ambientSpecular = sampleSpecular(environment, specDir, rough) * hdrUnit *
         (f0 * dfg.x + dfg.y) * compensation;
-    float specOcclusion = saturate(pow(nv + ao, exp2(-16 * rough - 1)) - 1 + ao);
-    float3 result = emission + ao * ambientDiffuse + specOcclusion * ambientSpecular;
-    result += directBrdf(environment[9].rgb * visibility, frame->sun, n, v, nv, a2, f0, diffuse, compensation);
+    float specOcclusion = saturate(pow(nv + combinedAo, exp2(-16 * rough - 1)) - 1 + combinedAo);
+    float3 result = emission + diffuseAo * ambientDiffuse + specOcclusion * ambientSpecular;
+    result += directBrdf(environment[9].rgb * (visibility * contactShadow), frame->sun, n, v, nv, a2, f0, diffuse, compensation);
     for (uint i = 0; i < push.streams->light_count; ++i)
     {
         float3 l;

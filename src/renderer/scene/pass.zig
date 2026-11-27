@@ -7,6 +7,7 @@ const pipelines = @import("../shader_pipelines.zig");
 const atmosphere = @import("atmosphere.zig");
 const exposure = @import("exposure.zig");
 const shadows = @import("shadows.zig");
+const gtao = @import("gtao.zig");
 const Post = @import("../graph10.zig").Post;
 const Arena = @import("core").memory.Arena;
 
@@ -193,6 +194,7 @@ pub const Pass = struct {
         environment: rg.Ref(.graphics_storage_read),
         aerial: rg.Ref(.graphics_storage_read),
         shadow_maps: [shadows.count]rg.Ref(.fragment_sampled),
+        gtao_map: rg.Ref(.fragment_sampled),
         color: rg.Ref(.color_load),
     };
     const LineBindings = struct {
@@ -255,6 +257,7 @@ pub const Pass = struct {
             .indices = indices.bind(.vertex_index_storage_read),
             .depth = depth.bind(.depth_output),
         }, frame, recordDepth);
+        const gtao_tex = try gtao.add(builder, extent, depth, air.frame, self.view, self.pipelines);
         try atmosphere.addSky(builder, air, hdr, depth, self.view, extent, self.pipelines.get("sky_draw"));
         const color: ColorBindings = .{
             .scene = scene.bind(.graphics_storage_read),
@@ -265,6 +268,7 @@ pub const Pass = struct {
             .environment = air.environment.bind(.graphics_storage_read),
             .aerial = air.aerial.bind(.graphics_storage_read),
             .shadow_maps = shadow_maps,
+            .gtao_map = gtao_tex.bind(.fragment_sampled),
             .color = hdr.bind(.color_load),
         };
         try builder.addPass("Forward opaque", color, ColorFrame{ .frame = frame, .blend = false }, recordColor);
@@ -353,6 +357,7 @@ pub const Pass = struct {
         push.dfg.value = try rhi.bufferDeviceAddress(ctx.buffer(.dfg, 0));
         push.frame.value = try rhi.bufferDeviceAddress(ctx.buffer(.lighting, 0));
         for (&push.shadows, 0..) |*slot, i| slot.* = ctx.image(.shadow_maps, i).sampled.?;
+        push.gtao_image = ctx.image(.gtao_map, 0).sampled.?;
         const pipeline = if (draw.blend) frame.pass.pipelines.get("pbr_blend") else frame.pass.pipelines.get("pbr_opaque");
         try drawGeometry(ctx.cmd, frame, ctx.buffer(.indices, 0), push, pipeline, draw.blend);
         try rhi.endRendering(ctx.cmd);
