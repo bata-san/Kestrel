@@ -1,0 +1,4 @@
+# Keep LF everywhere so zig fmt passes regardless of core.autocrlf.
+* text=auto eol=lf
+*.png binary
+*.spv binary
