@@ -84,6 +84,15 @@ pub const signalSemaphore = objects.signalSemaphore;
 pub const updateBuffer = @import("commands.zig").updateBuffer;
 pub const bufferDeviceAddress = objects.bufferDeviceAddress;
 pub const readBuffer = objects.readBuffer;
+pub const AliasHeap = objects.AliasHeap;
+pub const AliasHeapDesc = objects.AliasHeapDesc;
+pub const MemoryRequirements = objects.MemoryRequirements;
+pub const textureRequirements = objects.textureRequirements;
+pub const bufferRequirements = objects.bufferRequirements;
+pub const createAliasHeap = objects.createAliasHeap;
+pub const destroyAliasHeap = objects.destroyAliasHeap;
+pub const createPlacedBuffer = objects.createPlacedBuffer;
+pub const createPlacedTexture = objects.createPlacedTexture;
 
 pub const Stage = commands.Stage;
 pub const Access = commands.Access;
@@ -210,6 +219,24 @@ pub const TimestampPool = @import("timestamps.zig").Pool;
 pub const timestampFrameSlot = @import("timestamps.zig").frameSlot;
 
 pub const MemoryStats = @import("memory/root.zig").Stats;
+
+pub const TransientMemory = core.metrics.TransientMemory;
+
+/// Record the render graph's transient memory for `--metrics-out` and log it. Call outside frames.
+pub fn reportTransientMemory(stats: TransientMemory) void {
+    core.metrics.transient_memory = stats;
+    core.log.write(.info, .rendergraph, .{
+        .event = .transient_memory,
+        .aliasing = stats.aliasing,
+        .resources = stats.resources,
+        .aliased_resources = stats.aliased_resources,
+        .heaps = stats.heaps,
+        .unaliased_bytes = stats.unaliased_bytes,
+        .aliased_bytes = stats.aliased_bytes,
+        .allocated_bytes = stats.allocated_bytes,
+        .reduction_percent = stats.reduction_percent,
+    });
+}
 
 pub fn memoryStats() !MemoryStats {
     const ctx = try context.get();

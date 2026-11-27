@@ -10,6 +10,8 @@ const max_blocks = 128;
 const nodes_per_block = 2048;
 
 pub const Placement = enum(u32) { device, readback, staging, upload };
+/// Marks a resource bound inside a heap owned by another object. Releasing it frees nothing.
+pub const placed_block = std.math.maxInt(u32);
 pub const Allocation = extern struct {
     handle: vk.VkDeviceMemory = null,
     offset: u64 = 0,
@@ -138,7 +140,34 @@ pub const Allocator = struct {
         return .{ .handle = handle, .offset = range.offset, .block = @intCast(i), .node = range.id };
     }
 
+    /// Reserve one dedicated device-local block whose ranges the caller assigns to placed resources.
+    pub fn allocateHeap(self: *Allocator, device: *const Device, size: u64, type_bits: u32, name: [*:0]const u8) !Allocation {
+        if (size == 0) return error.InvalidHeapSize;
+        const req: vk.VkMemoryRequirements = .{ .size = size, .alignment = 1, .memoryTypeBits = type_bits };
+        const index = try memoryType(device, req, .device);
+        const i = for (self.blocks, 0..) |block, i| {
+            if (block.handle == null) break i;
+        } else return error.GpuMemoryBlockCapacityExceeded;
+        const info: vk.VkMemoryAllocateInfo = .{
+            .sType = vk.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+            .allocationSize = size,
+            .memoryTypeIndex = index,
+        };
+        var handle: vk.VkDeviceMemory = null;
+        const d = &device.dispatch;
+        try check(d.vkAllocateMemory(device.handle, &info, null, &handle), "vkAllocateMemory");
+        errdefer d.vkFreeMemory(device.handle, handle, null);
+        try device.setDebugName(vk.VK_OBJECT_TYPE_DEVICE_MEMORY, @intFromPtr(handle), name);
+        self.blocks[i] = .{ .handle = handle, .size = size, .type_index = index, .dedicated = true };
+        return .{ .handle = handle, .block = @intCast(i) };
+    }
+
+    pub fn typeIndex(self: *const Allocator, allocation: Allocation) u32 {
+        return self.blocks[allocation.block].type_index;
+    }
+
     pub fn release(self: *Allocator, device: *const Device, allocation: Allocation) void {
+        if (allocation.block == placed_block) return;
         const block = &self.blocks[allocation.block];
         if (block.dedicated) {
             destroyBlock(device, block);
@@ -156,6 +185,7 @@ pub const Allocator = struct {
     }
 
     pub fn mapped(self: *const Allocator, allocation: Allocation) ?[*]u8 {
+        if (allocation.block == placed_block) return null;
         const base = self.blocks[allocation.block].mapped orelse return null;
         return base + @as(usize, @intCast(allocation.offset));
     }
