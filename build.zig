@@ -50,5 +50,7 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(executable);
 
     const run_step = b.step("run", "Run Kestrel");
-    run_step.dependOn(&b.addRunArtifact(executable).step);
+    const run = b.addRunArtifact(executable);
+    if (b.args) |args| run.addArgs(args);
+    run_step.dependOn(&run.step);
 }
