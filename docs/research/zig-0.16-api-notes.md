@@ -8,7 +8,7 @@
 - **`extern` 文脈での暗黙バッキング型禁止**: 0.16.0 では、バッキング型・タグ型を明示しない `packed struct` / `packed union` / `enum` を `extern` 文脈で使うとコンパイルエラーになる(`docs/ENGINE.md` §2.9 の Vulkan ビットフラグ定義、`docs/DESIGN.md` §3 の C ABI 境界に直接影響)。
 - **`std.ArrayList` の Unmanaged 化と `Allocator.VTable` の 4 関数化**: `std.ArrayList(T)` 自体が Unmanaged になり(`append(gpa, item)` / `.empty`)、`Allocator.VTable` は `remap` を含む 4 関数・`std.mem.Alignment` 引数になっている(`docs/DESIGN.md` §3.1 の自作アリーナと `src/core/` 実装に直接影響)。
 - **`std.fs` / `std.Thread` 同期プリミティブの `std.Io` 統合と `os.windows` の NtDll 移行**: `std.fs` は 21 行の非推奨エイリアス群のみになり、`Mutex` / `Condition` / `WaitGroup` 等も `std.Io` へ移動、`std.os.windows` は `ntdll` ベースへ移行した(`docs/DESIGN.md` §1.3 と `AGENTS.md` の「`std` の I/O・スレッド・Windows API に依存せず `src/platform/` に自前実装する」方針の正当性を裏付け)。
-- **Windows エントリポイント**: libc をリンクしない Windows 実行ファイルでは `pub fn main() !void` を書くだけで `wWinMainCRTStartup` が自動エクスポートされ、`WinMain` の定義はコンパイルエラーになる。GUI アプリ化は `build.zig` で `exe.subsystem = .windows;` を指定する(`docs/DESIGN.md` §6 の Win32 プラットフォーム層に影響)。
+- **Windows エントリポイント**: libc をリンクしない Windows 実行ファイルでは `pub fn main() !void` を書くだけで `wWinMainCRTStartup` が自動エクスポートされ、`WinMain` の定義はコンパイルエラーになる。**既定はコンソールサブシステムのまま維持**(標準出力ログ・CI 読み取りのため)し、配布用ビルドのみ `exe.subsystem = .windows;` に切り替える(`docs/DESIGN.md` §6 の Win32 プラットフォーム層に影響)。
 
 ---
 
@@ -70,7 +70,8 @@ pub fn build(b: *std.Build) void {
         .name = "kestrel",
         .root_module = app_mod,
     });
-    exe.subsystem = .windows; // std.zig.Subsystem (旧 .Windows は非推奨エイリアス)
+    // 注意: exe.subsystem は既定(コンソール)のままにする。Kestrel はログを標準出力に書き CI でも読むため、
+    // ここで .windows を設定するとログが見えなくなる。配布用ビルドのみオプションで .windows に切り替える。
     b.installArtifact(exe);
 
     const core_tests = b.addTest(.{ .root_module = core_mod });
@@ -189,10 +190,26 @@ pub const BumpArena = struct {
 |---|---|---|---|---|
 | `std.fs` | `std.fs.cwd()`, `std.fs.Dir`, `std.fs.File`, `openFileAbsolute`, `getAppDataDir` | `lib/std/fs.zig` は 21 行のみに縮小(`path`/`max_path_bytes` 等も非推奨)。本体は `std.Io.Dir` / `std.Io.File` へ移動、`getAppDataDir` は削除 | 使わず `src/platform/` の Win32 API を使う | `std ソースで確認`: [lib/std/fs.zig#L1-L21](https://codeberg.org/ziglang/zig/src/tag/0.16.0/lib/std/fs.zig#L1-L21), [Release Notes](https://ziglang.org/download/0.16.0/release-notes.html#fsgetAppDataDir-Removed) |
 | `std.io` | `std.io.GenericReader`, `AnyReader`, `FixedBufferStream`, `std.io.getStdOut()` | `std.io` → `std.Io` に改名し旧 Reader/Writer/FixedBufferStream を削除(`std.Io.Reader.fixed` / `std.Io.Writer.fixed` へ) | メモリバッファ上の整形以外で `std.Io` を使わない | [Release Notes (`Io: delete GenericReader...`)](https://ziglang.org/download/0.16.0/release-notes.html#Io-delete-GenericReader-AnyReader-FixedBufferStream) |
-| `std.Thread` | `std.Thread.Pool`, `Mutex`, `Condition`, `RwLock`, `ResetEvent`, `Semaphore`, `WaitGroup`, `Futex`, `std.once` | `Pool` と `std.once` は削除。同期プリミティブ 7 種はすべて `std.Io.*` へ移動。残存する `Thread.setName(self, io, name)` も `io: std.Io` を要求 | スレッド・同期は `src/platform/` で Win32 API(または `std.atomic`)を直接使う | `std ソースで確認`: [lib/std/Thread.zig#L16-L380](https://codeberg.org/ziglang/zig/src/tag/0.16.0/lib/std/Thread.zig#L16-L380), [Thread.Pool Removed](https://ziglang.org/download/0.16.0/release-notes.html#ThreadPool-Removed), [Sync Primitives](https://ziglang.org/download/0.16.0/release-notes.html#Sync-Primitives) |
+| `std.Thread` | `std.Thread.Pool`, `Mutex`, `Condition`, `RwLock`, `ResetEvent`, `Semaphore`, `WaitGroup`, `Futex`, `std.once` | `Pool` と `std.once` は削除。同期プリミティブ 7 種は `std.Io` へ移動(一部は改名・関数化。下表参照)。残存する `Thread.setName(self, io, name)` も `io: std.Io` を要求 | スレッド・同期は `src/platform/` で Win32 API(または `std.atomic`)を直接使う | `std ソースで確認`: [lib/std/Thread.zig#L16-L380](https://codeberg.org/ziglang/zig/src/tag/0.16.0/lib/std/Thread.zig#L16-L380), [lib/std/Io.zig#L1552-L1576](https://codeberg.org/ziglang/zig/src/tag/0.16.0/lib/std/Io.zig#L1552-L1576), [Sync Primitives](https://ziglang.org/download/0.16.0/release-notes.html#Sync-Primitives) |
 | `std.posix` | 中間ラッパ全般(`mlock*` 等)、`PROT.READ \| PROT.WRITE` | 大半の中間関数を削除(`std.Io` か `std.posix.system` へ二分化)。`mlock*` は `std.process.lockMemory*` へ移動、`PROT` は構造体フラグ化 | Windows 向けでは使わない。将来 Linux 層でも `std.posix` の中間層には依存しない | [posix and os.windows removals](https://ziglang.org/download/0.16.0/release-notes.html#posix-and-oswindows-removals), [Memory Locking](https://ziglang.org/download/0.16.0/release-notes.html#Memory-Locking-and-Protection-API-Moved-to-process) |
 | `std.os.windows` | `kernel32` ベースの各種ラッパ、`ws2_32.dll` 依存 API | 標準ライブラリ全体が `ntdll` 直接呼び出しに移行し、多くの中間ラッパを削除(`kernel32` 残存は `CreateProcessW` のみ) | `std.os.windows` に依存せず、`src/platform/` で必要な Win32 関数を `extern "kernel32"` / `"user32"` で自前宣言する | [Completed Migration to NtDll](https://ziglang.org/download/0.16.0/release-notes.html#Completed-Migration-to-NtDll), [Windows Networking](https://ziglang.org/download/0.16.0/release-notes.html#Windows-Networking-Without-ws2_32dll) |
 | `std.process` / `std.os` | `std.os.environ`, `std.process.getCwd`, `std.process.getCwdAlloc` | `std.os.environ` 削除(グローバル環境変数廃止)。`getCwd*` は `std.process.currentPath*(io, ...)` に改名 | 必要なら `src/platform/` で Win32 API を呼ぶか `Init.Minimal` を受け取る | [Environment Variables](https://ziglang.org/download/0.16.0/release-notes.html#Environment-Variables-and-Process-Arguments-Become-Non-Global), [Current Directory API Renamed](https://ziglang.org/download/0.16.0/release-notes.html#Current-Directory-API-Renamed) |
+
+#### 同期プリミティブの旧名 → 0.16.0 対応表(`std ソースで確認`)
+
+リリースノートでは `std.Thread.Futex` → `std.Io.Futex` と記載されている箇所があるが、0.16.0 の `lib/std/Io.zig` 実ソースでは `Io` のメソッド群(`futexWait` / `futexWake` 等)になっている点に注意(確認日: 2026-11-27)。
+
+| 旧 API (0.11〜0.15) | 0.16.0 での移行先 / 状態 | 変化の種類 | 出典 |
+|---|---|---|---|
+| `std.Thread.Mutex` | `std.Io.Mutex` | 名前空間移動(同名) | [Sync Primitives](https://ziglang.org/download/0.16.0/release-notes.html#Sync-Primitives) |
+| `std.Thread.Condition` | `std.Io.Condition` | 名前空間移動(同名) | [Sync Primitives](https://ziglang.org/download/0.16.0/release-notes.html#Sync-Primitives) |
+| `std.Thread.RwLock` | `std.Io.RwLock` | 名前空間移動(同名) | [Sync Primitives](https://ziglang.org/download/0.16.0/release-notes.html#Sync-Primitives) |
+| `std.Thread.Semaphore` | `std.Io.Semaphore` | 名前空間移動(同名) | [Sync Primitives](https://ziglang.org/download/0.16.0/release-notes.html#Sync-Primitives) |
+| `std.Thread.WaitGroup` | **`std.Io.Group`** | 移動 + **改名** | [Sync Primitives](https://ziglang.org/download/0.16.0/release-notes.html#Sync-Primitives) |
+| `std.Thread.ResetEvent` | **`std.Io.Event`** | 移動 + **改名** | [Sync Primitives](https://ziglang.org/download/0.16.0/release-notes.html#Sync-Primitives) |
+| `std.Thread.Futex` | **`io.futexWait` / `io.futexWaitTimeout` / `io.futexWaitUncancelable` / `io.futexWake`** | 移動 + **関数化** | `std ソースで確認`: [lib/std/Io.zig#L1552-L1576](https://codeberg.org/ziglang/zig/src/tag/0.16.0/lib/std/Io.zig#L1552-L1576) |
+| `std.Thread.Pool` | **削除**(`std.Io.Group.async` 等で代替) | 削除 | [Thread.Pool Removed](https://ziglang.org/download/0.16.0/release-notes.html#ThreadPool-Removed) |
+| `std.once` | **削除** | 削除 | [Sync Primitives](https://ziglang.org/download/0.16.0/release-notes.html#Sync-Primitives) |
 
 ---
 
@@ -273,8 +290,9 @@ pub fn wndProc(hwnd: *anyopaque, msg: u32, wparam: usize, lparam: isize) callcon
    - `main` の引数は「引数なし `pub fn main() !void`」「最小限の `pub fn main(init: std.process.Init.Minimal) !void`」「フル装備の `pub fn main(init: std.process.Init) !void`」の 3 形式が受理される(`start.zig` L696-L702)。Kestrel のように自前アロケータ・自前プラットフォーム層を使う場合は、不要な `DebugAllocator` や `Io.Threaded` を起動しない **`pub fn main() !void`** または **`pub fn main(init: std.process.Init.Minimal) !void`** が適している。
 2. **`WinMain` は定義するとコンパイルエラー**:
    - `start.zig` L45 に `@compileError("WinMain not supported; declare wWinMain or main instead");` と明記されている。
-3. **コンソールを出さない GUI アプリ化**:
-   - `build.zig` で `exe.subsystem = .windows;` を指定するだけでよい(`std ソースで確認`: [lib/std/Build/Step/Compile.zig#L181](https://codeberg.org/ziglang/zig/src/tag/0.16.0/lib/std/Build/Step/Compile.zig#L181)、確認日: 2026-11-27)。`hInstance` が必要な場合は `GetModuleHandleW(null)` で取得できる。
+3. **サブシステムの扱い(重要)**:
+   - **開発・CI ビルドでは `exe.subsystem` を指定せず、既定(コンソール)のままにする**。Kestrel はログを標準出力に書き CI でもそれを読むため、既定で `.windows` にすると標準出力が見えなくなる。
+   - **配布用ビルドのみ** `build.zig` のオプション等で `exe.subsystem = .windows;`(`std.zig.Subsystem`、旧 `.Windows` は非推奨エイリアス)へ切り替える(`std ソースで確認`: [lib/std/Build/Step/Compile.zig#L181](https://codeberg.org/ziglang/zig/src/tag/0.16.0/lib/std/Build/Step/Compile.zig#L181)、確認日: 2026-11-27)。`hInstance` が必要な場合は `GetModuleHandleW(null)` で取得できる。
 
 ---
 
