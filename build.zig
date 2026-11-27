@@ -15,6 +15,7 @@ const gpu_types = @import("src/renderer/gpu_types.zig");
 const modules = [_]struct { name: []const u8, path: []const u8 }{
     .{ .name = "platform", .path = "src/platform/root.zig" },
     .{ .name = "core", .path = "src/core/root.zig" },
+    .{ .name = "bvh", .path = "src/bvh/root.zig" },
     .{ .name = "asset", .path = "src/asset/root.zig" },
     .{ .name = "rhi", .path = "src/rhi/root.zig" },
     .{ .name = "rendergraph", .path = "src/rendergraph/root.zig" },
@@ -31,6 +32,7 @@ pub fn build(b: *std.Build) void {
     } });
     const optimize = b.standardOptimizeOption(.{});
     const test_step = b.step("test", "Run all module unit tests");
+    @import("build/bvh.zig").addTests(b, optimize);
     const build_options = b.addOptions();
     build_options.addOption(bool, "tracy", b.option(bool, "tracy", "Reserve the Tracy backend switch") orelse false);
     const update_golden = b.option(bool, "update-golden", "Update golden hashes during gpu-test") orelse false;
@@ -77,7 +79,8 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         });
         for (modules[0..index], built_modules[0..index]) |lower, lower_module| {
-            if (!std.mem.eql(u8, entry.name, "rendergraph") or std.mem.eql(u8, lower.name, "rhi"))
+            if ((!std.mem.eql(u8, entry.name, "rendergraph") or std.mem.eql(u8, lower.name, "rhi")) and
+                (!std.mem.eql(u8, entry.name, "bvh") or std.mem.eql(u8, lower.name, "core")))
                 module.addImport(lower.name, lower_module);
         }
         if (std.mem.eql(u8, entry.name, "core")) module.addOptions("build_options", build_options);
