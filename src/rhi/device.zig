@@ -64,6 +64,7 @@ pub const Device = struct {
             extension_count += 1;
         }
         const features: vk.VkPhysicalDeviceFeatures = .{
+            .textureCompressionBC = @intFromBool(physical.caps.texture_compression_bc),
             .samplerAnisotropy = @intFromBool(physical.caps.sampler_anisotropy),
         };
         const info: vk.VkDeviceCreateInfo = .{

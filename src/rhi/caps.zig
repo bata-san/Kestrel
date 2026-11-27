@@ -11,6 +11,7 @@ pub const QueueFamily = extern struct {
     index: u32 = 0,
     available: bool = false,
     compute: bool = false,
+    timestamp_bits: u32 = 0,
 };
 
 pub const QueueFamilies = extern struct {
@@ -73,6 +74,7 @@ pub const Caps = extern struct {
     acceleration_structure_ext: bool = false,
     acceleration_structure: bool = false,
     memory_budget: bool = false,
+    texture_compression_bc: bool = false,
     sampler_anisotropy: bool = false,
     descriptor_heap: bool = false,
     queues: QueueFamilies = .{},
@@ -242,6 +244,7 @@ fn query(dispatch: loader.Instance.Type, handle: vk.VkPhysicalDevice, surface: v
         .ray_query = ray_query.rayQuery != 0,
         .acceleration_structure_ext = acceleration_ext,
         .acceleration_structure = acceleration.accelerationStructure != 0,
+        .texture_compression_bc = features.features.textureCompressionBC != 0,
         .sampler_anisotropy = features.features.samplerAnisotropy != 0,
         .memory_budget = instance.hasExtension(extensions, vk.VK_EXT_MEMORY_BUDGET_EXTENSION_NAME),
         .descriptor_heap = instance.hasExtension(extensions, vk.VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME),
@@ -276,7 +279,7 @@ fn queryQueues(dispatch: loader.Instance.Type, handle: vk.VkPhysicalDevice, surf
     for (families[0..count], 0..) |family, index| {
         if (family.queueCount == 0) continue;
         const compute = family.queueFlags & vk.VK_QUEUE_COMPUTE_BIT != 0;
-        const available: QueueFamily = .{ .index = @intCast(index), .available = true, .compute = compute };
+        const available: QueueFamily = .{ .index = @intCast(index), .available = true, .compute = compute, .timestamp_bits = family.timestampValidBits };
         const graphics = family.queueFlags & vk.VK_QUEUE_GRAPHICS_BIT != 0;
         var can_present: vk.VkBool32 = vk.VK_TRUE;
         if (graphics and surface != null) {

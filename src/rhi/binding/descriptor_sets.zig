@@ -3,7 +3,18 @@ const Device = @import("../device.zig").Device;
 const check = @import("../vk/loader.zig").check;
 
 pub const Kind = enum(u32) { storage_buffer, storage_image, sampler, sampled_image };
-pub const sampler_count = 12;
+const legacy_sampler_count = 12;
+pub const sampler_count = legacy_sampler_count + 2 * 2 * 3 * 3 * 3;
+
+pub fn textureSampler(mag: u32, min: u32, mip: u32, u: u32, v: u32) u32 {
+    return legacy_sampler_count + ((((mag * 2 + min) * 3 + mip) * 3 + u) * 3 + v);
+}
+
+const addresses = [_]vk.VkSamplerAddressMode{
+    vk.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    vk.VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT,
+    vk.VK_SAMPLER_ADDRESS_MODE_REPEAT,
+};
 const types = [4]vk.VkDescriptorType{
     vk.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
     vk.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
@@ -105,17 +116,21 @@ pub const Backend = struct {
                 @min(device.limits.maxSamplerAnisotropy, if (i >= 8) @as(f32, 16) else 4)
             else
                 1;
+            const asset_sampler = i >= legacy_sampler_count;
+            const config = i -| legacy_sampler_count;
+            const mip = config / 9 % 3;
             const info: vk.VkSamplerCreateInfo = .{
                 .sType = vk.VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
-                .magFilter = if (nearest) vk.VK_FILTER_NEAREST else vk.VK_FILTER_LINEAR,
-                .minFilter = if (nearest) vk.VK_FILTER_NEAREST else vk.VK_FILTER_LINEAR,
-                .mipmapMode = if (nearest) vk.VK_SAMPLER_MIPMAP_MODE_NEAREST else vk.VK_SAMPLER_MIPMAP_MODE_LINEAR,
-                .addressModeU = address,
-                .addressModeV = address,
+                .magFilter = if (if (asset_sampler) config / 54 == 0 else nearest) vk.VK_FILTER_NEAREST else vk.VK_FILTER_LINEAR,
+                .minFilter = if (if (asset_sampler) config / 27 % 2 == 0 else nearest) vk.VK_FILTER_NEAREST else vk.VK_FILTER_LINEAR,
+                .mipmapMode = if (if (asset_sampler) mip != 1 else nearest) vk.VK_SAMPLER_MIPMAP_MODE_NEAREST else vk.VK_SAMPLER_MIPMAP_MODE_LINEAR,
+                .addressModeU = if (asset_sampler) addresses[config / 3 % 3] else address,
+                .addressModeV = if (asset_sampler) addresses[config % 3] else address,
                 .addressModeW = address,
-                .anisotropyEnable = @intFromBool(anisotropy > 1),
+                .anisotropyEnable = @intFromBool(!asset_sampler and anisotropy > 1),
                 .maxAnisotropy = anisotropy,
-                .maxLod = vk.VK_LOD_CLAMP_NONE,
+                // Nearest mip selection keeps LOD 0 while allowing independent minification filtering.
+                .maxLod = if (asset_sampler and mip == 0) 0.25 else vk.VK_LOD_CLAMP_NONE,
             };
             try check(device.dispatch.vkCreateSampler(device.handle, &info, null, sampler), "vkCreateSampler");
             var name: [48]u8 = undefined;

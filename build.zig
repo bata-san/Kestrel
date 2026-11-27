@@ -33,7 +33,7 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run all module unit tests");
     const build_options = b.addOptions();
     build_options.addOption(bool, "tracy", b.option(bool, "tracy", "Reserve the Tracy backend switch") orelse false);
-    const update_golden = b.option(bool, "update-golden", "Update both golden hashes during gpu-test") orelse false;
+    const update_golden = b.option(bool, "update-golden", "Update golden hashes during gpu-test") orelse false;
     const app_options = b.addOptions();
     app_options.addOption(bool, "update_golden", update_golden);
     const shader_step = b.step("shaders", "Compile and validate scene SPIR-V");
@@ -90,6 +90,7 @@ pub fn build(b: *std.Build) void {
             module.addOptions("app_options", app_options);
             if (!update_golden) {
                 module.addAnonymousImport("triangle_golden", .{ .root_source_file = b.path("tests/golden/triangle_256.hash") });
+                module.addAnonymousImport("spheres_golden", .{ .root_source_file = b.path("tests/golden/spheres_256.hash") });
                 module.addAnonymousImport("cubes_golden", .{ .root_source_file = b.path("tests/golden/cubes_256.hash") });
             }
         }
@@ -132,16 +133,27 @@ pub fn build(b: *std.Build) void {
     graph_test.setCwd(b.path("."));
     graph_test.setEnvironmentVariable("VK_LAYER_GPUAV_ENABLE", "true");
     graph_test.step.dependOn(&cubes_test.step);
+    const spheres_test = b.addRunArtifact(executable);
+    spheres_test.addArgs(&.{ "--headless", "--frames", "5", "--gpu-test", "--scene", "spheres", "--screenshot", "zig-out/spheres-256.png", "--check-zero-alloc", "--check-no-sync-pipeline" });
+    spheres_test.setCwd(b.path("."));
+    spheres_test.setEnvironmentVariable("VK_LAYER_GPUAV_ENABLE", "true");
+    spheres_test.step.dependOn(&graph_test.step);
+    const helmet_test = b.addRunArtifact(executable);
+    helmet_test.addArgs(&.{ "--headless", "--frames", "5", "--gpu-test", "--scene", "model", "--screenshot", "zig-out/flight-helmet.png", "--check-zero-alloc", "--check-no-sync-pipeline" });
+    if (b.option([]const u8, "flight-helmet", "GPU test FlightHelmet glTF path")) |path| helmet_test.addArgs(&.{ "--model", path });
+    helmet_test.setCwd(b.path("."));
+    helmet_test.setEnvironmentVariable("VK_LAYER_GPUAV_ENABLE", "true");
+    helmet_test.step.dependOn(&spheres_test.step);
     const gpu_test_step = b.step("gpu-test", "Verify golden images, graph barriers, deferred destruction, and shader reload on a GPU");
     if (shader_reload) {
         const reload_test = b.addRunArtifact(shader_tool);
         reload_test.addArg("reload-test");
         reload_test.addArtifactArg(executable);
         reload_test.setCwd(b.path("."));
-        reload_test.step.dependOn(&graph_test.step);
+        reload_test.step.dependOn(&helmet_test.step);
         gpu_test_step.dependOn(&reload_test.step);
     } else {
-        gpu_test_step.dependOn(&graph_test.step);
+        gpu_test_step.dependOn(&helmet_test.step);
     }
 
     // Verification runs headless so it never opens windows on the developer's desktop.
@@ -157,7 +169,11 @@ pub fn build(b: *std.Build) void {
     graph10_headless.setCwd(b.path("."));
     graph10_headless.addArgs(&.{ "--smoke-gpu", "--headless", "--scene", "graph10", "--frames", "300", "--check-zero-alloc", "--check-no-sync-pipeline", "--metrics-out", "zig-out/metrics-graph10-headless", "--screenshot", "zig-out/graph10-headless.png" });
     graph10_headless.step.dependOn(&cubes_headless.step);
-    smoke_gpu.dependOn(&graph10_headless.step);
+    const spheres_headless = b.addRunArtifact(executable);
+    spheres_headless.setCwd(b.path("."));
+    spheres_headless.addArgs(&.{ "--smoke-gpu", "--headless", "--scene", "spheres", "--frames", "300", "--check-zero-alloc", "--check-no-sync-pipeline", "--metrics-out", "zig-out/metrics-spheres-headless", "--screenshot", "zig-out/spheres-headless.png" });
+    spheres_headless.step.dependOn(&graph10_headless.step);
+    smoke_gpu.dependOn(&spheres_headless.step);
 
     // Swapchain coverage needs a real window; run it only on request.
     const smoke_window = b.step("smoke-window", "Verify 300 windowed frames (opens windows; not part of routine verification)");

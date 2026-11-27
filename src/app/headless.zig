@@ -12,19 +12,20 @@ pub const pixel_size = 4;
 const Target = extern struct {
     texture: rhi.Texture,
     view: rhi.TextureView,
+    extent: rhi.Extent2D,
     rendered: bool = false,
 
-    fn init(name: [*:0]const u8) !Target {
+    fn init(name: [*:0]const u8, size: rhi.Extent2D) !Target {
         const texture = try rhi.createTexture(.{
-            .width = extent.width,
-            .height = extent.height,
+            .width = size.width,
+            .height = size.height,
             .format = .rgba8_unorm,
             .usage = .{ .color_attachment = true, .transfer_src = true },
             .name = name,
         });
         errdefer rhi.destroyTexture(texture) catch {};
         const view = try rhi.createTextureView(.{ .texture = texture, .name = name });
-        return .{ .texture = texture, .view = view };
+        return .{ .texture = texture, .view = view, .extent = size };
     }
 
     fn retire(self: Target) !void {
@@ -36,7 +37,7 @@ const Target = extern struct {
         return .{
             .image = .{ .texture = self.texture, .view = self.view },
             .format = .rgba8_unorm,
-            .extent = extent,
+            .extent = self.extent,
             .initial = if (self.rendered) .after(.color_output) else .{},
         };
     }
@@ -65,7 +66,7 @@ pub const Offscreen = struct {
     next: u32 = 0,
     last: ?u32 = null,
 
-    pub fn init() !Offscreen {
+    pub fn init(size: rhi.Extent2D) !Offscreen {
         var pass: Offscreen = undefined;
         pass.next = 0;
         pass.last = null;
@@ -73,7 +74,7 @@ pub const Offscreen = struct {
         errdefer for (pass.targets[0..initialized]) |target| target.retire() catch {};
         for (&pass.targets, 0..) |*target, index| {
             var name: [64]u8 = undefined;
-            target.* = try Target.init(try std.fmt.bufPrintZ(&name, "Headless color target {d}", .{index}));
+            target.* = try Target.init(try std.fmt.bufPrintZ(&name, "Headless color target {d}", .{index}), size);
             initialized += 1;
         }
         return pass;
@@ -91,8 +92,8 @@ pub const Offscreen = struct {
 
     /// Capture once after drawing is finished, leaving the last target in transfer layout.
     pub fn readback(self: *const Offscreen, pixels: []u8, paranoid: bool) !void {
-        if (pixels.len != pixel_count * pixel_size) return error.InvalidReadbackSize;
         const target = self.targets[self.last orelse return error.NoScreenshotFrame];
+        if (pixels.len != @as(usize, target.extent.width) * target.extent.height * pixel_size) return error.InvalidReadbackSize;
         const staging = try rhi.createBuffer(.{
             .size = pixels.len,
             .usage = .{ .transfer_dst = true },
@@ -153,7 +154,7 @@ pub fn verifyDeferredDestruction(pass: *const renderer.Scene) !void {
     var blocked = false;
     // Release the queue before app teardown, including on a failed assertion.
     errdefer if (blocked) rhi.signalSemaphore(gate, 1) catch {};
-    var target = try Target.init("GPU test pending color target");
+    var target = try Target.init("GPU test pending color target", extent);
     var graph: renderer.FrameGraph = .{};
     const pending = try target.draw(pass, &graph, &.{.{ .semaphore = gate, .value = 1 }});
     blocked = true;
@@ -166,6 +167,37 @@ pub fn verifyDeferredDestruction(pass: *const renderer.Scene) !void {
     if (try rhi.collectDestructions() != 0) return error.CompletedObjectsNotDestroyed;
     try rhi.destroySemaphore(gate);
     if (try rhi.collectDestructions() != 0) return error.CompletedObjectsNotDestroyed;
+}
+
+pub fn verifyBcUploads() !void {
+    const formats = [_]rhi.Format{ .bc7_srgb, .bc7_unorm, .bc5_unorm };
+    var textures: [formats.len]rhi.Texture = @splat(.none);
+    defer for (textures) |texture| {
+        if (texture.bits != 0) rhi.destroyTexture(texture) catch {};
+    };
+    for (&textures, formats) |*texture, format| {
+        texture.* = try rhi.createTexture(.{
+            .width = 9,
+            .height = 5,
+            .mip_count = 4,
+            .format = format,
+            .usage = .{ .sampled = true, .transfer_dst = true },
+            .name = "GPU test BC mip chain",
+        });
+    }
+    var bc7: [144]u8 = @splat(0);
+    for (0..bc7.len / 16) |block| bc7[block * 16] = 0x40; // Mode 6 with zero endpoints.
+    const bc5: [144]u8 = @splat(0);
+    try rhi.prepareUpload();
+    try rhi.beginFrame();
+    defer rhi.endFrame();
+    var batch = try rhi.UploadBatch.start();
+    errdefer batch.cancel();
+    for (textures, formats) |texture, format| {
+        try batch.texture(texture, if (format == .bc5_unorm) &bc5 else &bc7, .shader_read);
+    }
+    const ready = try batch.finish();
+    try rhi.waitValue(.graphics, ready);
 }
 
 pub fn verifyBindingRetirement() !void {
@@ -270,7 +302,7 @@ pub fn verifyShaderReload(
 }
 
 fn captureReloadPixel(pass: *const renderer.Scene, pixels: []u8, expected: [4]u8) !void {
-    var target = try Offscreen.init();
+    var target = try Offscreen.init(extent);
     defer target.retire() catch {};
     var graph: renderer.FrameGraph = .{};
     defer graph.retire() catch {};

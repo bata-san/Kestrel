@@ -187,16 +187,26 @@ pub fn validationCounts() ValidationCounts {
 const binding = @import("binding/root.zig");
 pub const BindingKind = binding.Kind;
 pub const BindingSlot = binding.Slot;
+pub const textureSampler = @import("binding/descriptor_sets.zig").textureSampler;
 pub const PredefinedSampler = binding.Sampler;
 pub const registerStorageBuffer = binding.registerStorageBuffer;
 pub const registerTexture = binding.registerTexture;
 pub const bindingIndex = binding.index;
 pub const retireBinding = binding.retire;
+pub const prepareUploadSized = @import("upload.zig").prepareSized;
 pub const prepareUpload = @import("upload.zig").prepare;
+pub const upload_capacity = @import("upload.zig").capacity;
+pub const mipByteSize = @import("upload.zig").mipByteSize;
 pub const UploadBatch = @import("upload.zig").Batch;
 pub const beginRenderingWithDepth = commands.beginRenderingWithDepth;
 pub const pushConstants = pipeline.pushConstants;
 pub const drawIndexed = pipeline.drawIndexed;
+pub const bindIndices32 = pipeline.bindIndices32;
+pub const drawIndexedRange = pipeline.drawIndexedRange;
+pub const setCullAndWinding = pipeline.setCullAndWinding;
+
+pub const TimestampPool = @import("timestamps.zig").Pool;
+pub const timestampFrameSlot = @import("timestamps.zig").frameSlot;
 
 pub const MemoryStats = @import("memory/root.zig").Stats;
 

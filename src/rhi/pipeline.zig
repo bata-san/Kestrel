@@ -18,6 +18,10 @@ pub const GraphicsPipelineDesc = struct {
     push_bytes: u32 = 0,
     depth: bool = false,
     depth_read_only: bool = false,
+    depth_greater_or_equal: bool = false,
+    dynamic_cull: bool = false,
+    alpha_blend: bool = false,
+    lines: bool = false,
     vertex_constants: []const Constant = &.{},
     fragment_constants: []const Constant = &.{},
 };
@@ -42,7 +46,7 @@ fn buildGraphics(ctx: *context.Context, desc: GraphicsPipelineDesc) !objects.Pip
     const vertex_input: vk.VkPipelineVertexInputStateCreateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
     const assembly: vk.VkPipelineInputAssemblyStateCreateInfo = .{
         .sType = vk.VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
-        .topology = vk.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+        .topology = if (desc.lines) vk.VK_PRIMITIVE_TOPOLOGY_LINE_LIST else vk.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
     };
     const viewport: vk.VkPipelineViewportStateCreateInfo = .{
         .sType = vk.VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
@@ -61,6 +65,13 @@ fn buildGraphics(ctx: *context.Context, desc: GraphicsPipelineDesc) !objects.Pip
         .rasterizationSamples = vk.VK_SAMPLE_COUNT_1_BIT,
     };
     const attachment: vk.VkPipelineColorBlendAttachmentState = .{
+        .blendEnable = @intFromBool(desc.alpha_blend),
+        .srcColorBlendFactor = vk.VK_BLEND_FACTOR_SRC_ALPHA,
+        .dstColorBlendFactor = vk.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+        .colorBlendOp = vk.VK_BLEND_OP_ADD,
+        .srcAlphaBlendFactor = vk.VK_BLEND_FACTOR_ONE,
+        .dstAlphaBlendFactor = vk.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+        .alphaBlendOp = vk.VK_BLEND_OP_ADD,
         .colorWriteMask = vk.VK_COLOR_COMPONENT_R_BIT | vk.VK_COLOR_COMPONENT_G_BIT | vk.VK_COLOR_COMPONENT_B_BIT | vk.VK_COLOR_COMPONENT_A_BIT,
     };
     const blend: vk.VkPipelineColorBlendStateCreateInfo = .{
@@ -68,10 +79,10 @@ fn buildGraphics(ctx: *context.Context, desc: GraphicsPipelineDesc) !objects.Pip
         .attachmentCount = @intFromBool(desc.format != null),
         .pAttachments = if (desc.format != null) &attachment else null,
     };
-    const dynamic_states = [_]vk.VkDynamicState{ vk.VK_DYNAMIC_STATE_VIEWPORT, vk.VK_DYNAMIC_STATE_SCISSOR };
+    const dynamic_states = [_]vk.VkDynamicState{ vk.VK_DYNAMIC_STATE_VIEWPORT, vk.VK_DYNAMIC_STATE_SCISSOR, vk.VK_DYNAMIC_STATE_CULL_MODE, vk.VK_DYNAMIC_STATE_FRONT_FACE };
     const dynamic: vk.VkPipelineDynamicStateCreateInfo = .{
         .sType = vk.VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
-        .dynamicStateCount = dynamic_states.len,
+        .dynamicStateCount = if (desc.dynamic_cull) dynamic_states.len else 2,
         .pDynamicStates = &dynamic_states,
     };
     const format: vk.VkFormat = if (desc.format) |value| @intFromEnum(value) else vk.VK_FORMAT_UNDEFINED;
@@ -79,7 +90,7 @@ fn buildGraphics(ctx: *context.Context, desc: GraphicsPipelineDesc) !objects.Pip
         .sType = vk.VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
         .depthTestEnable = vk.VK_TRUE,
         .depthWriteEnable = @intFromBool(!desc.depth_read_only),
-        .depthCompareOp = if (desc.depth_read_only) vk.VK_COMPARE_OP_EQUAL else vk.VK_COMPARE_OP_GREATER,
+        .depthCompareOp = if (desc.depth_greater_or_equal) vk.VK_COMPARE_OP_GREATER_OR_EQUAL else if (desc.depth_read_only) vk.VK_COMPARE_OP_EQUAL else vk.VK_COMPARE_OP_GREATER,
     };
     const rendering: vk.VkPipelineRenderingCreateInfo = .{
         .sType = vk.VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
@@ -170,6 +181,27 @@ pub fn drawIndexed(id: context.CommandBuffer, indices: objects.Buffer, index_cou
     if (!buffer.usage.index or index_count > buffer.size / 2) return error.InvalidIndexBuffer;
     ctx.device.dispatch.vkCmdBindIndexBuffer(handle, buffer.handle, 0, vk.VK_INDEX_TYPE_UINT16);
     ctx.device.dispatch.vkCmdDrawIndexed(handle, index_count, instance_count, 0, 0, 0);
+}
+
+pub fn setCullAndWinding(id: context.CommandBuffer, double_sided: bool, mirrored: bool) !void {
+    const ctx = try context.get();
+    const handle = try context.recordingHandle(ctx, id);
+    ctx.device.dispatch.vkCmdSetCullMode(handle, if (double_sided) vk.VK_CULL_MODE_NONE else vk.VK_CULL_MODE_BACK_BIT);
+    ctx.device.dispatch.vkCmdSetFrontFace(handle, if (mirrored) vk.VK_FRONT_FACE_CLOCKWISE else vk.VK_FRONT_FACE_COUNTER_CLOCKWISE);
+}
+
+pub fn bindIndices32(id: context.CommandBuffer, indices: objects.Buffer) !void {
+    const ctx = try context.get();
+    const handle = try context.recordingHandle(ctx, id);
+    const buffer = ctx.objects.buffer.get(indices) orelse return error.InvalidBuffer;
+    if (!buffer.usage.index) return error.InvalidIndexBuffer;
+    ctx.device.dispatch.vkCmdBindIndexBuffer(handle, buffer.handle, 0, vk.VK_INDEX_TYPE_UINT32);
+}
+
+pub fn drawIndexedRange(id: context.CommandBuffer, first: u32, count: u32, vertex_offset: i32) !void {
+    const ctx = try context.get();
+    const handle = try context.recordingHandle(ctx, id);
+    ctx.device.dispatch.vkCmdDrawIndexed(handle, count, 1, first, vertex_offset, 0);
 }
 
 pub const ComputePipelineDesc = struct {
@@ -314,13 +346,17 @@ fn keyFor(desc: Desc) !Digest {
     var hasher = Sha256.init(.{});
     switch (desc) {
         .graphics => |graphics| {
-            var state: [12]u8 = @splat(0);
+            var state: [13]u8 = @splat(0);
             state[0] = 0; // Graphics, vertex pulling, triangle list, dynamic viewport/scissor.
             state[1] = @intFromBool(graphics.bindless);
             state[2] = @intFromBool(graphics.depth);
             state[3] = @intFromBool(graphics.depth_read_only);
             std.mem.writeInt(u32, state[4..8], if (graphics.format) |format| @intFromEnum(format) else 0, .little);
             std.mem.writeInt(u32, state[8..12], graphics.push_bytes, .little);
+            state[12] = @as(u8, @intFromBool(graphics.dynamic_cull)) |
+                (@as(u8, @intFromBool(graphics.alpha_blend)) << 1) |
+                (@as(u8, @intFromBool(graphics.depth_greater_or_equal)) << 2) |
+                (@as(u8, @intFromBool(graphics.lines)) << 3);
             hasher.update(&state);
             hashCode(&hasher, graphics.vertex);
             hashCode(&hasher, graphics.fragment);

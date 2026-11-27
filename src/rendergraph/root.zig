@@ -3,6 +3,7 @@ const rhi = @import("rhi");
 
 pub const max_passes = 32;
 pub const max_resources = 32;
+pub const GpuTimings = @import("timings.zig").Timings(max_passes);
 const max_uses = 24;
 const PassMask = u32;
 const ResourceMask = u32;
@@ -11,6 +12,8 @@ const unused = std.math.maxInt(Index);
 
 pub const Access = enum(u8) {
     color_output,
+    color_load,
+    graphics_storage_read,
     depth_output,
     depth_read,
     fragment_sampled,
@@ -31,6 +34,8 @@ pub const Access = enum(u8) {
         const A = rhi.Access;
         return switch (self) {
             .color_output => stateOf(S.color_output, A.color_write, .color_attachment, false, true),
+            .color_load => stateOf(S.color_output, A.color_read | A.color_write, .color_attachment, true, true),
+            .graphics_storage_read => stateOf(S.vertex | S.fragment, A.storage_read, .general, true, false),
             .depth_output => stateOf(S.depth_tests, A.depth_read_write, .depth_attachment, false, true),
             .depth_read => stateOf(S.depth_tests, A.depth_read, .depth_read, true, false),
             .fragment_sampled => stateOf(S.fragment, A.sampled_read, .shader_read, true, false),
@@ -50,8 +55,8 @@ pub const Access = enum(u8) {
 
     fn supports(self: Access, kind: Kind) bool {
         return switch (self) {
-            .color_output, .depth_output, .depth_read, .fragment_sampled, .compute_sampled, .present => kind == .image,
-            .vertex_storage_read, .vertex_index_storage_read, .indirect_argument, .host_read => kind == .buffer,
+            .color_output, .color_load, .depth_output, .depth_read, .fragment_sampled, .compute_sampled, .present => kind == .image,
+            .vertex_storage_read, .graphics_storage_read, .vertex_index_storage_read, .indirect_argument, .host_read => kind == .buffer,
             else => true,
         };
     }
@@ -104,7 +109,7 @@ pub const Desc = union(Kind) {
     fn allows(self: Desc, access: Access) bool {
         return switch (self) {
             .image => |d| switch (access) {
-                .color_output => d.usage.color_attachment,
+                .color_output, .color_load => d.usage.color_attachment,
                 .depth_output, .depth_read => d.usage.depth_stencil_attachment,
                 .fragment_sampled, .compute_sampled => d.usage.sampled,
                 .compute_storage_read, .compute_storage_write, .compute_storage_read_write => d.usage.storage,
@@ -114,7 +119,7 @@ pub const Desc = union(Kind) {
                 else => false,
             },
             .buffer => |d| switch (access) {
-                .vertex_storage_read, .compute_storage_read, .compute_storage_write, .compute_storage_read_write => d.usage.storage,
+                .vertex_storage_read, .graphics_storage_read, .compute_storage_read, .compute_storage_write, .compute_storage_read_write => d.usage.storage,
                 .vertex_index_storage_read => d.usage.index and d.usage.storage,
                 .transfer_src => d.usage.transfer_src,
                 .transfer_dst => d.usage.transfer_dst,
@@ -627,6 +632,7 @@ const Signature = struct {
 };
 
 pub const Graph = struct {
+    timings: ?*GpuTimings = null,
     builder: Builder = .{},
     signature: ?Signature = null,
     compiled_revision: u64 = 0,
@@ -705,8 +711,10 @@ pub const Graph = struct {
                 physical[id] = self.pool[self.plan.slots[id]].?.value;
             }
         }
+        if (self.timings) |timings| try timings.begin(cmd, self.plan.count);
         for (self.plan.order[0..self.plan.count], 0..) |p, position| {
             const pass = &self.builder.passes[p];
+            if (self.timings) |timings| try timings.stamp(cmd, position, pass.name, false);
             const actual = &self.recorded[p];
             actual.count = 0;
             var buffers: [max_uses]rhi.BufferBarrier = undefined;
@@ -747,6 +755,7 @@ pub const Graph = struct {
             try rhi.beginLabel(cmd, pass.name.ptr);
             try pass.record(cmd, &physical, &pass.payload);
             try rhi.endLabel(cmd);
+            if (self.timings) |timings| try timings.stamp(cmd, position, pass.name, true);
         }
         self.recorded_paranoid = self.paranoid;
     }
