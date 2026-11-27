@@ -8,6 +8,12 @@ Codex・Gemini・Claude など、このリポジトリでコードや文書を�
 - **Zig 0.16.0 固定**。`zig version` が `0.16.0` 以外なら作業を止めて報告する。リポジトリ直下の `.zig-version` が正。
 - Zig 0.16 は直近で大きな破壊的変更があった(`std.Io` の導入、`std.Thread.Pool` 削除、`std.fs` / `std.posix` / `std.os.windows` の改名・削除、`@Type` → `@Int` / `@Struct` 等、`@cImport` 非推奨 → `b.addTranslateC`)。**記憶にある API を信用せず、手元の std ソースで確かめる**。std の場所は `zig env` の `std_dir`。
 - コンパイルエラー駆動で直す。推測で書いた API が通らなければ std ソースを grep する。
+- Zig 本体の一次ソースは Codeberg(`https://codeberg.org/ziglang/zig`、タグ `0.16.0`)。GitHub のミラーはタグが 0.15.2 で止まっているので参照しない。
+- 0.16 で特に間違えやすい点(手元で確認済み):
+  - `extern struct` / `extern fn` で使う enum と packed 型は、バッキング型を必ず明示する(`enum(u32)`、`packed struct(u32)`)。省略するとコンパイルエラー。
+  - `@Type` は廃止。`@Int` / `@Struct` / `@Enum` などを使う。`@Vector` は実行時の添字で読めない(配列に変換してから読む)。
+  - 同期プリミティブは `std.Thread` から消えた(`std.Io` 側の `Mutex` / `Condition` / `RwLock` / `Semaphore` / `Group` / `Event` / `futexWait` 等で、どれも `Io` を要求する)。Kestrel では使わず、`src/platform/` で自前に持つ。
+  - 実行ファイルの `subsystem` は既定(コンソール)のままにする。ログと CI が標準出力を読むため。
 
 ## 書き方の規則(設計文書から抜粋)
 
