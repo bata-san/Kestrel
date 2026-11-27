@@ -36,6 +36,8 @@ pub fn sceneFormat(path: []const u8) ?SceneFormat {
 
 /// Load a glTF or FBX scene, chosen by file extension.
 pub fn loadScene(out: *Arena, path: []const u8, options: SceneOptions) !gltf.Scene {
+    const zone = @import("core").profiler.zoneAt("Asset load", @src());
+    defer zone.end();
     const format = sceneFormat(path) orelse return error.UnsupportedSceneFormat;
     switch (format) {
         .gltf => return gltf.loadFile(out, path, .{
