@@ -1,0 +1,73 @@
+{
+ "nodes": [
+  {
+   "mesh": 0
+  }
+ ],
+ "meshes": [
+  {
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 0
+     },
+     "material": 0
+    }
+   ]
+  }
+ ],
+ "materials": [
+  {
+   "pbrMetallicRoughness": {
+    "baseColorTexture": {
+     "index": 0
+    }
+   }
+  }
+ ],
+ "textures": [
+  {
+   "source": 0
+  }
+ ],
+ "images": [
+  {
+   "uri": "external%20image.png"
+  }
+ ],
+ "asset": {
+  "version": "2.0",
+  "generator": "Kestrel test fixtures"
+ },
+ "bufferViews": [
+  {
+   "buffer": 0,
+   "byteOffset": 0,
+   "byteLength": 36
+  }
+ ],
+ "accessors": [
+  {
+   "componentType": 5126,
+   "count": 3,
+   "type": "VEC3",
+   "bufferView": 0,
+   "min": [
+    0,
+    0,
+    0
+   ],
+   "max": [
+    1,
+    1,
+    0
+   ]
+  }
+ ],
+ "buffers": [
+  {
+   "uri": "external%20data.bin",
+   "byteLength": 36
+  }
+ ]
+}
