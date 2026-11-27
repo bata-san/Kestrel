@@ -49,5 +49,5 @@ jobs:
       - name: Run physics tests
         shell: powershell
         run: |
-          zig build test-physics -j 4
+          zig build test-physics -j4
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
