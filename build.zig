@@ -15,6 +15,7 @@ const gpu_types = @import("src/renderer/gpu_types.zig");
 const modules = [_]struct { name: []const u8, path: []const u8 }{
     .{ .name = "platform", .path = "src/platform/root.zig" },
     .{ .name = "core", .path = "src/core/root.zig" },
+    .{ .name = "asset", .path = "src/asset/root.zig" },
     .{ .name = "rhi", .path = "src/rhi/root.zig" },
     .{ .name = "rendergraph", .path = "src/rendergraph/root.zig" },
     .{ .name = "renderer", .path = "src/renderer/root.zig" },
@@ -79,6 +80,7 @@ pub fn build(b: *std.Build) void {
                 module.addImport(lower.name, lower_module);
         }
         if (std.mem.eql(u8, entry.name, "core")) module.addOptions("build_options", build_options);
+        if (std.mem.eql(u8, entry.name, "asset")) addAssetCSources(b, module);
         if (std.mem.eql(u8, entry.name, "rhi")) {
             module.addImport("vulkan_c", vulkan_c);
             module.addOptions("build_options", vulkan_options);
@@ -186,6 +188,44 @@ pub fn build(b: *std.Build) void {
     });
     const bench_ecs_step = b.step("bench-ecs", "Run ECS transform hierarchy benchmark (100k entities)");
     bench_ecs_step.dependOn(&b.addRunArtifact(bench_ecs_exe).step);
+
+    const gltf_info_module = b.createModule(.{
+        .root_source_file = b.path("src/asset/gltf_info.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    for (modules, built_modules) |entry, module| {
+        if (std.mem.eql(u8, entry.name, "platform") or std.mem.eql(u8, entry.name, "core") or std.mem.eql(u8, entry.name, "asset")) {
+            gltf_info_module.addImport(entry.name, module);
+        }
+    }
+    const gltf_info_exe = b.addExecutable(.{
+        .name = "gltf-info",
+        .root_module = gltf_info_module,
+    });
+    const gltf_info_run = b.addRunArtifact(gltf_info_exe);
+    if (b.args) |args| gltf_info_run.addArgs(args);
+    b.step("gltf-info", "Load a glTF file and print scene statistics and load timings (-- <path>)").dependOn(&gltf_info_run.step);
+}
+
+/// stb_image and MikkTSpace, compiled against Kestrel's libc shim (no C runtime is linked).
+/// Built as a static library so modules that import `asset` without using it
+/// do not pull in the objects (and their references to the Zig-side allocator).
+fn addAssetCSources(b: *std.Build, asset: *std.Build.Module) void {
+    const third_party = "src/platform/third_party";
+    const c_module = b.createModule(.{
+        .target = asset.resolved_target,
+        .optimize = asset.optimize,
+        // stb_image relies on behavior UBSan flags (e.g. shifts of negative values).
+        .sanitize_c = .off,
+    });
+    c_module.addIncludePath(b.path(third_party ++ "/libc-shim"));
+    c_module.addIncludePath(b.path(third_party ++ "/stb"));
+    c_module.addIncludePath(b.path(third_party ++ "/mikktspace"));
+    const flags: []const []const u8 = &.{"-std=c99"};
+    c_module.addCSourceFile(.{ .file = b.path(third_party ++ "/stb/stb_image.c"), .flags = flags });
+    c_module.addCSourceFile(.{ .file = b.path(third_party ++ "/mikktspace/mikktspace.c"), .flags = flags });
+    asset.linkLibrary(b.addLibrary(.{ .name = "kestrel-asset-c", .root_module = c_module }));
 }
 
 fn sdkTool(b: *std.Build, name: []const u8) ?[]const u8 {

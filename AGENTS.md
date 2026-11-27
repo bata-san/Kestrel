@@ -44,9 +44,18 @@ zig build test       # 単体テスト
 
 ```
 build.zig / build.zig.zon / .zig-version
-src/platform/   Win32 層(window, input, time, vmem, log 出力先)
-src/core/       memory(arena, handle)、log、metrics など
-src/app/        実行ファイル(メインループ)。将来 engine/game に分かれる
-docs/           設計(人間と AI が読む。実装タスクでは編集しない)
-tasks/          エージェントへの依頼文
+src/platform/      Win32 層(window, input, time, vmem, file, thread, log 出力先)と third_party/(外部 C コード)
+src/core/          memory(arena, handle)、log、metrics、jobs、math
+src/asset/         glTF 2.0 の読み込み、画像デコード、CPU ミップ生成(platform と core だけに依存)
+src/rhi/           Vulkan RHI(デバイス、メモリ、アップロード、bindless、パイプライン)
+src/rendergraph/   レンダーグラフ(rhi だけに依存)
+src/renderer/      描画(シーン、パス)
+src/engine/        ECS、シーン、Transform 階層
+src/app/           実行ファイル(メインループ)
+shaders/           Slang シェーダ
+tests/golden/      ゴールデン画像のハッシュ
+tools/             開発用スクリプト(参照アセットの取得など)
+assets/            参照アセットの説明(本体は assets/external/ に取得し、コミットしない)
+docs/              設計(人間と AI が読む。実装タスクでは編集しない)
+tasks/             エージェントへの依頼文
 ```

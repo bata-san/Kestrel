@@ -4,6 +4,7 @@ pub const Handle = *anyopaque;
 pub const invalid_handle = ~@as(usize, 0);
 const invalid_attributes = ~@as(u32, 0);
 const directory_attribute: u32 = 0x10;
+const file_not_found: u32 = 2;
 const path_not_found: u32 = 3;
 const path_capacity = 32_768;
 
@@ -14,6 +15,8 @@ extern "kernel32" fn GetLastError() callconv(.winapi) u32;
 extern "kernel32" fn CreateFileW(path: [*:0]const u16, access: u32, share: u32, security: ?*anyopaque, disposition: u32, attributes: u32, template: ?Handle) callconv(.winapi) Handle;
 extern "kernel32" fn WriteFile(file: Handle, buffer: [*]const u8, size: u32, written: *u32, overlapped: ?*anyopaque) callconv(.winapi) i32;
 extern "kernel32" fn CloseHandle(file: Handle) callconv(.winapi) i32;
+extern "kernel32" fn ReadFile(file: Handle, buffer: [*]u8, size: u32, read: *u32, overlapped: ?*anyopaque) callconv(.winapi) i32;
+extern "kernel32" fn GetFileSizeEx(file: Handle, size: *i64) callconv(.winapi) i32;
 
 extern "kernel32" fn ReadFile(file: Handle, buffer: [*]u8, size: u32, read: *u32, overlapped: ?*anyopaque) callconv(.winapi) i32;
 extern "kernel32" fn MoveFileExW(source: [*:0]const u16, destination: [*:0]const u16, flags: u32) callconv(.winapi) i32;
@@ -185,6 +188,44 @@ pub const File = struct {
         return .{ .handle = handle };
     }
 
+    /// Open an existing file for reading. Other readers may open it concurrently.
+    pub fn openRead(path: []const u8) error{ InvalidPath, PathTooLong, FileNotFound, FileOpenFailed }!File {
+        var buffer: [path_capacity]u16 = undefined;
+        const full = resolvePath(path, &buffer) catch |err| switch (err) {
+            error.PathTooLong => return error.PathTooLong,
+            else => return error.InvalidPath,
+        };
+        const generic_read = 0x8000_0000;
+        const file_share_read = 0x1;
+        const open_existing = 3;
+        const normal_attribute = 0x80;
+        const handle = CreateFileW(full, generic_read, file_share_read, null, open_existing, normal_attribute, null);
+        if (@intFromPtr(handle) == invalid_handle) {
+            const code = GetLastError();
+            if (code == file_not_found or code == path_not_found) return error.FileNotFound;
+            return error.FileOpenFailed;
+        }
+        return .{ .handle = handle };
+    }
+
+    pub fn size(self: File) error{FileReadFailed}!u64 {
+        var value: i64 = 0;
+        if (GetFileSizeEx(self.handle, &value) == 0 or value < 0) return error.FileReadFailed;
+        return @intCast(value);
+    }
+
+    /// Fill the whole buffer from the current position.
+    pub fn readAll(self: File, buffer: []u8) error{ FileReadFailed, UnexpectedEndOfFile }!void {
+        var remaining = buffer;
+        while (remaining.len != 0) {
+            const chunk: u32 = @intCast(@min(remaining.len, 0x4000_0000));
+            var read: u32 = 0;
+            if (ReadFile(self.handle, remaining.ptr, chunk, &read, null) == 0) return error.FileReadFailed;
+            if (read == 0) return error.UnexpectedEndOfFile;
+            remaining = remaining[read..];
+        }
+    }
+
     pub fn close(self: File) void {
         _ = CloseHandle(self.handle);
     }
@@ -192,11 +233,30 @@ pub const File = struct {
     pub fn writeAll(self: File, bytes: []const u8) error{FileWriteFailed}!void {
         var remaining = bytes;
         while (remaining.len != 0) {
-            const size: u32 = @intCast(@min(remaining.len, 0xffff_ffff));
+            const chunk: u32 = @intCast(@min(remaining.len, 0xffff_ffff));
             var written: u32 = 0;
-            if (WriteFile(self.handle, remaining.ptr, size, &written, null) == 0 or written == 0)
+            if (WriteFile(self.handle, remaining.ptr, chunk, &written, null) == 0 or written == 0)
                 return error.FileWriteFailed;
             remaining = remaining[written..];
         }
     }
 };
+
+test "file round trip through create and openRead" {
+    const path = ".zig-cache/kestrel-test/platform-file-read.bin";
+    const payload = "kestrel file read test";
+    {
+        const out = try File.create(path);
+        defer out.close();
+        try out.writeAll(payload);
+    }
+    const in = try File.openRead(path);
+    defer in.close();
+    try std.testing.expectEqual(@as(u64, payload.len), try in.size());
+    var buffer: [payload.len]u8 = undefined;
+    try in.readAll(&buffer);
+    try std.testing.expectEqualStrings(payload, &buffer);
+    var extra: [1]u8 = undefined;
+    try std.testing.expectError(error.UnexpectedEndOfFile, in.readAll(&extra));
+    try std.testing.expectError(error.FileNotFound, File.openRead(".zig-cache/kestrel-test/does-not-exist.bin"));
+}
