@@ -81,6 +81,7 @@ pub const destroyTexture = objects.destroyTexture;
 pub const destroyTextureView = objects.destroyTextureView;
 pub const destroySemaphore = objects.destroySemaphore;
 pub const signalSemaphore = objects.signalSemaphore;
+pub const updateBuffer = @import("commands.zig").updateBuffer;
 pub const bufferDeviceAddress = objects.bufferDeviceAddress;
 pub const readBuffer = objects.readBuffer;
 

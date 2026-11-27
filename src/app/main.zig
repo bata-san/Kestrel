@@ -27,6 +27,11 @@ const Options = struct {
     debug_lines: bool = false,
     extent: rhi.Extent2D = headless.extent,
     frames: ?u64 = null,
+    exposure: ?renderer.render_scene.Exposure = null,
+    ev100_explicit: bool = false,
+    exposure_compensation: f32 = 0,
+    sun_elevation: f32 = 45,
+    sun_azimuth: f32 = -35,
     metrics_out: ?[]const u8 = null,
     gpu_info: ?[]const u8 = null,
     screenshot: ?[]const u8 = null,
@@ -75,8 +80,19 @@ fn parseOptions(iter: *std.process.Args.Iterator) !Options {
             const fov = try viewer.parseFinite(iter.next() orelse return error.MissingCameraFov);
             if (fov <= 0 or fov >= 179) return error.InvalidCameraFov;
             opts.camera.fov = fov;
+        } else if (std.mem.eql(u8, arg, "--sun-elevation")) {
+            opts.sun_elevation = try viewer.parseFinite(iter.next() orelse return error.MissingSunElevation);
+            if (@abs(opts.sun_elevation) > 90) return error.InvalidSunElevation;
+        } else if (std.mem.eql(u8, arg, "--sun-azimuth")) {
+            opts.sun_azimuth = @mod(try viewer.parseFinite(iter.next() orelse return error.MissingSunAzimuth), 360);
+        } else if (std.mem.eql(u8, arg, "--exposure")) {
+            opts.exposure = std.meta.stringToEnum(renderer.render_scene.Exposure, iter.next() orelse return error.MissingExposure) orelse return error.InvalidExposure;
+        } else if (std.mem.eql(u8, arg, "--exposure-compensation")) {
+            opts.exposure_compensation = try viewer.parseFinite(iter.next() orelse return error.MissingExposureCompensation);
+            if (@abs(opts.exposure_compensation) > 16) return error.InvalidExposureCompensation;
         } else if (std.mem.eql(u8, arg, "--ev100")) {
             opts.ev100 = try viewer.parseFinite(iter.next() orelse return error.MissingEv100);
+            opts.ev100_explicit = true;
             if (opts.ev100 < -24 or opts.ev100 > 32) return error.InvalidEv100;
         } else if (std.mem.eql(u8, arg, "--tone-map")) {
             const value = iter.next() orelse return error.MissingToneMap;
@@ -174,7 +190,7 @@ fn run(args: std.process.Args) !u8 {
         log.write(.err, .app, .{
             .event = .invalid_arguments,
             .reason = err,
-            .usage = "kestrel [--gpu-info PATH] [--headless] [--scene triangle|cubes|graph10|spheres|model] [--model PATH] [--camera-index N] [--camera-eye X,Y,Z] [--camera-target X,Y,Z] [--camera-fov DEG] [--ev100 EV] [--tone-map agx|aces] [--debug-view NAME] [--debug-lines] [--width W --height H] [--rg-paranoid] [--rg-dump PATH] [--frames N] [--metrics-out DIR] [--screenshot PATH] [--present-mode mailbox|immediate|fifo] [--check-zero-alloc] [--check-no-sync-pipeline] [--shader-dir DIR] [--shader-debug-printf] [--sim-hz N] [--fps-cap N]",
+            .usage = "kestrel [--gpu-info PATH] [--headless] [--scene triangle|cubes|graph10|spheres|model] [--model PATH] [--camera-index N] [--camera-eye X,Y,Z] [--camera-target X,Y,Z] [--camera-fov DEG] [--exposure auto|manual] [--exposure-compensation EV] [--ev100 EV] [--sun-elevation DEG --sun-azimuth DEG] [--tone-map agx|aces] [--debug-view NAME] [--debug-lines] [--width W --height H] [--rg-paranoid] [--rg-dump PATH] [--frames N] [--metrics-out DIR] [--screenshot PATH] [--present-mode mailbox|immediate|fifo] [--check-zero-alloc] [--check-no-sync-pipeline] [--shader-dir DIR] [--shader-debug-printf] [--sim-hz N] [--fps-cap N]",
         });
         return 1;
     };
@@ -313,6 +329,9 @@ fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.m
                 fly.update(&input, @min(seconds, 0.1));
                 view.camera = fly.camera;
                 updateViewer(&view, &input);
+            }
+            if (opts.scene.isPbr()) {
+                view.delta_seconds = if (opts.headless) 1.0 / 60.0 else @min(@as(f32, @floatFromInt(elapsed_ns)) / ns_per_second, 0.25);
                 pass.updateView(view);
             }
             const step = advanceSimulation(remainder, elapsed_ns, opts.sim_hz);
@@ -441,7 +460,10 @@ fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.m
         if (opts.gpu_test) switch (opts.scene) {
             .triangle => try headless.verifyDeferredDestruction(&pass),
             .cubes => try headless.verifyBindingRetirement(),
-            .spheres => try headless.verifyBcUploads(),
+            .spheres => {
+                try headless.verifyBcUploads();
+                try pass.verifyAtmosphere();
+            },
             .graph10, .model => {},
         };
     } else {
@@ -474,6 +496,10 @@ fn loadRenderScene(opts: Options, persistent: *core.memory.Arena, pipelines: ren
     fly.* = try viewer.Fly.init(extracted, opts.scene == .spheres, opts.camera);
     view.* = .{
         .camera = fly.camera,
+        .exposure = opts.exposure orelse if (opts.ev100_explicit) .manual else .auto,
+        .exposure_compensation = opts.exposure_compensation,
+        .sun_elevation = opts.sun_elevation,
+        .sun_azimuth = opts.sun_azimuth,
         .ev100 = opts.ev100,
         .debug_view = opts.debug_view,
         .tone_map = opts.tone_map,
@@ -486,10 +512,19 @@ fn updateViewer(view: *renderer.render_scene.View, input: *const platform.input.
     for ('0'..'9') |key| {
         if (input.keys[key].pressed != 0) view.debug_view = @enumFromInt(key - '0');
     }
+    if (input.keys['I'].pressed != 0) view.sun_elevation = @min(90, view.sun_elevation + 2);
+    if (input.keys['K'].pressed != 0) view.sun_elevation = @max(-90, view.sun_elevation - 2);
+    if (input.keys['J'].pressed != 0) view.sun_azimuth = @mod(view.sun_azimuth - 5, 360);
+    if (input.keys['U'].pressed != 0) view.sun_azimuth = @mod(view.sun_azimuth + 5, 360);
+    if (input.keys['X'].pressed != 0) view.exposure = if (view.exposure == .auto) .manual else .auto;
     if (input.keys['T'].pressed != 0) view.tone_map = if (view.tone_map == .agx) .aces else .agx;
     if (input.keys['L'].pressed != 0) view.draw_lines = !view.draw_lines;
-    if (input.keys[0xbb].pressed != 0) view.ev100 = @min(32, view.ev100 + 0.5);
-    if (input.keys[0xbd].pressed != 0) view.ev100 = @max(-24, view.ev100 - 0.5);
+    const ev_delta = 0.5 * (@as(f32, @floatFromInt(input.keys[0xbb].pressed)) - @as(f32, @floatFromInt(input.keys[0xbd].pressed)));
+    if (view.exposure == .auto) {
+        view.exposure_compensation = std.math.clamp(view.exposure_compensation + ev_delta, -16, 16);
+    } else {
+        view.ev100 = std.math.clamp(view.ev100 + ev_delta, -24, 32);
+    }
 }
 
 fn verifyScenePixels(pixels: []const u8) ![64]u8 {

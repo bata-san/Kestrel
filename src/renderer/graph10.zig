@@ -23,29 +23,46 @@ pub const Post = struct {
         const levels = [4]rhi.Extent2D{
             extent, reduced(extent, 1), reduced(extent, 2), reduced(extent, 3),
         };
-        var source = try self.computePass(builder, "Extract highlights", .extract, scene_color, scene_color, extent, extent);
+        var source = try self.computePass(builder, "Extract highlights", .extract, scene_color, scene_color, extent, extent, .rgba8_unorm);
         const down = [_][:0]const u8{ "Downsample 1", "Downsample 2", "Downsample 3" };
         for (down, 1..) |name, i| {
-            source = try self.computePass(builder, name, .downsample, source, source, levels[i - 1], levels[i]);
+            source = try self.computePass(builder, name, .downsample, source, source, levels[i - 1], levels[i], .rgba8_unorm);
         }
         const up = [_][:0]const u8{ "Upsample 1", "Upsample 2", "Upsample 3" };
         for (up, 0..) |name, i| {
             const level = levels.len - 1 - i;
-            source = try self.computePass(builder, name, .upsample, source, source, levels[level], levels[level - 1]);
+            source = try self.computePass(builder, name, .upsample, source, source, levels[level], levels[level - 1], .rgba8_unorm);
         }
-        source = try self.computePass(builder, "Composite bloom", .composite, source, scene_color, extent, extent);
-        _ = try self.computePass(builder, "Unused highlights", .extract, scene_color, scene_color, extent, extent);
+        source = try self.computePass(builder, "Composite bloom", .composite, source, scene_color, extent, extent, .rgba8_unorm);
+        _ = try self.computePass(builder, "Unused highlights", .extract, scene_color, scene_color, extent, extent, .rgba8_unorm);
         try builder.addPass("Tone map", ToneBindings{
             .source = source.bind(.fragment_sampled),
             .color = output.bind(.color_output),
         }, Draw{ .pipeline = self.tone_pipeline, .extent = extent }, recordToneMap);
     }
 
-    fn computePass(self: Post, builder: *rg.Builder, name: [:0]const u8, mode: Mode, source: rg.Resource, base: rg.Resource, input: rhi.Extent2D, output: rhi.Extent2D) !rg.Resource {
+    pub fn addHdr(self: Post, builder: *rg.Builder, extent: rhi.Extent2D, scene: rg.Resource) !rg.Resource {
+        const levels = [4]rhi.Extent2D{ extent, reduced(extent, 1), reduced(extent, 2), reduced(extent, 3) };
+        const down = [_][:0]const u8{ "Bloom downsample 1", "Bloom downsample 2", "Bloom downsample 3" };
+        var chain: [levels.len]rg.Resource = undefined;
+        chain[0] = scene;
+        for (down, 1..) |name, i| {
+            chain[i] = try self.computePass(builder, name, .downsample, chain[i - 1], chain[i - 1], levels[i - 1], levels[i], .rgba16_float);
+        }
+        var source = chain[3];
+        const up = [_][:0]const u8{ "Bloom upsample 2", "Bloom upsample 1" };
+        for (up, 0..) |name, i| {
+            const level = 3 - i;
+            source = try self.computePass(builder, name, .upsample, source, chain[level - 1], levels[level], levels[level - 1], .rgba16_float);
+        }
+        return source;
+    }
+
+    fn computePass(self: Post, builder: *rg.Builder, name: [:0]const u8, mode: Mode, source: rg.Resource, base: rg.Resource, input: rhi.Extent2D, output: rhi.Extent2D, format: rhi.Format) !rg.Resource {
         const destination = try builder.create(.{ .image = .{
             .width = output.width,
             .height = output.height,
-            .format = .rgba8_unorm,
+            .format = format,
             .usage = .{ .sampled = true, .storage = true },
             .name = name.ptr,
         } });

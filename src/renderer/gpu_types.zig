@@ -93,27 +93,73 @@ pub const ScenePush = extern struct {
     vp: Matrix,
     streams: Address(SceneStreams),
     dfg: Address([2]f32),
-    eye: [3]f32,
+    frame: Address(LightingFrame),
+    shadows: [4]u32 = @splat(0),
     instance_id: u32 = 0,
     material_id: u32 = 0,
     debug_view: u32 = 0,
     vertex_base: u32 = 0,
-    orthographic: u32 = 0,
+};
+pub const LightingFrame = extern struct {
+    environment: Address([4]f32),
+    aerial: Address(AerialSample),
+    inverse_vp: Matrix,
+    shadow0: Matrix,
+    shadow1: Matrix,
+    shadow2: Matrix,
+    shadow3: Matrix,
+    splits: [4]f32,
+    texels: [4]f32,
+    eye: [3]f32,
+    orthographic: u32,
     view_direction: [3]f32,
+    near_plane: f32,
+    sun: [3]f32,
+    shadow_size: u32,
+    viewport: Extent,
+};
+pub const AerialSample = extern struct { radiance: [4]f32, transmittance: [4]f32 };
+pub const AtmospherePush = extern struct {
+    transmittance: Address([4]f32) = .{ .value = 0 },
+    scattering: Address([4]f32) = .{ .value = 0 },
+    sky: Address([4]f32) = .{ .value = 0 },
+    cube: Address([4]f32) = .{ .value = 0 },
+    environment: Address([4]f32) = .{ .value = 0 },
+    aerial: Address(AerialSample) = .{ .value = 0 },
+    frame: Address(LightingFrame) = .{ .value = 0 },
+    sun: [3]f32 = @splat(0),
+    altitude: f32 = 0,
+    debug_view: u32 = 0,
     padding: u32 = 0,
 };
 pub const DfgPush = extern struct { destination: Address([2]f32) };
+pub const ExposurePush = extern struct {
+    histogram: Address(u32),
+    adapted: Address([2]f32) = .{ .value = 0 },
+    size: Extent,
+    image: u32 = 0,
+    delta_seconds: f32 = 0,
+};
 pub const TonePush = extern struct {
+    adapted: Address([2]f32),
+    histogram: Address(u32),
+    sky: Address([4]f32),
     image: u32,
+    bloom: u32,
+    shadows: [4]u32,
+    size: Extent,
     ev100: f32,
+    compensation: f32,
+    automatic: u32,
     aces: u32,
     srgb_attachment: u32,
     debug_view: u32,
 };
 
 pub const types = .{
-    Vertex,   Instance,    CubePush,     Extent,    PostPush, Matrix,   SurfaceMap, Surface, Placement,
-    Punctual, DebugVertex, SceneStreams, ScenePush, DfgPush,  TonePush,
+    Vertex,       Instance,    CubePush,     Extent,    PostPush, Matrix,   SurfaceMap,    Surface,      Placement,
+    Punctual,     DebugVertex, SceneStreams, ScenePush, DfgPush,  TonePush, LightingFrame, AerialSample, AtmospherePush,
+    ExposurePush,
 };
 
 pub fn name(comptime T: type) []const u8 {
@@ -128,12 +174,13 @@ fn slangType(comptime T: type) []const u8 {
         [2]f32 => "float2",
         [3]f32 => "float3",
         [4]f32 => "float4",
+        [4]u32 => "uint4",
         else => if (@hasDecl(T, "pointee")) slangType(T.pointee) ++ "*" else name(T),
     };
 }
 
 pub const declarations = result: {
-    @setEvalBranchQuota(20_000);
+    @setEvalBranchQuota(80_000);
     var source: []const u8 = std.fmt.comptimePrint("// Generated from Zig GPU types.\nstatic const float hdrUnit = {d}.0;\n", .{hdr_unit});
     for (types) |T| {
         source = source ++ "struct " ++ name(T) ++ "\n{\n";
@@ -146,7 +193,7 @@ pub const declarations = result: {
 };
 
 pub const reflection_probe = result: {
-    @setEvalBranchQuota(20_000);
+    @setEvalBranchQuota(80_000);
     var source: []const u8 = "#include \"gpu_types.slang\"\n";
     for (types) |T| {
         const type_name = name(T);

@@ -56,7 +56,10 @@ pub const Scene = union(SceneKind) {
 
     pub fn usePipelines(self: *Scene, pipelines: ShaderPipelines.Handles) void {
         switch (self.*) {
-            .spheres, .model => |*pbr| pbr.pipelines = pipelines,
+            .spheres, .model => |*pbr| {
+                pbr.pipelines = pipelines;
+                pbr.atmosphere_state.invalidate();
+            },
             .triangle => self.triangle = pipelines.get("triangle"),
             .cubes => self.cubes.pipeline = pipelines.get("cubes"),
             .graph10 => |*graph| {
@@ -95,6 +98,13 @@ pub const Scene = union(SceneKind) {
                 try graph10.cubes.add(builder, extent, scene_color, depth);
                 try graph10.post.add(builder, extent, scene_color, output);
             },
+        }
+    }
+
+    pub fn verifyAtmosphere(self: *const Scene) !void {
+        switch (self.*) {
+            .spheres, .model => |*pbr| try pbr.verifyAtmosphere(),
+            else => return error.RenderSceneRequired,
         }
     }
 
@@ -244,4 +254,10 @@ pub const Stats = struct {
 
 fn mean(total: u64, count: u64) f64 {
     return if (count == 0) 0 else @as(f64, @floatFromInt(total)) / @as(f64, @floatFromInt(count));
+}
+
+test {
+    _ = @import("scene/shadows.zig");
+    _ = @import("scene/exposure.zig");
+    _ = @import("scene/atmosphere.zig");
 }

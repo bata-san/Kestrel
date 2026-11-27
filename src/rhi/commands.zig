@@ -247,6 +247,18 @@ pub fn endRendering(id: CommandBuffer) !void {
     ctx.device.dispatch.vkCmdEndRendering(try context.recordingHandle(ctx, id));
 }
 
+/// Record a small inline buffer upload on the transfer copy stage.
+pub fn updateBuffer(id: CommandBuffer, destination: objects.Buffer, offset: u64, data: []const u8) !void {
+    const ctx = try context.get();
+    const command = try context.recordingHandle(ctx, id);
+    const buffer = ctx.objects.buffer.get(destination) orelse return error.InvalidBuffer;
+    if (!buffer.usage.transfer_dst) return error.InvalidBufferUsage;
+    if (data.len == 0 or data.len > 65536 or (data.len | offset) % 4 != 0)
+        return error.InvalidBufferUpdate;
+    if (offset > buffer.size or data.len > buffer.size - offset) return error.BufferRangeOutOfBounds;
+    ctx.device.dispatch.vkCmdUpdateBuffer(command, buffer.handle, offset, data.len, data.ptr);
+}
+
 /// Copy the first color mip and layer into a tightly packed buffer.
 pub fn copyTextureToBuffer(
     id: CommandBuffer,

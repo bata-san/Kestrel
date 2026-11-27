@@ -1,6 +1,7 @@
 #include "gpu_types.slang"
 #include "resource.slang"
 #include "pbr_brdf.slang"
+#include "sky_common.slang"
 
 [[vk::push_constant]] ConstantBuffer<ScenePush> push;
 
@@ -100,6 +101,58 @@ float3 irradiance(Punctual light, float3 world, out float3 l)
     return light.color * (light.intensity * attenuation);
 }
 
+uint cascadeFor(LightingFrame* frame, float3 world)
+{
+    float z = dot(world - frame->eye, frame->view_direction);
+    return uint(z > frame->splits.x) + uint(z > frame->splits.y) + uint(z > frame->splits.z) + uint(z > frame->splits.w);
+}
+
+float sunVisibility(uint cascade, float3 world, float3 geometricNormal)
+{
+    if (cascade >= 4) return 1;
+    LightingFrame* frame = push.frame;
+    Matrix vp = frame->shadow0;
+    switch (cascade)
+    {
+        case 1: vp = frame->shadow1; break;
+        case 2: vp = frame->shadow2; break;
+        case 3: vp = frame->shadow3; break;
+    }
+    float nl = saturate(dot(geometricNormal, frame->sun));
+    float3 offset = geometricNormal * frame->texels[cascade] * (0.35 + 1.35 * sqrt(1 - nl * nl));
+    float3 clip = applyMatrix(vp, float4(world + offset, 1)).xyz;
+    float2 uv = clip.xy * 0.5 + 0.5;
+    if (any(uv < 0) || any(uv >= 1) || clip.z < 0 || clip.z > 1) return 1;
+    int size = int(frame->shadow_size);
+    float2 position = uv * size - 0.5;
+    int2 center = int2(floor(position));
+    float2 f = frac(position);
+    float visible = 0;
+    uint slot = NonUniformResourceIndex(push.shadows[cascade]);
+    [unroll] for (int y = -1; y <= 2; ++y)
+        [unroll] for (int x = -1; x <= 2; ++x)
+        {
+            int2 p = clamp(center + int2(x, y), 0, size - 1);
+            float depth = sampledImages[slot].Load(int3(p, 0)).x;
+            float2 w = max(0, 2 - abs(float2(x, y) - f));
+            visible += float(clip.z + 0.000025 >= depth) * w.x * w.y;
+        }
+    return visible / 16;
+}
+
+float3 directBrdf(float3 incident, float3 l, float3 n, float3 v, float nv,
+    float a2, float3 f0, float3 diffuse, float3 compensation)
+{
+    float nl = saturate(dot(n, l));
+    if (nl <= 0) return 0;
+    float3 h = normalize(v + l);
+    float nh = saturate(dot(n, h));
+    float3 fresnel = lerp(f0, float3(1), fresnelWeight(dot(v, h)));
+    float3 diffuseBRDF = (1 - fresnel) * diffuse / pi;
+    float3 specular = fresnel * compensation * (ggx(nh, a2) * smithVisibility(nv, nl, a2));
+    return (diffuseBRDF + specular) * incident * nl;
+}
+
 [shader("fragment")]
 [earlydepthstencil]
 float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
@@ -117,7 +170,8 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
         rough *= mr.x;
         metal *= mr.y;
     }
-    float3 n = normalize(input.normal);
+    float3 geometricNormal = normalize(input.normal);
+    float3 n = geometricNormal;
     if (surface.normal_map.image != 0xffffffff)
     {
         float3 map = mapSample(surface.normal_map, input.uv).xyz * 2 - 1;
@@ -128,7 +182,7 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
         float3 b = cross(n, t) * (input.tangent.w < 0 ? -1 : 1);
         n = normalize(t * map.x + b * map.y + n * map.z);
     }
-    if (!front) n = -n;
+    if (!front) { n = -n; geometricNormal = -geometricNormal; }
 
     float ao = 1;
     if (surface.ao_map.image != 0xffffffff)
@@ -156,7 +210,7 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
 
     rough = clamp(rough, 0.045, 1);
     float a2 = rough * rough * rough * rough;
-    float3 v = push.orthographic != 0 ? -push.view_direction : normalize(push.eye - input.world);
+    float3 v = push.frame->orthographic != 0 ? -push.frame->view_direction : normalize(push.frame->eye - input.world);
     float nv = max(dot(n, v), 1e-4);
     float3 f0 = lerp(float3(0.04), base.rgb, metal);
     float2 dfg = dfgSample(nv, rough);
@@ -164,25 +218,29 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
     float energy = max(dfg.x + dfg.y, 1e-3);
     float3 compensation = 1 + f0 * (rcp(energy) - 1);
     float3 diffuse = base.rgb * (1 - metal);
-    const float3 ground = float3(370, 290, 225);
-    const float3 sky = float3(1500, 1920, 2800);
-    float3 ambientDiffuse = lerp(ground, sky, n.y * 0.5 + 0.5) * diffuse * (1 - f0);
-    float reflectionY = lerp(reflect(-v, n).y, n.y, rough * rough);
-    float3 ambientSpecular = lerp(ground, sky, reflectionY * 0.5 + 0.5) * (f0 * dfg.x + dfg.y) * compensation;
-    float3 result = emission + ao * (ambientDiffuse + ambientSpecular);
+    LightingFrame* frame = push.frame;
+    float4* environment = frame->environment;
+    uint cascade = cascadeFor(frame, input.world);
+    float visibility = frame->sun.y > 0 ? sunVisibility(cascade, input.world, geometricNormal) : 1;
+    if (push.debug_view == 9)
+    {
+        const float3 colors[5] = { float3(1, 0.23, 0.21), float3(0.22, 1, 0.3),
+            float3(0.26, 0.43, 1), float3(1, 0.77, 0.22), float3(0.35) };
+        return float4(colors[cascade] * lerp(0.33, 0.9, visibility), alpha);
+    }
+    float3 ambientDiffuse = sampleDiffuse(environment, n) * hdrUnit * diffuse * (1 - f0);
+    float3 ambientSpecular = sampleSpecular(environment, reflect(-v, n), rough) * hdrUnit *
+        (f0 * dfg.x + dfg.y) * compensation;
+    float specOcclusion = saturate(pow(nv + ao, exp2(-16 * rough - 1)) - 1 + ao);
+    float3 result = emission + ao * ambientDiffuse + specOcclusion * ambientSpecular;
+    result += directBrdf(environment[9].rgb * visibility, frame->sun, n, v, nv, a2, f0, diffuse, compensation);
     for (uint i = 0; i < push.streams->light_count; ++i)
     {
         float3 l;
         float3 incident = irradiance(push.streams->lights[i], input.world, l);
-        float nl = saturate(dot(n, l));
-        if (nl <= 0) continue;
-        float3 h = normalize(v + l);
-        float nh = saturate(dot(n, h));
-        float3 fresnel = lerp(f0, float3(1), fresnelWeight(dot(v, h)));
-        float3 diffuseBRDF = (1 - fresnel) * diffuse / pi;
-        float3 specular = fresnel * compensation * (ggx(nh, a2) * smithVisibility(nv, nl, a2));
-        result += (diffuseBRDF + specular) * incident * nl;
+        result += directBrdf(incident, l, n, v, nv, a2, f0, diffuse, compensation);
     }
+    result = applyAerial(frame, input.clip.xy, input.world, result);
     return float4(min(result / hdrUnit, 65504), alpha);
 }
 

@@ -44,6 +44,7 @@ pub fn build(b: *std.Build) void {
         .target = b.graph.host,
     }) });
     shader_tool.root_module.addAnonymousImport("shader_manifest", .{ .root_source_file = b.path("shaders/manifest.zig") });
+    shader_tool.root_module.addAnonymousImport("platform", .{ .root_source_file = b.path("src/platform/root.zig") });
     const manifest_tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("shaders/manifest.zig"),
         .target = b.graph.host,

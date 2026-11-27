@@ -92,6 +92,7 @@ pub const Device = Dispatch(&.{
     .{ .name = "vkUnmapMemory" },
     .{ .name = "vkInvalidateMappedMemoryRanges" },
     .{ .name = "vkFlushMappedMemoryRanges" },
+    .{ .name = "vkCmdUpdateBuffer" },
     .{ .name = "vkCmdCopyBuffer" },
     .{ .name = "vkCmdCopyBufferToImage" },
     .{ .name = "vkCmdDrawIndexed" },

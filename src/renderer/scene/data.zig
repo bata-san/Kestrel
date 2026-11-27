@@ -3,7 +3,8 @@ const gpu = @import("../gpu_types.zig");
 const rhi = @import("rhi");
 
 pub const Alpha = enum(u32) { solid, mask, blend };
-pub const DebugView = enum(u32) { shaded, baseColor, normal, roughness, metallic, occlusion, emissive, lighting, uv };
+pub const DebugView = enum(u32) { shaded, baseColor, normal, roughness, metallic, occlusion, emissive, lighting, uv, cascades, shadowMap, histogram, skyView };
+pub const Exposure = enum { auto, manual };
 pub const ToneMap = enum { agx, aces };
 
 pub const Camera = extern struct {
@@ -35,6 +36,11 @@ pub const View = struct {
     debug_view: DebugView = .shaded,
     tone_map: ToneMap = .agx,
     ev100: f32 = 14,
+    exposure: Exposure = .auto,
+    exposure_compensation: f32 = 0,
+    delta_seconds: f32 = 1.0 / 60.0,
+    sun_elevation: f32 = 45,
+    sun_azimuth: f32 = -35,
     draw_lines: bool = false,
 };
 

@@ -1,6 +1,7 @@
 #include "gpu_types.slang"
 #include "resource.slang"
 #include "pbr_brdf.slang"
+#include "sky_common.slang"
 
 [[vk::push_constant]] ConstantBuffer<DfgPush> dfgPush;
 [[vk::push_constant]] ConstantBuffer<TonePush> tone;
@@ -98,9 +99,33 @@ float3 decodeSrgb(float3 x)
 float4 toneFragment(float4 pixel : SV_Position) : SV_Target
 {
     float3 color = sampledImages[tone.image].Load(int3(int2(pixel.xy), 0)).rgb;
-    if (tone.debug_view == 0 || tone.debug_view == 7)
+    float2 uv = pixel.xy / float2(tone.size.width, tone.size.height);
+    if (tone.debug_view == 10)
     {
-        color *= hdrUnit * exp2(-tone.ev100) / 1.2;
+        uint2 tile = uint2(uv * 2);
+        uint slot = tone.shadows[tile.y * 2 + tile.x];
+        uint width, height;
+        sampledImages[NonUniformResourceIndex(slot)].GetDimensions(width, height);
+        float depth = sampledImages[NonUniformResourceIndex(slot)].Load(int3(int2(frac(uv * 2) * float2(width, height)), 0)).x;
+        color = depth.xxx;
+    }
+    else if (tone.debug_view == 11)
+    {
+        uint bin = min(uint(uv.x * 256), 255u);
+        float peak = max(1, (*tone.adapted).y);
+        float height = sqrt(tone.histogram[bin] / peak);
+        color = 1 - uv.y < height ? float3(0.21, 0.77, 0.85) : float3(0.024);
+    }
+    else if (tone.debug_view == 12)
+    {
+        color = sampleTable(tone.sky, skySize, float2(uv.x, 1 - uv.y)).rgb;
+        color = agx(color * hdrUnit * exp2(-tone.ev100 + tone.compensation) / 1.2);
+    }
+    else if (tone.debug_view == 0 || tone.debug_view == 7)
+    {
+        float3 blurred = sampledImages[tone.bloom].SampleLevel(globalSamplers[2], uv, 0).rgb;
+        float ev = tone.automatic != 0 ? (*tone.adapted).x : tone.ev100;
+        color = lerp(color, blurred, 0.045) * hdrUnit * exp2(-ev + tone.compensation) / 1.2;
         color = tone.aces != 0 ? aces(color) : agx(color);
     }
     // Dither in the 8-bit output domain, including on sRGB attachments.

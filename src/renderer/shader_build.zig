@@ -1,3 +1,5 @@
+const builtin = @import("builtin");
+const platform = @import("platform");
 const std = @import("std");
 const manifest = @import("shader_manifest");
 const gpu = @import("gpu_types.zig");
@@ -130,7 +132,14 @@ fn runReloadTest(init: std.process.Init, executable: []const u8) !void {
         .stdout_limit = .limited(256 * 1024),
         .stderr_limit = .limited(256 * 1024),
     });
-    std.debug.print("{s}{s}", .{ result.stdout, result.stderr });
+    if (builtin.os.tag == .windows) {
+        // Zig 0.16 treats inherited stderr as synchronous and panics if an
+        // overlapped pipe returns STATUS_PENDING while relaying the child log.
+        platform.console.write(result.stdout);
+        platform.console.write(result.stderr);
+    } else {
+        std.debug.print("{s}{s}", .{ result.stdout, result.stderr });
+    }
     if (result.term != .exited or result.term.exited != 0) return error.HotReloadGpuTestFailed;
     if (std.mem.indexOf(u8, result.stderr, "event=shader_compile_failed") == null or
         std.mem.indexOf(u8, result.stderr, "event=shader_compiler_output") == null)

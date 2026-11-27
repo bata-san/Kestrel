@@ -93,10 +93,8 @@ pub fn extract(arena: *Arena, source: asset.Scene) !render.Data {
         }
     }
 
-    var directional = false;
-    for (source.lights) |light| directional = directional or light.kind == .directional;
-    const lights = try arena.allocSlice(render.Punctual, source.lights.len + @intFromBool(!directional));
-    for (source.lights, lights[0..source.lights.len]) |light, *out| out.* = .{
+    const lights = try arena.allocSlice(render.Punctual, source.lights.len);
+    for (source.lights, lights) |light, *out| out.* = .{
         .position = render.xyz(light.position),
         .kind = @intFromEnum(light.kind),
         .direction = render.xyz(light.direction),
@@ -105,11 +103,6 @@ pub fn extract(arena: *Arena, source: asset.Scene) !render.Data {
         .intensity = light.intensity,
         .inner_cos = @cos(light.inner_cone_angle),
         .outer_cos = @cos(light.outer_cone_angle),
-    };
-    if (!directional) lights[lights.len - 1] = .{
-        .direction = render.xyz(Vec3.init(0.38, -0.82, -0.42).normalize()),
-        .intensity = 96000,
-        .color = .{ 1, 0.92, 0.81 },
     };
     const cameras = try arena.allocSlice(render.Camera, source.cameras.len);
     for (source.cameras, cameras) |camera, *out| out.* = .{
@@ -234,7 +227,7 @@ pub fn spheres(arena: *Arena) !asset.Scene {
     const meshes = try arena.allocSlice(asset.Mesh, placements.len);
     const materials = try arena.allocSlice(asset.Material, placements.len);
     const primitives = try arena.allocSlice(asset.Primitive, placements.len);
-    const lights = try arena.allocSlice(asset.Light, 1);
+    const lights: []asset.Light = &.{};
 
     for (0..rows + 1) |y| {
         const v = @as(f32, @floatFromInt(y)) / rows;
@@ -305,17 +298,6 @@ pub fn spheres(arena: *Arena) !asset.Scene {
             .roughness_factor = x / 6,
         };
     }
-    lights[0] = .{
-        .position = .zero,
-        .direction = Vec3.init(0.38, -0.82, -0.42).normalize(),
-        .kind = .directional,
-        .range = 0,
-        .color = .{ .x = 1, .y = 0.94, .z = 0.85 },
-        .intensity = 96000,
-        .inner_cone_angle = 0,
-        .outer_cone_angle = 0,
-        .node = asset.none,
-    };
     return .{
         .positions = positions,
         .normals = normals,

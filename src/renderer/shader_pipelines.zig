@@ -89,6 +89,8 @@ pub fn request(format: rhi.Format, codes: Codes) !Handles {
             .post => @sizeOf(gpu.PostPush),
             .scene => @sizeOf(gpu.ScenePush),
             .dfg => @sizeOf(gpu.DfgPush),
+            .atmosphere => @sizeOf(gpu.AtmospherePush),
+            .exposure => @sizeOf(gpu.ExposurePush),
             .tone => @sizeOf(gpu.TonePush),
         };
         if (desc.compute.len != 0) {
