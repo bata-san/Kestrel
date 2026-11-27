@@ -277,7 +277,7 @@ test "corrupt toc, payload, version, lengths and names" {
     bytes[8] = 2;
     try std.testing.expectError(error.UnsupportedArchiveVersion, View.open(bytes));
     bytes[8] = 1;
-    try std.testing.expectError(error.InvalidArchive, View.open(bytes[0..bytes.len - 1]));
+    try std.testing.expectError(error.InvalidArchive, View.open(bytes[0 .. bytes.len - 1]));
     try std.testing.expectError(error.InvalidAssetName, build(std.testing.allocator, &.{.{ .name = "../secret", .kind = .blob, .bytes = "" }}));
     try std.testing.expectError(error.DuplicateAsset, build(std.testing.allocator, &.{ input[0], input[0] }));
     // Attack with a recomputed TOC digest must still fail structural validation.
