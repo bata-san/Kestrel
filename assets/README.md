@@ -36,3 +36,35 @@ Kestrel は読み込み時に頂点を再構成(接線生成・溶接)しミッ�
 
 代替の候補(どれも同じリポジトリ、ライセンスは metadata.json で確認済み): ヘルメット系は FlightHelmet(CC0、既定で取得)・SciFiHelmet(CC0)、
 大きめの屋内/卓上シーンは ABeautifulGame(CC-BY-4.0)。Sponza 級の建築シーンで CC-BY 系のものは glTF-Sample-Assets には無い。
+
+## Intel New Sponza(手動取得、リポジトリ外)
+
+FBX ローダとテクスチャ圧縮(タスク C3)の計測用。`tools/fetch-assets.ps1` の対象外で、利用者が配布ページから手動で
+ダウンロードしてリポジトリ外に展開する。**展開物・変換物・キャッシュ(KTX2)はコミットしない。**
+
+| 項目 | 内容 |
+|---|---|
+| 作品 | Intel Sponza(New Sponza)。メインの FBX と、カーテンの追加パック |
+| 著作者表示 | © Intel Corporation |
+| ライセンス | CC-BY(配布ページの表記。**バージョンの記載なし**) |
+| 取得元 | https://www.intel.com/content/www/us/en/developer/topic-technology/graphics-research/samples.html(2026-11-27 確認) |
+| 取得方法 | 利用者が手動でダウンロード(2026-11-27)。エージェントはダウンロードしていない |
+| 使ったファイル | `New_Sponza_001_fbx.zip`(FBX 本体)、`textures_01.zip` / `textures_02.zip` / `textures_03.zip`(4096² PNG 149 枚)、`NewSponza_Curtains_FBX.zip` と `curtain_textures.zip`(カーテン、PNG 12 枚)。3ds Max ファイル(`New_Sponza_002_maxfile.zip`)は使わない・展開しない |
+| 展開先(例) | `E:\KestrelAssets\IntelSponza\<zip 名>\`(zip ごとに空の新規ディレクトリへ)。キャッシュは `E:\KestrelAssets\cache\` |
+
+未確定の点: 配布ページは CC-BY とだけ記し、バージョン(3.0 / 4.0 など)を示していない。また Intel サイト全体の
+利用規約(Intel Terms of Use)がサンプルのダウンロードにどう関わるかは確認できていない。CC-BY として扱う場合は、
+画面写真などを公開するときに作品名・© Intel Corporation・CC-BY・改変の有無(Kestrel は読み込み時に
+テクスチャを縮小・BC 圧縮し、頂点を再構成する)を示す。プロジェクトとしての利用判断が出るまでは手元の計測用に留める。
+
+読み込み例(テクスチャはファイル名で探すので、展開したディレクトリを `--search-dir` に並べる):
+
+```
+zig build asset-info -Doptimize=ReleaseFast -- E:/KestrelAssets/IntelSponza/New_Sponza_001_fbx/New_Sponza_001.fbx ^
+  --compress bc --cache-dir E:/KestrelAssets/cache ^
+  --search-dir E:/KestrelAssets/IntelSponza/textures_01 --search-dir E:/KestrelAssets/IntelSponza/textures_02 ^
+  --search-dir E:/KestrelAssets/IntelSponza/textures_03
+```
+
+`zig build test` の統合テスト(`src/asset/fbx/tests.zig`)は `E:/KestrelAssets/IntelSponza`(環境変数
+`KESTREL_SPONZA_DIR` で変更可)に無ければ `error.SkipZigTest` になる。

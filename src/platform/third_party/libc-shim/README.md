@@ -20,3 +20,6 @@ Kestrel は C ランタイムをリンクしないので、取り込んだ C ラ
 静的ライブラリにしているのは、`asset` を import するだけで使わないモジュール(engine など)では
 `kestrel_c_*`(Zig 側の export)が解析されず、オブジェクトを直接リンクすると未定義シンボルになるため。
 アーカイブなら参照されたときだけ取り込まれる。
+
+`../ufbx/` はこのシムを使わない。ufbx 自身の `UFBX_NO_LIBC` 設定で標準ヘッダを読まず、必要な関数
+(`ufbx_sqrt` など)は `src/asset/fbx/libc.zig` が export する(`../ufbx/README.md`)。
