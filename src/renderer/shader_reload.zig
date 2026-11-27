@@ -13,6 +13,7 @@ pub const enabled = options.reload;
 const path_capacity = 4096;
 const max_shader_size = 1024 * 1024;
 const debounce_ns = 40 * std.time.ns_per_ms;
+const compile_lane_count = 4;
 
 pub const Reload = struct {
     source: []const u8,
@@ -21,7 +22,7 @@ pub const Reload = struct {
     jobs: *core.jobs.Scheduler,
     buffers: [manifest.permutations.len][]align(4) u8,
     codes: pipelines.Codes = undefined,
-    success: bool = false,
+    compile_succeeded: [compile_lane_count]bool = undefined,
     counter: core.jobs.Counter = .{},
     phase: enum { idle, compiling, building } = .idle,
     replacement: pipelines.Handles = .{},
@@ -53,7 +54,7 @@ pub const Reload = struct {
             storage.* = std.mem.sliceAsBytes(words);
         }
         self.jobs = try core.jobs.Scheduler.init(arena, .{
-            .worker_count = 1,
+            .worker_count = compile_lane_count,
             .job_pool_capacity = 8,
             .deque_capacity = 8,
             .global_queue_capacity = 8,
@@ -72,7 +73,7 @@ pub const Reload = struct {
     pub fn initialCodes(self: *Reload) !pipelines.Codes {
         try self.startCompile();
         self.jobs.wait(&self.counter);
-        if (!self.success) return error.InitialShaderCompileFailed;
+        if (!self.compileSucceeded()) return error.InitialShaderCompileFailed;
         return self.codes;
     }
 
@@ -101,7 +102,7 @@ pub const Reload = struct {
                     self.finishAttempt();
                     return false;
                 }
-                if (!self.success) {
+                if (!self.compileSucceeded()) {
                     self.failures += 1;
                     self.finishAttempt();
                     return false;
@@ -143,7 +144,19 @@ pub const Reload = struct {
 
     fn startCompile(self: *Reload) !void {
         self.compiling_change = self.last_change;
-        try self.jobs.runOne(core.jobs.JobDesc.fromPtr(compileJob, self), &self.counter);
+        var jobs: [compile_lane_count]core.jobs.JobDesc = undefined;
+        for (&jobs, 0..) |*job, lane| {
+            job.* = core.jobs.JobDesc.init(CompileJob, compileJob, .{ .reload = self, .lane = lane });
+        }
+        try self.jobs.run(&jobs, &self.counter);
+    }
+
+    fn compileSucceeded(self: *const Reload) bool {
+        std.debug.assert(self.counter.isZero());
+        for (self.compile_succeeded) |ok| {
+            if (!ok) return false;
+        }
+        return true;
     }
 
     fn finishAttempt(self: *Reload) void {
@@ -159,25 +172,29 @@ pub const Reload = struct {
         self.finishAttempt();
     }
 
-    fn compileJob(data: *anyopaque) void {
-        const self: *Reload = @ptrCast(@alignCast(data));
-        self.success = false;
-        for (manifest.permutations, 0..) |variant, index| {
-            self.codes[index] = self.compile(variant, self.buffers[index]) catch |err| {
+    const CompileJob = struct { reload: *Reload, lane: usize };
+
+    fn compileJob(job: *CompileJob) void {
+        const self = job.reload;
+        self.compile_succeeded[job.lane] = false;
+        var index = job.lane;
+        while (index < manifest.permutations.len) : (index += compile_lane_count) {
+            const variant = manifest.permutations[index];
+            self.codes[index] = self.compile(variant, self.buffers[index], job.lane) catch |err| {
                 core.log.write(.err, .app, .{ .event = .shader_compile_failed, .shader = variant.name, .reason = err });
                 return;
             };
         }
-        self.success = true;
+        self.compile_succeeded[job.lane] = true;
     }
 
-    fn compile(self: *const Reload, variant: manifest.Permutation, storage: []align(4) u8) ![]align(4) const u8 {
+    fn compile(self: *const Reload, variant: manifest.Permutation, storage: []align(4) u8, lane: usize) ![]align(4) const u8 {
         var source_buf: [path_capacity]u8 = undefined;
         const source = try std.fmt.bufPrint(&source_buf, "{s}/{s}", .{ self.source, variant.shader.file });
         var binary_buf: [path_capacity]u8 = undefined;
-        const binary = try std.fmt.bufPrint(&binary_buf, "{s}/shader.spv", .{self.work});
+        const binary = try self.scratchPath(&binary_buf, lane, "shader.spv");
         var capture_buf: [path_capacity]u8 = undefined;
-        const capture = try std.fmt.bufPrint(&capture_buf, "{s}/compiler.log", .{self.work});
+        const capture = try self.scratchPath(&capture_buf, lane, "compiler.log");
         var argv: [64][]const u8 = undefined;
         var len: usize = 0;
         const args = [_][]const u8{
@@ -230,11 +247,17 @@ pub const Reload = struct {
         try output.writeAll(gpu.declarations);
     }
 
+    fn scratchPath(self: *const Reload, buffer: []u8, lane: usize, name: []const u8) ![]const u8 {
+        return std.fmt.bufPrint(buffer, "{s}/{d}-{s}", .{ self.work, lane, name });
+    }
+
     fn removeWork(self: *const Reload) void {
-        for ([_][]const u8{ "gpu_types.slang", "shader.spv", "compiler.log" }) |name| {
-            var path: [path_capacity]u8 = undefined;
-            const target = std.fmt.bufPrint(&path, "{s}/{s}", .{ self.work, name }) catch unreachable;
-            file.delete(target);
+        var path: [path_capacity]u8 = undefined;
+        file.delete(std.fmt.bufPrint(&path, "{s}/gpu_types.slang", .{self.work}) catch unreachable);
+        for (0..compile_lane_count) |lane| {
+            for ([_][]const u8{ "shader.spv", "compiler.log" }) |name| {
+                file.delete(self.scratchPath(&path, lane, name) catch unreachable);
+            }
         }
         file.removeDirectory(self.work);
     }
