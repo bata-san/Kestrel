@@ -1,0 +1,29 @@
+# Zig
+.zig-cache/
+zig-cache/
+zig-out/
+zig-pkg/
+
+# Build / shader / asset outputs
+/build/
+*.spv
+*.pdb
+*.ilk
+*.obj
+*.exe
+*.dll
+*.lib
+
+# Profiling / captures
+*.tracy
+*.rdc
+
+# Editors / OS
+.vscode/
+.idea/
+.vs/
+Thumbs.db
+.DS_Store
+
+# Local tooling
+.claude/settings.local.json
