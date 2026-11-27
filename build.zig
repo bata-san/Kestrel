@@ -87,4 +87,18 @@ pub fn build(b: *std.Build) void {
     gpu_test.addArgs(&.{ "--headless", "--frames", "5", "--gpu-test" });
     gpu_test.setEnvironmentVariable("VK_LAYER_GPUAV_ENABLE", "true");
     b.step("gpu-test", "Verify headless rendering and deferred destruction on a GPU").dependOn(&gpu_test.step);
+
+    const bench_jobs_module = b.createModule(.{
+        .root_source_file = b.path("src/core/jobs/bench.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    bench_jobs_module.addImport("platform", built_modules[0]);
+    bench_jobs_module.addImport("core", built_modules[1]);
+    const bench_jobs_exe = b.addExecutable(.{
+        .name = "bench-jobs",
+        .root_module = bench_jobs_module,
+    });
+    const bench_jobs_step = b.step("bench-jobs", "Run job system parallelFor benchmark");
+    bench_jobs_step.dependOn(&b.addRunArtifact(bench_jobs_exe).step);
 }
