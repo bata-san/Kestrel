@@ -39,7 +39,7 @@ Zig 製の極限最適化 3D ゲームエンジンのプロジェクト。現在
 - `zig build smoke` でヘッドレスの 600 フレームを実行し、フレーム中の確保を検査する。計測結果は `zig-out/metrics` に出力する。
 - `zig build run` でウィンドウを開く。Esc キーまたはウィンドウを閉じて終了する。`zig build run -- --frames 300 --metrics-out zig-out/metrics-window` で 300 フレームを計測する。
 - `zig build gpu-test` でヘッドレスの三角形を描画し、指定画素、全画素の SHA-256、リソースの延期破棄を検証する。ゴールデンハッシュの更新には `zig build gpu-test -Dupdate-golden=true` を使う。
-- `zig build smoke-gpu` でウィンドウとヘッドレスを各 300 フレーム実行し、Vulkan の検証メッセージとフレーム中の確保を検査する。結果は `zig-out/metrics-gpu`、`zig-out/metrics-gpu-headless`、`zig-out/triangle.png`、`zig-out/triangle-headless.png` に出力する。GPU テストと GPU スモークには Vulkan 検証層が必要。
+- `zig build smoke-gpu` で三角形・立方体・graph10 を**ヘッドレス**で各 300 フレーム実行し、Vulkan の検証メッセージ、フレーム中の確保、同期パイプライン生成を検査する(ウィンドウは開かない)。結果は `zig-out/metrics-*-headless` と `zig-out/*-headless.png` に出力する。スワップチェーンを含むウィンドウ版は `zig build smoke-window`(ウィンドウが開くので、日常の検証では使わない)。GPU テストと GPU スモークには Vulkan 検証層が必要。
 - `zig build run -- --gpu-info zig-out/gpu-info.json` で GPU の機能とティアを出力する。ウィンドウとヘッドレスの両方で `--screenshot PATH` を指定すると終了時に PNG を保存する。
 - `--present-mode mailbox|immediate|fifo` でウィンドウの表示モードを選ぶ。既定値と未対応モード指定時のフォールバックは FIFO。
 - `--headless` でウィンドウを省略できる。`--sim-hz N` の既定値は 120 Hz。`--fps-cap N` の既定値はウィンドウありで 250、ヘッドレスで 0(無制限)。

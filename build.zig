@@ -144,19 +144,31 @@ pub fn build(b: *std.Build) void {
         gpu_test_step.dependOn(&graph_test.step);
     }
 
-    const smoke_gpu = b.step("smoke-gpu", "Verify 300 windowed and 300 headless frames with Vulkan validation");
-    const windowed_gpu = b.addRunArtifact(executable);
-    windowed_gpu.setCwd(b.path("."));
-    windowed_gpu.addArgs(&.{ "--smoke-gpu", "--frames", "300", "--check-zero-alloc", "--check-no-sync-pipeline", "--metrics-out", "zig-out/metrics-gpu", "--screenshot", "zig-out/triangle.png" });
+    // Verification runs headless so it never opens windows on the developer's desktop.
+    const smoke_gpu = b.step("smoke-gpu", "Verify 300 headless frames per scene with Vulkan validation (no windows)");
     const headless_gpu = b.addRunArtifact(executable);
     headless_gpu.setCwd(b.path("."));
     headless_gpu.addArgs(&.{ "--smoke-gpu", "--headless", "--frames", "300", "--check-zero-alloc", "--check-no-sync-pipeline", "--metrics-out", "zig-out/metrics-gpu-headless", "--screenshot", "zig-out/triangle-headless.png" });
-    headless_gpu.step.dependOn(&windowed_gpu.step);
+    const cubes_headless = b.addRunArtifact(executable);
+    cubes_headless.setCwd(b.path("."));
+    cubes_headless.addArgs(&.{ "--smoke-gpu", "--headless", "--scene", "cubes", "--frames", "300", "--check-zero-alloc", "--check-no-sync-pipeline", "--metrics-out", "zig-out/metrics-cubes-headless", "--screenshot", "zig-out/cubes-headless.png" });
+    cubes_headless.step.dependOn(&headless_gpu.step);
+    const graph10_headless = b.addRunArtifact(executable);
+    graph10_headless.setCwd(b.path("."));
+    graph10_headless.addArgs(&.{ "--smoke-gpu", "--headless", "--scene", "graph10", "--frames", "300", "--check-zero-alloc", "--check-no-sync-pipeline", "--metrics-out", "zig-out/metrics-graph10-headless", "--screenshot", "zig-out/graph10-headless.png" });
+    graph10_headless.step.dependOn(&cubes_headless.step);
+    smoke_gpu.dependOn(&graph10_headless.step);
+
+    // Swapchain coverage needs a real window; run it only on request.
+    const smoke_window = b.step("smoke-window", "Verify 300 windowed frames (opens windows; not part of routine verification)");
+    const windowed_gpu = b.addRunArtifact(executable);
+    windowed_gpu.setCwd(b.path("."));
+    windowed_gpu.addArgs(&.{ "--smoke-gpu", "--frames", "300", "--check-zero-alloc", "--check-no-sync-pipeline", "--metrics-out", "zig-out/metrics-gpu", "--screenshot", "zig-out/triangle.png" });
     const cubes_gpu = b.addRunArtifact(executable);
     cubes_gpu.setCwd(b.path("."));
     cubes_gpu.addArgs(&.{ "--smoke-gpu", "--scene", "cubes", "--frames", "300", "--check-zero-alloc", "--check-no-sync-pipeline", "--metrics-out", "zig-out/metrics-cubes", "--fps-cap", "0", "--screenshot", "zig-out/cubes.png" });
-    cubes_gpu.step.dependOn(&headless_gpu.step);
-    smoke_gpu.dependOn(&cubes_gpu.step);
+    cubes_gpu.step.dependOn(&windowed_gpu.step);
+    smoke_window.dependOn(&cubes_gpu.step);
 
     const bench_jobs_module = b.createModule(.{
         .root_source_file = b.path("src/core/jobs/bench.zig"),
