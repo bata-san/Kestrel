@@ -25,6 +25,71 @@ extern "kernel32" fn GetEnvironmentVariableW(name: [*:0]const u16, buffer: [*]u1
 extern "kernel32" fn GetTempPathW(capacity: u32, buffer: [*]u16) callconv(.winapi) u32;
 extern "kernel32" fn GetCurrentProcessId() callconv(.winapi) u32;
 
+const FileTime = extern struct { low: u32, high: u32 };
+const FindData = extern struct {
+    attributes: u32,
+    creation_time: FileTime,
+    last_access_time: FileTime,
+    last_write_time: FileTime,
+    size_high: u32,
+    size_low: u32,
+    reserved0: u32,
+    reserved1: u32,
+    name: [260]u16,
+    alternate_name: [14]u16,
+};
+extern "kernel32" fn FindFirstFileExW(pattern: [*:0]const u16, info_level: u32, data: *FindData, search_op: u32, filter: ?*anyopaque, flags: u32) callconv(.winapi) Handle;
+extern "kernel32" fn FindNextFileW(find: Handle, data: *FindData) callconv(.winapi) i32;
+extern "kernel32" fn FindClose(find: Handle) callconv(.winapi) i32;
+
+pub const DirEntry = struct {
+    /// UTF-8 (WTF-8) file name, valid only during the callback.
+    name: []const u8,
+    is_directory: bool,
+    size: u64,
+};
+
+/// Call `func(ctx, entry)` for every entry of the directory `path` (not recursive;
+/// `.` and `..` are skipped). Returns `error.FileNotFound` if the directory does not exist.
+pub fn forEachEntry(path: []const u8, ctx: anytype, comptime func: fn (@TypeOf(ctx), DirEntry) anyerror!void) anyerror!void {
+    var buffer: [path_capacity]u16 = undefined;
+    const full = try resolvePath(path, &buffer);
+    var len = full.len;
+    if (len + 3 >= buffer.len) return error.PathTooLong;
+    if (buffer[len - 1] != '\\') {
+        buffer[len] = '\\';
+        len += 1;
+    }
+    buffer[len] = '*';
+    buffer[len + 1] = 0;
+    const find_ex_info_basic = 1;
+    const find_ex_search_name_match = 0;
+    const find_first_ex_large_fetch = 2;
+    var data: FindData = undefined;
+    const find = FindFirstFileExW(buffer[0 .. len + 1 :0], find_ex_info_basic, &data, find_ex_search_name_match, null, find_first_ex_large_fetch);
+    if (@intFromPtr(find) == invalid_handle) {
+        const code = GetLastError();
+        if (code == file_not_found or code == path_not_found) return error.FileNotFound;
+        return error.DirectoryReadFailed;
+    }
+    defer _ = FindClose(find);
+    var name_buffer: [260 * 3]u8 = undefined;
+    while (true) {
+        const name_len = std.mem.indexOfScalar(u16, &data.name, 0) orelse data.name.len;
+        const wide = data.name[0..name_len];
+        const is_dot = (name_len == 1 and wide[0] == '.') or (name_len == 2 and wide[0] == '.' and wide[1] == '.');
+        if (!is_dot) {
+            const n = std.unicode.wtf16LeToWtf8(&name_buffer, wide);
+            try func(ctx, .{
+                .name = name_buffer[0..n],
+                .is_directory = data.attributes & directory_attribute != 0,
+                .size = (@as(u64, data.size_high) << 32) | data.size_low,
+            });
+        }
+        if (FindNextFileW(find, &data) == 0) break;
+    }
+}
+
 pub fn processId() u32 {
     return GetCurrentProcessId();
 }
@@ -253,4 +318,30 @@ test "file round trip through create and openRead" {
     var extra: [1]u8 = undefined;
     try std.testing.expectError(error.UnexpectedEndOfFile, in.readAll(&extra));
     try std.testing.expectError(error.FileNotFound, File.openRead(".zig-cache/kestrel-test/does-not-exist.bin"));
+}
+
+test "directory listing reports files and subdirectories" {
+    {
+        const a = try File.create(".zig-cache/kestrel-test/list/a.txt");
+        defer a.close();
+        try a.writeAll("abc");
+        const b = try File.create(".zig-cache/kestrel-test/list/sub/b.txt");
+        b.close();
+    }
+    const Seen = struct {
+        file: bool = false,
+        sub: bool = false,
+        others: u32 = 0,
+        fn visit(self: *@This(), entry: DirEntry) !void {
+            if (std.mem.eql(u8, entry.name, "a.txt") and !entry.is_directory and entry.size == 3) {
+                self.file = true;
+            } else if (std.mem.eql(u8, entry.name, "sub") and entry.is_directory) {
+                self.sub = true;
+            } else self.others += 1;
+        }
+    };
+    var seen: Seen = .{};
+    try forEachEntry(".zig-cache/kestrel-test/list", &seen, Seen.visit);
+    try std.testing.expect(seen.file and seen.sub);
+    try std.testing.expectError(error.FileNotFound, forEachEntry(".zig-cache/kestrel-test/no-such-dir", &seen, Seen.visit));
 }

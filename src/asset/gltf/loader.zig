@@ -9,6 +9,7 @@ const accessor = @import("accessor.zig");
 const geometry = @import("geometry.zig");
 const types = @import("types.zig");
 const image = @import("../image/root.zig");
+const texture = @import("../texture.zig");
 
 const log = core.log;
 const builtin = @import("builtin");
@@ -33,6 +34,21 @@ pub const Options = struct {
     generate_tangents: bool = true,
     /// Decode and mip images in parallel on this scheduler (null: on the calling thread).
     scheduler: ?*core.jobs.Scheduler = null,
+    /// `.bc`: BC7 for color / linear images, BC5 for normal maps (see `ImageFormat`).
+    compress: texture.Compression = .none,
+    /// Largest side of mip 0; larger images drop their top mip levels. 0 = no limit.
+    max_texture_size: u32 = 2048,
+    /// Directory of the cooked texture cache (KTX2). null disables the cache.
+    cache_dir: ?[]const u8 = null,
+
+    pub fn textureSettings(self: Options) texture.Settings {
+        return .{
+            .generate_mips = self.generate_mips,
+            .compress = self.compress,
+            .max_size = self.max_texture_size,
+            .cache_dir = self.cache_dir,
+        };
+    }
 };
 
 /// Extensions the loader implements. Anything else in `extensionsRequired` is an error.
@@ -136,63 +152,6 @@ fn parseGlb(bytes: []const u8) error{ InvalidGlb, UnsupportedVersion }!Glb {
 }
 
 const ImageKey = struct { source: u32, kind: image.Kind };
-
-const ImageResult = struct {
-    err: ?anyerror = null,
-    decode_ns: u64 = 0,
-    mip_ns: u64 = 0,
-};
-
-/// Decode + mip work for every image. Each image writes a disjoint part of
-/// `pixels` and `mips`, so images can run on the job scheduler in parallel.
-const ImageJobs = struct {
-    keys: []const ImageKey,
-    images: []const types.Image,
-    encoded: []const []const u8,
-    pixels: []u8,
-    mips: []types.MipLevel,
-    generate_mips: bool,
-    results: []ImageResult,
-
-    /// Worker entry: each image gets its own temporary arena.
-    fn runRange(self: *ImageJobs, start: usize, end: usize) void {
-        for (start..end) |i| {
-            var temp = Arena.init(scratch_reserve) catch |err| {
-                self.results[i] = .{ .err = err };
-                continue;
-            };
-            defer temp.deinit() catch {};
-            self.results[i] = self.process(&temp, i);
-        }
-    }
-
-    fn process(self: *ImageJobs, temp: *Arena, i: usize) ImageResult {
-        const mark = temp.mark();
-        defer temp.resetTo(mark);
-        const key = self.keys[i];
-        const img = self.images[i];
-        var result: ImageResult = .{};
-        const decode_start = time.now();
-        const decoded = image.decodeRgba8(temp, self.encoded[i]) catch |err| {
-            report(.err, .{ .event = .image_decode_failed, .image = key.source, .reason = image.failureReason() });
-            return .{ .err = err };
-        };
-        result.decode_ns = time.ticksToNs(time.now() - decode_start);
-        if (decoded.width != img.width or decoded.height != img.height) return .{ .err = error.InvalidImage };
-        const mip_start = time.now();
-        const data = self.pixels[@intCast(img.data_offset)..][0..@intCast(img.data_size)];
-        const levels = self.mips[img.first_mip..][0..img.mip_count];
-        if (self.generate_mips) {
-            image.buildMipChain(temp, decoded.pixels, img.width, img.height, key.kind, data, levels) catch |err| return .{ .err = err };
-        } else {
-            @memcpy(data, decoded.pixels);
-            levels[0] = .{ .offset = 0, .size = data.len, .width = img.width, .height = img.height };
-        }
-        for (levels) |*level| level.offset += img.data_offset;
-        result.mip_ns = time.ticksToNs(time.now() - mip_start);
-        return result;
-    }
-};
 
 const Loader = struct {
     out: *Arena,
@@ -604,74 +563,37 @@ const Loader = struct {
             if (!used) self.stats.unused_images += 1;
         }
         const keys = self.image_keys.items;
-        const images = try self.out.allocSlice(types.Image, keys.len);
-        for (keys, images) |key, *img| img.* = .{
-            .data_offset = 0,
-            .data_size = 0,
-            .width = 0,
-            .height = 0,
-            .first_mip = 0,
-            .mip_count = 0,
-            .color_space = if (key.kind == .srgb_color) .srgb else .linear,
-            .kind = key.kind,
-            .source = key.source,
-        };
-        if (!self.options.load_images or keys.len == 0) return .{ .images = images, .mips = &.{}, .pixels = &.{} };
-
-        // Read and probe every image to size the pixel and mip arrays exactly.
-        var stage = time.now();
-        const encoded = try self.sa().alloc([]const u8, keys.len);
-        var total_bytes: u64 = 0;
-        var total_mips: u64 = 0;
-        for (keys, images, encoded) |key, *img, *bytes| {
-            bytes.* = try self.imageBytes(key.source);
-            const probe_mark = self.temp.mark();
-            defer self.temp.resetTo(probe_mark);
-            const info = image.probe(self.temp, bytes.*) catch |err| {
-                report(.err, .{ .event = .image_unsupported, .image = key.source, .reason = image.failureReason() });
-                return err;
+        if (!self.options.load_images or keys.len == 0) {
+            const images = try self.out.allocSlice(types.Image, keys.len);
+            for (keys, images) |key, *img| img.* = .{
+                .data_offset = 0,
+                .data_size = 0,
+                .width = 0,
+                .height = 0,
+                .first_mip = 0,
+                .mip_count = 0,
+                .color_space = if (key.kind == .srgb_color) .srgb else .linear,
+                .kind = key.kind,
+                .source = key.source,
             };
-            img.width = info.width;
-            img.height = info.height;
-            img.mip_count = if (self.options.generate_mips) image.mipCount(info.width, info.height) else 1;
-            img.first_mip = @intCast(total_mips);
-            img.data_offset = total_bytes;
-            img.data_size = if (self.options.generate_mips)
-                image.mipChainBytes(info.width, info.height)
-            else
-                @as(u64, info.width) * info.height * 4;
-            total_bytes += img.data_size;
-            total_mips += img.mip_count;
+            return .{ .images = images, .mips = &.{}, .pixels = &.{} };
         }
-        if (total_bytes > std.math.maxInt(usize)) return error.OutOfMemory;
+
+        // Encoded bytes come from buffer views, data: URIs or files next to the glTF.
+        var stage = time.now();
+        const requests = try self.sa().alloc(texture.Request, keys.len);
+        for (keys, requests) |key, *request| {
+            request.* = .{ .inputs = .{ .{ .memory = try self.imageBytes(key.source) }, null }, .kind = key.kind, .source = key.source };
+        }
         self.stats.timings.image_read_ns = lap(&stage);
 
-        const pixels = try self.out.allocSlice(u8, @intCast(total_bytes));
-        const mips = try self.out.allocSlice(types.MipLevel, @intCast(total_mips));
-        self.stats.pixel_bytes = total_bytes;
-
-        var jobs: ImageJobs = .{
-            .keys = keys,
-            .images = images,
-            .encoded = encoded,
-            .pixels = pixels,
-            .mips = mips,
-            .generate_mips = self.options.generate_mips,
-            .results = try self.sa().alloc(ImageResult, keys.len),
-        };
-        @memset(jobs.results, .{});
-        if (self.options.scheduler) |scheduler| {
-            scheduler.parallelFor(keys.len, 1, &jobs, ImageJobs.runRange);
-        } else {
-            for (0..keys.len) |i| jobs.results[i] = jobs.process(self.temp, i);
-        }
-        for (jobs.results) |result| {
-            if (result.err) |err| return err;
-            self.stats.timings.image_decode_ns += result.decode_ns;
-            self.stats.timings.mip_ns += result.mip_ns;
-        }
-        self.stats.timings.image_process_ns = lap(&stage);
-        return .{ .images = images, .mips = mips, .pixels = pixels };
+        var cook_stats: texture.Stats = .{};
+        const output = try texture.cook(self.out, self.temp, requests, self.options.textureSettings(), self.options.scheduler, &cook_stats);
+        self.stats.timings.image_read_ns += cook_stats.prepare_ns;
+        self.stats.timings.image_process_ns = cook_stats.process_ns;
+        addCookStats(&self.stats, cook_stats);
+        self.stats.pixel_bytes = output.pixels.len;
+        return .{ .images = output.images, .mips = output.mips, .pixels = output.pixels };
     }
     fn imageBytes(self: *Loader, index: u32) ![]const u8 {
         const def = self.doc.images[index];
@@ -809,6 +731,20 @@ const Loader = struct {
         };
     }
 };
+
+/// Accumulate texture cooking counters into the scene statistics.
+pub fn addCookStats(stats: *types.LoadStats, cook: texture.Stats) void {
+    stats.timings.image_decode_ns += cook.decode_ns;
+    stats.timings.mip_ns += cook.mip_ns;
+    stats.timings.compress_ns += cook.compress_ns;
+    stats.timings.cache_read_ns += cook.cache_read_ns;
+    stats.timings.cache_write_ns += cook.cache_write_ns;
+    stats.timings.image_hash_ns += cook.hash_ns;
+    stats.cache_hits += cook.cache_hits;
+    stats.cache_misses += cook.cache_misses;
+    stats.cache_rejected += cook.cache_rejected;
+    stats.image_source_bytes += cook.source_bytes;
+}
 
 /// Structured log line. Silent in unit tests, which provoke errors on purpose.
 fn report(comptime level: log.Level, fields: anytype) void {

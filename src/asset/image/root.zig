@@ -7,6 +7,11 @@ const std = @import("std");
 const core = @import("core");
 const c_alloc = @import("../c_alloc.zig");
 
+/// BC7 / BC5 block compression.
+pub const bc = @import("bc.zig");
+/// KTX2 container (texture cache files).
+pub const ktx2 = @import("ktx2.zig");
+
 const Arena = core.memory.Arena;
 
 /// How texel values are interpreted when filtering mips.
@@ -120,15 +125,74 @@ pub fn buildMipChain(
     out: []u8,
     levels: []MipLevel,
 ) error{OutOfMemory}!void {
-    std.debug.assert(rgba.len == @as(usize, width) * height * 4);
     std.debug.assert(out.len == mipChainBytes(width, height));
     std.debug.assert(levels.len == mipCount(width, height));
+    return buildMipLevels(scratch, rgba, width, height, kind, 0, out, levels);
+}
+
+/// Size of mip level `level` of a `width` x `height` image.
+pub fn levelSize(width: u32, height: u32, level: u32) Info {
+    var w = width;
+    var h = height;
+    for (0..level) |_| {
+        w = @max(1, w / 2);
+        h = @max(1, h / 2);
+    }
+    return .{ .width = w, .height = h };
+}
+
+/// Mip levels to drop so that the largest side is at most `max_size` (0 = no limit).
+pub fn levelsToDrop(width: u32, height: u32, max_size: u32) u32 {
+    if (max_size == 0) return 0;
+    var w = width;
+    var h = height;
+    var drop: u32 = 0;
+    while (@max(w, h) > max_size) : (drop += 1) {
+        w = @max(1, w / 2);
+        h = @max(1, h / 2);
+    }
+    return drop;
+}
+
+/// RGBA8 bytes of `count` consecutive mip levels starting at `first`.
+pub fn mipLevelsBytes(width: u32, height: u32, first: u32, count: u32) u64 {
+    var total: u64 = 0;
+    for (first..first + count) |level| {
+        const s = levelSize(width, height, @intCast(level));
+        total += @as(u64, s.width) * s.height * 4;
+    }
+    return total;
+}
+
+/// Like `buildMipChain`, but writes only levels `first .. first + levels.len` of the
+/// chain of `rgba` (`out` is `mipLevelsBytes` long). Dropping the top levels is
+/// how textures are limited to a maximum size: the reduction uses the mip filter.
+/// Level 0 is copied unchanged when written.
+pub fn buildMipLevels(
+    scratch: *Arena,
+    rgba: []const u8,
+    width: u32,
+    height: u32,
+    kind: Kind,
+    first: u32,
+    out: []u8,
+    levels: []MipLevel,
+) error{OutOfMemory}!void {
+    std.debug.assert(rgba.len == @as(usize, width) * height * 4);
+    std.debug.assert(first + levels.len <= mipCount(width, height));
+    std.debug.assert(out.len == mipLevelsBytes(width, height, first, @intCast(levels.len)));
     const mark = scratch.mark();
     defer scratch.resetTo(mark);
 
-    @memcpy(out[0..rgba.len], rgba);
-    levels[0] = .{ .offset = 0, .size = rgba.len, .width = width, .height = height };
-    if (levels.len == 1) return;
+    var offset: u64 = 0;
+    var written: usize = 0;
+    if (first == 0) {
+        @memcpy(out[0..rgba.len], rgba);
+        levels[0] = .{ .offset = 0, .size = rgba.len, .width = width, .height = height };
+        offset = rgba.len;
+        written = 1;
+    }
+    if (written == levels.len) return;
 
     var current = try scratch.allocSlice(f32, rgba.len);
     for (rgba, current) |byte, *value| value.* = @as(f32, @floatFromInt(byte)) * (1.0 / 255.0);
@@ -137,17 +201,30 @@ pub fn buildMipChain(
 
     var w = width;
     var h = height;
-    var offset: u64 = rgba.len;
-    for (levels[1..]) |*level| {
+    var level_index: u32 = 0;
+    while (written < levels.len) {
         const nw = @max(1, w / 2);
         const nh = @max(1, h / 2);
+        const next_mark = scratch.mark();
         const next = try scratch.allocSlice(f32, @as(usize, nw) * nh * 4);
         downsample(current, w, h, next, nw, nh, kind);
-        const size = @as(u64, nw) * nh * 4;
-        encodeLevel(next, out[@intCast(offset)..][0..@intCast(size)], kind);
-        level.* = .{ .offset = offset, .size = size, .width = nw, .height = nh };
-        offset += size;
-        current = next;
+        level_index += 1;
+        if (level_index >= first) {
+            const size = @as(u64, nw) * nh * 4;
+            encodeLevel(next, out[@intCast(offset)..][0..@intCast(size)], kind);
+            levels[written] = .{ .offset = offset, .size = size, .width = nw, .height = nh };
+            offset += size;
+            written += 1;
+        }
+        // Keep only the current level: move `next` down over `current` when it was the tail.
+        if (level_index < first) {
+            const dst = current[0..next.len];
+            @memmove(dst, next);
+            scratch.resetTo(next_mark);
+            current = dst;
+        } else {
+            current = next;
+        }
         w = nw;
         h = nh;
     }
@@ -272,4 +349,6 @@ const srgb_midpoints: [255]f32 = blk: {
 
 test {
     _ = @import("tests.zig");
+    _ = @import("bc_tests.zig");
+    _ = ktx2;
 }

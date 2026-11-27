@@ -204,6 +204,16 @@ pub const LoadTimings = struct {
     mip_ns: u64 = 0,
     scene_ns: u64 = 0,
     total_ns: u64 = 0,
+    /// FBX: ufbx parsing (including unit / axis conversion).
+    parse_ns: u64 = 0,
+    /// Sum over images of hashing the source bytes (cache key).
+    image_hash_ns: u64 = 0,
+    /// Sum over images of BC7 / BC5 compression time.
+    compress_ns: u64 = 0,
+    /// Sum over images of cache lookups (read + validate + copy).
+    cache_read_ns: u64 = 0,
+    /// Sum over images of writing cache entries.
+    cache_write_ns: u64 = 0,
 };
 
 pub const LoadStats = struct {
@@ -216,6 +226,15 @@ pub const LoadStats = struct {
     unused_images: u32 = 0,
     file_bytes: u64 = 0,
     pixel_bytes: u64 = 0,
+    /// Encoded bytes of all source images read for cooking.
+    image_source_bytes: u64 = 0,
+    cache_hits: u32 = 0,
+    cache_misses: u32 = 0,
+    /// Cache entries that were invalid (corrupt, truncated) and rebuilt.
+    cache_rejected: u32 = 0,
+    /// FBX: texture files referenced by materials that were not found (slots left empty).
+    /// The strings live in the output arena.
+    missing_textures: []const []const u8 = &.{},
 };
 
 pub const Scene = struct {
