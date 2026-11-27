@@ -583,97 +583,52 @@ const Loader = struct {
 
     // ------------------------------------------------------------ meshes
 
+    /// Build every instanced ufbx mesh (in parallel on the scheduler), then
+    /// concatenate the per-mesh streams into the scene streams.
     fn loadMeshes(self: *Loader) !void {
         const lists = self.fbx.unnamed_0.unnamed_0;
         const fbx_meshes = parse.slice(lists.meshes);
         self.geometry = try self.sa().alloc(MeshGeometry, fbx_meshes.len);
-        for (fbx_meshes, self.geometry) |mesh, *g| {
+        const built = try self.sa().alloc(Built, fbx_meshes.len);
+        @memset(built, .{});
+        defer for (built) |*b| if (b.arena) |*arena| arena.deinit() catch {};
+        var jobs: MeshJobs = .{ .loader = self, .meshes = fbx_meshes, .built = built };
+        if (self.options.scheduler) |s| s.parallelFor(fbx_meshes.len, 1, &jobs, MeshJobs.run) else jobs.run(0, fbx_meshes.len);
+
+        const gpa = self.sa();
+        for (built, self.geometry) |*b, *g| {
             g.* = .{ .parts = &.{} };
-            if (mesh.*.unnamed_0.unnamed_0.instances.count == 0) continue;
-            g.parts = try self.meshParts(mesh);
+            if (b.err) |err| return err;
+            if (b.parts.len == 0) continue;
+            const base_vertex = self.positions.items.len;
+            const base_index = self.indices.items.len;
+            if (base_vertex + b.positions.items.len > std.math.maxInt(u32) or
+                base_index + b.indices.items.len > std.math.maxInt(u32)) return error.SceneTooLarge;
+            for (b.parts) |*part| {
+                part.vertex_offset += @intCast(base_vertex);
+                part.index_offset += @intCast(base_index);
+            }
+            g.parts = try gpa.dupe(Part, b.parts);
+            try self.positions.appendSlice(gpa, b.positions.items);
+            try self.normals.appendSlice(gpa, b.normals.items);
+            try self.tangents.appendSlice(gpa, b.tangents.items);
+            try self.uv0.appendSlice(gpa, b.uv0.items);
+            try self.uv1.appendSlice(gpa, b.uv1.items);
+            try self.colors.appendSlice(gpa, b.colors.items);
+            try self.indices.appendSlice(gpa, b.indices.items);
+            self.stats.generated_normals += b.generated_normals;
+            self.stats.generated_tangents += b.generated_tangents;
         }
     }
 
-    fn meshParts(self: *Loader, mesh: *c.ufbx_mesh) ![]Part {
-        var parts: std.ArrayList(Part) = .empty;
-        const fbx_parts = parse.slice(mesh.material_parts);
-        // The first instance decides which material a part uses for tangent UVs.
-        const first_node = parse.slice(mesh.unnamed_0.unnamed_0.instances)[0];
-        const triangles = try self.sa().alloc(u32, mesh.max_face_triangles * 3);
-        for (fbx_parts) |part| {
-            if (part.num_triangles == 0) continue;
-            const mark = self.temp.mark();
-            defer self.temp.resetTo(mark);
-            const ta = self.temp.allocator();
-            const corners = part.num_triangles * 3;
-            if (corners > std.math.maxInt(u32)) return error.SceneTooLarge;
-            var streams = try geometry.Streams.alloc(ta, corners);
-            var n: usize = 0;
-            const uv_sets = parse.slice(mesh.uv_sets);
-            var attributes: u32 = 0;
-            if (mesh.vertex_normal.exists) attributes |= if (mesh.generated_normals) types.Attribute.generated_normal else types.Attribute.normal;
-            if (uv_sets.len >= 1) attributes |= types.Attribute.texcoord0;
-            if (uv_sets.len >= 2) attributes |= types.Attribute.texcoord1;
-            if (mesh.vertex_color.exists) attributes |= types.Attribute.color0;
-            for (parse.slice(part.face_indices)) |face_index| {
-                const face = mesh.faces.data[face_index];
-                const count = c.ufbx_triangulate_face(triangles.ptr, triangles.len, mesh, face);
-                for (triangles[0 .. count * 3]) |corner| {
-                    streams.positions[n] = vec3(attrib3(mesh.vertex_position, corner));
-                    streams.normals[n] = if (mesh.vertex_normal.exists) normalize(vec3(attrib3(mesh.vertex_normal, corner))) else Vec3.unit_z;
-                    streams.uv0[n] = if (uv_sets.len >= 1) flipV(vec2(attrib2(uv_sets[0].vertex_uv, corner))) else Vec2.zero;
-                    streams.uv1[n] = if (uv_sets.len >= 2) flipV(vec2(attrib2(uv_sets[1].vertex_uv, corner))) else Vec2.zero;
-                    streams.colors[n] = if (mesh.vertex_color.exists) vec4(attrib4(mesh.vertex_color, corner)) else Vec4.init(1, 1, 1, 1);
-                    streams.tangents[n] = Vec4.init(1, 0, 0, 1);
-                    n += 1;
-                }
-            }
-            streams = shrink(streams, n);
-            if (n == 0) continue;
-            if (!mesh.vertex_normal.exists) {
-                geometry.flatNormals(streams);
-                attributes |= types.Attribute.generated_normal;
-            }
-            if (attributes & types.Attribute.generated_normal != 0) self.stats.generated_normals += 1;
-            if (self.options.generate_tangents) {
-                const mat_index = self.partMaterial(mesh, first_node, part.index) catch none;
-                const set = if (mat_index != none and self.materials.items[mat_index].normal.texture != none) self.materials.items[mat_index].normal.texcoord else 0;
-                const has_uv = (set == 0 and uv_sets.len >= 1) or (set == 1 and uv_sets.len >= 2);
-                if (has_uv) {
-                    try geometry.mikkTangents(self.temp, streams, if (set == 0) streams.uv0 else streams.uv1);
-                } else {
-                    geometry.fallbackTangents(streams);
-                }
-                attributes |= types.Attribute.generated_tangent;
-                self.stats.generated_tangents += 1;
-            }
-            const welded = try geometry.weld(ta, streams);
-            const vertex_offset = self.positions.items.len;
-            if (vertex_offset + welded.streams.len() > std.math.maxInt(u32) or
-                self.indices.items.len + welded.indices.len > std.math.maxInt(u32)) return error.SceneTooLarge;
-            var bounds = Aabb.empty;
-            for (welded.streams.positions) |p| {
-                if (std.math.isFinite(p.x) and std.math.isFinite(p.y) and std.math.isFinite(p.z)) bounds = bounds.extend(p);
-            }
-            try parts.append(self.sa(), .{
-                .part_index = part.index,
-                .vertex_offset = @intCast(vertex_offset),
-                .vertex_count = @intCast(welded.streams.len()),
-                .index_offset = @intCast(self.indices.items.len),
-                .index_count = @intCast(welded.indices.len),
-                .bounds = bounds,
-                .attributes = attributes,
-            });
-            const gpa = self.sa();
-            try self.positions.appendSlice(gpa, welded.streams.positions);
-            try self.normals.appendSlice(gpa, welded.streams.normals);
-            try self.tangents.appendSlice(gpa, welded.streams.tangents);
-            try self.uv0.appendSlice(gpa, welded.streams.uv0);
-            try self.uv1.appendSlice(gpa, welded.streams.uv1);
-            try self.colors.appendSlice(gpa, welded.streams.colors);
-            try self.indices.appendSlice(gpa, welded.indices);
-        }
-        return parts.items;
+    /// Material of a mesh material slot for an instance without creating the
+    /// default material (read-only, used from mesh jobs).
+    fn partMaterialIfAny(self: *const Loader, mesh: *c.ufbx_mesh, node: *c.ufbx_node, slot: u32) u32 {
+        const node_materials = parse.slice(node.materials);
+        const list = if (node_materials.len != 0) node_materials else parse.slice(mesh.materials);
+        if (slot >= list.len or list[slot] == null) return none;
+        const index = list[slot].*.unnamed_0.element.typed_id;
+        return if (index < self.materials.items.len) index else none;
     }
 
     /// Output material of a mesh material slot for an instance (FBX binds materials
@@ -799,6 +754,135 @@ const Loader = struct {
         gltf_loader.addCookStats(&self.stats, cook_stats);
         self.stats.pixel_bytes = output.pixels.len;
         return .{ .images = output.images, .mips = output.mips, .pixels = output.pixels };
+    }
+};
+
+/// Streams of one ufbx mesh, built by a mesh job in its own arena.
+/// Part offsets are relative to these streams until concatenation.
+const Built = struct {
+    arena: ?Arena = null,
+    parts: []Part = &.{},
+    positions: std.ArrayList(Vec3) = .empty,
+    normals: std.ArrayList(Vec3) = .empty,
+    tangents: std.ArrayList(Vec4) = .empty,
+    uv0: std.ArrayList(Vec2) = .empty,
+    uv1: std.ArrayList(Vec2) = .empty,
+    colors: std.ArrayList(Vec4) = .empty,
+    indices: std.ArrayList(u32) = .empty,
+    generated_normals: u32 = 0,
+    generated_tangents: u32 = 0,
+    err: ?anyerror = null,
+};
+
+/// Reserve of each mesh job's arenas (virtual; committed on use).
+const mesh_arena_reserve: usize = 8 << 30;
+
+const MeshJobs = struct {
+    loader: *const Loader,
+    meshes: []const [*c]c.ufbx_mesh,
+    built: []Built,
+
+    fn run(self: *MeshJobs, start: usize, end: usize) void {
+        for (start..end) |i| {
+            const mesh: *c.ufbx_mesh = @as(?*c.ufbx_mesh, self.meshes[i]) orelse continue;
+            if (mesh.unnamed_0.unnamed_0.instances.count == 0) continue;
+            const b = &self.built[i];
+            b.arena = Arena.init(mesh_arena_reserve) catch |err| {
+                b.err = err;
+                continue;
+            };
+            var temp = Arena.init(mesh_arena_reserve) catch |err| {
+                b.err = err;
+                continue;
+            };
+            defer temp.deinit() catch {};
+            build(self.loader, b, &temp, mesh) catch |err| {
+                b.err = err;
+            };
+        }
+    }
+
+    fn build(loader: *const Loader, b: *Built, temp: *Arena, mesh: *c.ufbx_mesh) !void {
+        const gpa = b.arena.?.allocator();
+        var parts: std.ArrayList(Part) = .empty;
+        const fbx_parts = parse.slice(mesh.material_parts);
+        // The first instance decides which material (normal map UV set) a part uses for tangents.
+        const first_node = parse.slice(mesh.unnamed_0.unnamed_0.instances)[0];
+        const triangles = try gpa.alloc(u32, mesh.max_face_triangles * 3);
+        const uv_sets = parse.slice(mesh.uv_sets);
+        for (fbx_parts) |part| {
+            if (part.num_triangles == 0) continue;
+            const mark = temp.mark();
+            defer temp.resetTo(mark);
+            const ta = temp.allocator();
+            const corners = part.num_triangles * 3;
+            if (corners > std.math.maxInt(u32)) return error.SceneTooLarge;
+            var streams = try geometry.Streams.alloc(ta, corners);
+            var n: usize = 0;
+            var attributes: u32 = 0;
+            if (mesh.vertex_normal.exists) attributes |= if (mesh.generated_normals) types.Attribute.generated_normal else types.Attribute.normal;
+            if (uv_sets.len >= 1) attributes |= types.Attribute.texcoord0;
+            if (uv_sets.len >= 2) attributes |= types.Attribute.texcoord1;
+            if (mesh.vertex_color.exists) attributes |= types.Attribute.color0;
+            for (parse.slice(part.face_indices)) |face_index| {
+                const face = mesh.faces.data[face_index];
+                const count = c.ufbx_triangulate_face(triangles.ptr, triangles.len, mesh, face);
+                for (triangles[0 .. count * 3]) |corner| {
+                    streams.positions[n] = vec3(attrib3(mesh.vertex_position, corner));
+                    streams.normals[n] = if (mesh.vertex_normal.exists) normalize(vec3(attrib3(mesh.vertex_normal, corner))) else Vec3.unit_z;
+                    streams.uv0[n] = if (uv_sets.len >= 1) flipV(vec2(attrib2(uv_sets[0].vertex_uv, corner))) else Vec2.zero;
+                    streams.uv1[n] = if (uv_sets.len >= 2) flipV(vec2(attrib2(uv_sets[1].vertex_uv, corner))) else Vec2.zero;
+                    streams.colors[n] = if (mesh.vertex_color.exists) vec4(attrib4(mesh.vertex_color, corner)) else Vec4.init(1, 1, 1, 1);
+                    streams.tangents[n] = Vec4.init(1, 0, 0, 1);
+                    n += 1;
+                }
+            }
+            streams = shrink(streams, n);
+            if (n == 0) continue;
+            if (!mesh.vertex_normal.exists) {
+                geometry.flatNormals(streams);
+                attributes |= types.Attribute.generated_normal;
+            }
+            if (attributes & types.Attribute.generated_normal != 0) b.generated_normals += 1;
+            if (loader.options.generate_tangents) {
+                const mat_index = loader.partMaterialIfAny(mesh, first_node, part.index);
+                const materials = loader.materials.items;
+                const set = if (mat_index != none and materials[mat_index].normal.texture != none) materials[mat_index].normal.texcoord else 0;
+                const has_uv = (set == 0 and uv_sets.len >= 1) or (set == 1 and uv_sets.len >= 2);
+                if (has_uv) {
+                    try geometry.mikkTangents(temp, streams, if (set == 0) streams.uv0 else streams.uv1);
+                } else {
+                    geometry.fallbackTangents(streams);
+                }
+                attributes |= types.Attribute.generated_tangent;
+                b.generated_tangents += 1;
+            }
+            const welded = try geometry.weld(ta, streams);
+            const vertex_offset = b.positions.items.len;
+            if (vertex_offset + welded.streams.len() > std.math.maxInt(u32) or
+                b.indices.items.len + welded.indices.len > std.math.maxInt(u32)) return error.SceneTooLarge;
+            var bounds = Aabb.empty;
+            for (welded.streams.positions) |p| {
+                if (std.math.isFinite(p.x) and std.math.isFinite(p.y) and std.math.isFinite(p.z)) bounds = bounds.extend(p);
+            }
+            try parts.append(gpa, .{
+                .part_index = part.index,
+                .vertex_offset = @intCast(vertex_offset),
+                .vertex_count = @intCast(welded.streams.len()),
+                .index_offset = @intCast(b.indices.items.len),
+                .index_count = @intCast(welded.indices.len),
+                .bounds = bounds,
+                .attributes = attributes,
+            });
+            try b.positions.appendSlice(gpa, welded.streams.positions);
+            try b.normals.appendSlice(gpa, welded.streams.normals);
+            try b.tangents.appendSlice(gpa, welded.streams.tangents);
+            try b.uv0.appendSlice(gpa, welded.streams.uv0);
+            try b.uv1.appendSlice(gpa, welded.streams.uv1);
+            try b.colors.appendSlice(gpa, welded.streams.colors);
+            try b.indices.appendSlice(gpa, welded.indices);
+        }
+        b.parts = parts.items;
     }
 };
 
