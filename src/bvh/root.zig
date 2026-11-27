@@ -478,12 +478,12 @@ const Trace = struct {
         const self: *Trace = @ptrCast(@alignCast(context));
         const t = intersectTriangle(self.ray, self.triangles[id], self.t_min, limit.*) orelse return false;
         if (self.hit) |old| {
-            if (t == old.t and id >= old.triangle) return self.any;
+            if (t > old.t or (t == old.t and id >= old.triangle)) return self.any;
         }
         self.hit = .{ .triangle = id, .instance = 0, .t = t };
         // Keep the next representable float to avoid excluding ties after
         // the reference intersection's f64-to-f32 rounding.
-        limit.* = nextUp(t);
+        limit.* = @min(limit.*, nextUp(t));
         return self.any;
     }
 };
@@ -600,7 +600,7 @@ const SceneTrace = struct {
             if (hit.t > old.t or (hit.t == old.t and id >= old.instance)) return self.any;
         }
         self.hit = hit;
-        limit.* = nextUp(hit.t);
+        limit.* = @min(limit.*, nextUp(hit.t));
         return self.any;
     }
 };
