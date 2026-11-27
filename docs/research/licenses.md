@@ -24,12 +24,15 @@
 | **SPIRV-Reflect** | https://github.com/KhronosGroup/SPIRV-Reflect | `Apache-2.0` | [`LICENSE`](https://github.com/KhronosGroup/SPIRV-Reflect/blob/6002a58dfc83/LICENSE) (`6002a58dfc83`) | 可 | ライセンス全文の同梱、改変時の変更明記、`NOTICE` がある場合は保持 | 特許報復条項あり(一般的な商用ゲーム出荷では通常問題なし) | Slang 側のリフレクションを使う場合は不要になる余地あり |
 | **Slang** | https://github.com/shader-slang/slang | `Apache-2.0 WITH LLVM-exception` | [`LICENSE`](https://github.com/shader-slang/slang/blob/77e59ba7c578/LICENSE) (`77e59ba7c578`) | 可 | Apache-2.0 の著作権表示・ライセンス同梱(LLVM 例外により GPLv2 互換性も緩和) | ランタイムコンパイル用に DLL 同梱する場合は、Slang が依存するサードパーティ(SPIRV-Tools 等)の `THIRD-PARTY` 表記も確認が必要 | `AUTHORING.md` §6 でランタイムコンパイル対応を想定 |
 | **stb** | https://github.com/nothings/stb | `MIT OR Unlicense` (Public Domain / MIT デュアル) | [`LICENSE`](https://github.com/nothings/stb/blob/6b5799bae8a1/LICENSE) (`6b5799bae8a1`) | 可 | MIT を選ぶ場合は著作権表示・許諾表示。Public Domain(Unlicense)を選ぶ場合は義務なし | なし(日本法等でのパブリックドメイン解釈差を避けるため MIT 選択が無難) | ファイル単位でライセンス注記があるため使用する単一ヘッダ冒頭も確認 |
+| **MikkTSpace** | https://github.com/mmikk/MikkTSpace | `Zlib` | `mikktspace.c` / `mikktspace.h` 冒頭の許諾文 (`3e895b49d05e`) | 可 | ソース再配布時は冒頭の通知を保持、改変版はその旨を明記。バイナリ配布での表示は任意 | なし | 2026-11-27 にオーケストレーターが追記(C2 で取り込み、`src/platform/third_party/mikktspace/`) |
 | **miniaudio** | https://github.com/mackron/miniaudio | `Unlicense OR MIT-0` (Public Domain / MIT No Attribution デュアル) | [`LICENSE`](https://github.com/mackron/miniaudio/blob/877ea4a7c260/LICENSE) (`877ea4a7c260`) | 可 | `MIT-0` / `Unlicense` いずれも再配布時の帰属表示義務なし | なし | 単一ヘッダ C ライブラリ |
 | **Jolt Physics** | https://github.com/jrouwe/JoltPhysics | `MIT` | [`LICENSE`](https://github.com/jrouwe/JoltPhysics/blob/9e53a3f90228/LICENSE) (`9e53a3f90228`) | 可 | 著作権表示と許諾表示の同梱 | なし | C++ 製のため薄い C ラッパ経由で Zig と連携 |
 | **Dear ImGui** | https://github.com/ocornut/imgui | `MIT` | [`LICENSE.txt`](https://github.com/ocornut/imgui/blob/0baafdcd3870/LICENSE.txt) (`0baafdcd3870`) | 可 | 著作権表示と許諾表示の同梱 | なし | `docking` ブランチも同一リポジトリ・同一 MIT |
 | **vulkan-zig** | https://github.com/Snektron/vulkan-zig | `MIT` | [`LICENSE`](https://github.com/Snektron/vulkan-zig/blob/400ca3cf2fc6/LICENSE) (`400ca3cf2fc6`) | 可 | 著作権表示と許諾表示の同梱 | なし(生成元の `vk.xml` は Khronos の `Apache-2.0` なので `vk.xml` を同梱する場合は Apache-2.0 も表記) | Zig 0.16.0 追従状況は M1 前に別途確認が必要 |
 
 ---
+
+> サンプルアセット(glTF-Sample-Assets の各モデル)のライセンスは [`assets/README.md`](../../assets/README.md) にまとめた(2026-11-27、C2)。Sponza(CRYENGINE 契約)と DamagedHelmet(CC-BY-NC 由来)は既定では取得しない。
 
 ## 2. 参考実装・アップスケール / FG SDK
 

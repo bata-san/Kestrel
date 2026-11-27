@@ -2,3 +2,9 @@
 * text=auto eol=lf
 *.png binary
 *.spv binary
+*.jpg binary
+*.jpeg binary
+*.glb binary
+*.bin binary
+*.ktx2 binary
+*.hash text eol=lf
