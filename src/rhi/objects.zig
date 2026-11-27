@@ -49,6 +49,10 @@ pub const Format = enum(u32) {
     rgba8_srgb = vk.VK_FORMAT_R8G8B8A8_SRGB,
     bgra8_unorm = vk.VK_FORMAT_B8G8R8A8_UNORM,
     bgra8_srgb = vk.VK_FORMAT_B8G8R8A8_SRGB,
+    rgba16_float = vk.VK_FORMAT_R16G16B16A16_SFLOAT,
+    bc7_srgb = vk.VK_FORMAT_BC7_SRGB_BLOCK,
+    bc7_unorm = vk.VK_FORMAT_BC7_UNORM_BLOCK,
+    bc5_unorm = vk.VK_FORMAT_BC5_UNORM_BLOCK,
     d32_float = vk.VK_FORMAT_D32_SFLOAT,
 };
 
@@ -268,6 +272,8 @@ pub fn createTexture(desc: TextureDesc) !Texture {
     if (if (desc.format == .d32_float) desc.usage.color_attachment else desc.usage.depth_stencil_attachment)
         return error.InvalidTextureUsage;
     const ctx = try context.get();
+    if ((desc.format == .bc7_srgb or desc.format == .bc7_unorm or desc.format == .bc5_unorm) and
+        !ctx.device.caps.texture_compression_bc) return error.TextureCompressionBCUnavailable;
     const d = &ctx.device.dispatch;
     const device = ctx.device.handle;
     const info: vk.VkImageCreateInfo = .{

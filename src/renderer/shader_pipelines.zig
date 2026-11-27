@@ -87,6 +87,9 @@ pub fn request(format: rhi.Format, codes: Codes) !Handles {
             .none => 0,
             .cubes => @sizeOf(gpu.CubePush),
             .post => @sizeOf(gpu.PostPush),
+            .scene => @sizeOf(gpu.ScenePush),
+            .dfg => @sizeOf(gpu.DfgPush),
+            .tone => @sizeOf(gpu.TonePush),
         };
         if (desc.compute.len != 0) {
             if (try rhi.graphicsQueueSupportsCompute()) {
@@ -107,12 +110,17 @@ pub fn request(format: rhi.Format, codes: Codes) !Handles {
                 .format = switch (desc.format) {
                     .output => format,
                     .rgba8 => .rgba8_unorm,
+                    .hdr => .rgba16_float,
                     .none => null,
                 },
                 .bindless = desc.bindless,
                 .push_bytes = push_bytes,
                 .depth = desc.depth != .off,
-                .depth_read_only = desc.depth == .equal,
+                .depth_read_only = desc.depth == .equal or desc.depth == .read,
+                .depth_greater_or_equal = desc.depth == .read,
+                .dynamic_cull = desc.dynamic_cull,
+                .alpha_blend = desc.alpha_blend,
+                .lines = desc.lines,
             });
         }
     }

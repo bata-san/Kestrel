@@ -26,6 +26,7 @@ pub const Access = struct {
     pub const storage_read: u64 = vk.VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
     pub const storage_write: u64 = vk.VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
     pub const memory_write: u64 = vk.VK_ACCESS_2_MEMORY_WRITE_BIT;
+    pub const color_read: u64 = vk.VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT;
     pub const color_write: u64 = vk.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
     pub const depth_read_write: u64 = vk.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | vk.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
     pub const memory_read: u64 = vk.VK_ACCESS_2_MEMORY_READ_BIT;
@@ -176,7 +177,8 @@ pub const Extent2D = extern struct { width: u32, height: u32 };
 pub const ColorTarget = extern struct {
     view: objects.TextureView,
     layout: Layout,
-    clear: [4]f32,
+    clear: [4]f32 = @splat(0),
+    load: bool = false,
 };
 
 pub fn beginRendering(id: CommandBuffer, extent: Extent2D, target: ColorTarget) !void {
@@ -208,7 +210,7 @@ pub fn beginRenderingWithDepth(id: CommandBuffer, extent: Extent2D, color: ?Colo
             .sType = vk.VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
             .imageView = view.handle,
             .imageLayout = @intFromEnum(target.layout),
-            .loadOp = vk.VK_ATTACHMENT_LOAD_OP_CLEAR,
+            .loadOp = if (target.load) vk.VK_ATTACHMENT_LOAD_OP_LOAD else vk.VK_ATTACHMENT_LOAD_OP_CLEAR,
             .storeOp = vk.VK_ATTACHMENT_STORE_OP_STORE,
             .clearValue = .{ .color = .{ .float32 = target.clear } },
         };

@@ -27,7 +27,94 @@ pub fn Address(comptime T: type) type {
     };
 }
 
-pub const types = .{ Vertex, Instance, CubePush, Extent, PostPush };
+pub const Matrix = extern struct {
+    c0: [4]f32,
+    c1: [4]f32,
+    c2: [4]f32,
+    c3: [4]f32,
+
+    pub fn from(m: [16]f32) Matrix {
+        return .{ .c0 = m[0..4].*, .c1 = m[4..8].*, .c2 = m[8..12].*, .c3 = m[12..16].* };
+    }
+};
+pub const SurfaceMap = extern struct {
+    image: u32 = 0xffffffff,
+    sampler_index: u32 = 0,
+    uv_set: u32 = 0,
+    reconstruct_z: u32 = 0,
+    uv_linear: [4]f32 = .{ 1, 0, 0, 1 },
+    uv_offset: [2]f32 = .{ 0, 0 },
+};
+pub const Surface = extern struct {
+    base: [4]f32 = @splat(1),
+    emission: [3]f32 = @splat(0),
+    roughness: f32 = 1,
+    metallic: f32 = 1,
+    normal_scale: f32 = 1,
+    occlusion_strength: f32 = 1,
+    cutoff: f32 = 0.5,
+    alpha: u32 = 0,
+    two_sided: u32 = 0,
+    base_map: SurfaceMap = .{},
+    mr_map: SurfaceMap = .{},
+    normal_map: SurfaceMap = .{},
+    ao_map: SurfaceMap = .{},
+    emission_map: SurfaceMap = .{},
+};
+pub const Placement = extern struct { world: Matrix, normal: Matrix, flags: u32 };
+pub const Punctual = extern struct {
+    position: [3]f32 = @splat(0),
+    kind: u32 = 0,
+    direction: [3]f32,
+    range: f32 = 0,
+    color: [3]f32 = @splat(1),
+    intensity: f32,
+    inner_cos: f32 = 1,
+    outer_cos: f32 = 0,
+};
+pub const DebugVertex = extern struct { position: [3]f32, color: [3]f32 };
+pub const SceneStreams = extern struct {
+    positions: Address(f32),
+    normals: Address(f32),
+    tangents: Address([4]f32),
+    uv0: Address([2]f32),
+    uv1: Address([2]f32),
+    colors: Address([4]f32),
+    surfaces: Address(Surface),
+    placements: Address(Placement),
+    lights: Address(Punctual),
+    lines: Address(DebugVertex),
+    light_count: u32,
+    padding: u32 = 0,
+};
+pub const hdr_unit = 1024;
+
+pub const ScenePush = extern struct {
+    vp: Matrix,
+    streams: Address(SceneStreams),
+    dfg: Address([2]f32),
+    eye: [3]f32,
+    instance_id: u32 = 0,
+    material_id: u32 = 0,
+    debug_view: u32 = 0,
+    vertex_base: u32 = 0,
+    orthographic: u32 = 0,
+    view_direction: [3]f32,
+    padding: u32 = 0,
+};
+pub const DfgPush = extern struct { destination: Address([2]f32) };
+pub const TonePush = extern struct {
+    image: u32,
+    ev100: f32,
+    aces: u32,
+    srgb_attachment: u32,
+    debug_view: u32,
+};
+
+pub const types = .{
+    Vertex,   Instance,    CubePush,     Extent,    PostPush, Matrix,   SurfaceMap, Surface, Placement,
+    Punctual, DebugVertex, SceneStreams, ScenePush, DfgPush,  TonePush,
+};
 
 pub fn name(comptime T: type) []const u8 {
     const full = @typeName(T);
@@ -38,6 +125,7 @@ fn slangType(comptime T: type) []const u8 {
     return switch (T) {
         f32 => "float",
         u32, Mode => "uint",
+        [2]f32 => "float2",
         [3]f32 => "float3",
         [4]f32 => "float4",
         else => if (@hasDecl(T, "pointee")) slangType(T.pointee) ++ "*" else name(T),
@@ -46,7 +134,7 @@ fn slangType(comptime T: type) []const u8 {
 
 pub const declarations = result: {
     @setEvalBranchQuota(20_000);
-    var source: []const u8 = "// Generated from Zig GPU types.\n";
+    var source: []const u8 = std.fmt.comptimePrint("// Generated from Zig GPU types.\nstatic const float hdrUnit = {d}.0;\n", .{hdr_unit});
     for (types) |T| {
         source = source ++ "struct " ++ name(T) ++ "\n{\n";
         for (@typeInfo(T).@"struct".fields) |field| {
@@ -58,6 +146,7 @@ pub const declarations = result: {
 };
 
 pub const reflection_probe = result: {
+    @setEvalBranchQuota(20_000);
     var source: []const u8 = "#include \"gpu_types.slang\"\n";
     for (types) |T| {
         const type_name = name(T);

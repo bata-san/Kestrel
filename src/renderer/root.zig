@@ -5,18 +5,33 @@ const time = @import("platform").time;
 const Cubes = @import("cubes.zig").Pass;
 const Post = @import("graph10.zig").Post;
 
+pub const render_scene = @import("scene/data.zig");
 pub const shader_reload = @import("shader_reload.zig");
 pub const ShaderPipelines = @import("shader_pipelines.zig");
-pub const SceneKind = enum { triangle, cubes, graph10 };
+pub const SceneKind = enum {
+    triangle,
+    cubes,
+    graph10,
+    spheres,
+    model,
+
+    pub fn isPbr(self: SceneKind) bool {
+        return self == .spheres or self == .model;
+    }
+};
+const Pbr = @import("scene/pass.zig").Pass;
 const Graph10 = struct { cubes: Cubes, post: Post };
 
 pub const Scene = union(SceneKind) {
     triangle: rhi.Pipeline,
     cubes: Cubes,
     graph10: Graph10,
+    spheres: Pbr,
+    model: Pbr,
 
     pub fn init(kind: SceneKind, pipelines: ShaderPipelines.Handles) !Scene {
         return switch (kind) {
+            .spheres, .model => error.RenderSceneRequired,
             .triangle => .{ .triangle = pipelines.get("triangle") },
             .cubes => .{ .cubes = try .init(pipelines.get("cubes"), null) },
             .graph10 => .{ .graph10 = .{
@@ -26,8 +41,22 @@ pub const Scene = union(SceneKind) {
         };
     }
 
+    pub fn initRenderScene(kind: SceneKind, persistent: *@import("core").memory.Arena, scratch: *@import("core").memory.Arena, source: render_scene.Data, view: render_scene.View, pipelines: ShaderPipelines.Handles, format: rhi.Format) !Scene {
+        if (!kind.isPbr()) return error.InvalidRenderSceneKind;
+        const pass = try Pbr.init(persistent, scratch, source, view, pipelines, format);
+        return if (kind == .spheres) .{ .spheres = pass } else .{ .model = pass };
+    }
+
+    pub fn updateView(self: *Scene, view: render_scene.View) void {
+        switch (self.*) {
+            .spheres, .model => |*pbr| pbr.updateView(view),
+            else => {},
+        }
+    }
+
     pub fn usePipelines(self: *Scene, pipelines: ShaderPipelines.Handles) void {
         switch (self.*) {
+            .spheres, .model => |*pbr| pbr.pipelines = pipelines,
             .triangle => self.triangle = pipelines.get("triangle"),
             .cubes => self.cubes.pipeline = pipelines.get("cubes"),
             .graph10 => |*graph| {
@@ -53,6 +82,7 @@ pub const Scene = union(SceneKind) {
         } });
         switch (self.*) {
             .triangle => unreachable,
+            .spheres, .model => |*pbr| try pbr.add(builder, extent, output, depth),
             .cubes => |*cubes| try cubes.add(builder, extent, output, depth),
             .graph10 => |*graph10| {
                 const scene_color = try builder.create(.{ .image = .{
@@ -71,6 +101,7 @@ pub const Scene = union(SceneKind) {
     pub fn retire(self: Scene) !void {
         switch (self) {
             .triangle => {},
+            .spheres, .model => |pbr| pbr.retire(),
             .cubes => |cubes| try cubes.retire(),
             .graph10 => |graph10| try graph10.cubes.retire(),
         }
