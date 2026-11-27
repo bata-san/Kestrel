@@ -7,4 +7,5 @@
 *.glb binary
 *.bin binary
 *.ktx2 binary
+*.fbx binary
 *.hash text eol=lf

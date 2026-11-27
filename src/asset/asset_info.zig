@@ -7,6 +7,7 @@
 //!   --search-dir <dir>   FBX texture search directory (repeatable)
 //!   --max-size <n>       largest texture side (default 2048, 0 = no limit)
 //!   --no-images, --no-mips, --single-thread
+//!   --materials          list every material's texture slots and factors
 //!   --dump-fbx           print the raw ufbx view of an FBX file instead of loading it
 
 const std = @import("std");
@@ -40,7 +41,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
 
 const usage_text =
     \\usage: asset-info <scene.fbx|.gltf|.glb>... [--compress bc|none] [--cache-dir <dir>]
-    \\       [--search-dir <dir>]... [--max-size <n>] [--no-images] [--no-mips] [--single-thread] [--dump-fbx]
+    \\       [--search-dir <dir>]... [--max-size <n>] [--no-images] [--no-mips] [--single-thread] [--materials] [--dump-fbx]
     \\
 ;
 
@@ -54,11 +55,14 @@ fn run(args: std.process.Args) !u8 {
     var search_dirs: std.ArrayList([]const u8) = .empty;
     var options: asset.SceneOptions = .{};
     var dump_fbx = false;
+    var list_materials = false;
     var single_thread = false;
     const a = arena.allocator();
     while (iter.next()) |arg| {
         if (std.mem.eql(u8, arg, "--dump-fbx")) {
             dump_fbx = true;
+        } else if (std.mem.eql(u8, arg, "--materials")) {
+            list_materials = true;
         } else if (std.mem.eql(u8, arg, "--no-images")) {
             options.load_images = false;
         } else if (std.mem.eql(u8, arg, "--no-mips")) {
@@ -112,6 +116,7 @@ fn run(args: std.process.Args) !u8 {
         const out_bytes = arena.stats().used - mark;
         total_ns += scene.stats.timings.total_ns;
         report(file, &scene, out_bytes, threads);
+        if (list_materials) printMaterials(&scene);
         total.add(&scene);
     }
     if (paths.items.len > 1) {
@@ -200,6 +205,22 @@ fn report(file: []const u8, scene: *const gltf.Scene, out_bytes: u64, threads: u
         ms(t.image_process_ns), threads,             ms(t.image_hash_ns),  ms(t.image_decode_ns), ms(t.mip_ns),
         ms(t.compress_ns),      ms(t.cache_read_ns), ms(t.cache_write_ns),
     });
+}
+
+fn slot(scene: *const gltf.Scene, ref: gltf.TextureRef) []const u8 {
+    if (ref.texture == gltf.none) return "-";
+    return @tagName(scene.images[scene.textures[ref.texture].image].format);
+}
+
+fn printMaterials(scene: *const gltf.Scene) void {
+    for (scene.materials, 0..) |m, i| {
+        print("material {d:>3}  base {s:<5} mr {s:<5} normal {s:<5} occl {s:<5} emis {s:<5}  color ({d:.2}, {d:.2}, {d:.2}, {d:.2}) metal {d:.2} rough {d:.2} emissive ({d:.2}, {d:.2}, {d:.2}) x{d:.2} alpha {s} {d:.2}{s}\n", .{
+            i,                                                slot(scene, m.base_color), slot(scene, m.metallic_roughness), slot(scene, m.normal), slot(scene, m.occlusion), slot(scene, m.emissive),
+            m.base_color_factor.x,                            m.base_color_factor.y,     m.base_color_factor.z,             m.base_color_factor.w, m.metallic_factor,        m.roughness_factor,
+            m.emissive_factor.x,                              m.emissive_factor.y,       m.emissive_factor.z,               m.emissive_strength,   @tagName(m.alpha_mode),   m.alpha_cutoff,
+            if (m.double_sided != 0) " double-sided" else "",
+        });
+    }
 }
 
 fn usage() u8 {
