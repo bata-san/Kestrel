@@ -8,6 +8,7 @@ pub const gltf = @import("gltf/root.zig");
 pub const fbx = @import("fbx/root.zig");
 pub const image = @import("image/root.zig");
 pub const texture = @import("texture.zig");
+pub const cook = @import("cook/root.zig");
 
 const c_alloc = @import("c_alloc.zig");
 const Arena = @import("core").memory.Arena;
@@ -64,6 +65,7 @@ test {
     _ = fbx;
     _ = image;
     _ = texture;
+    _ = cook;
 }
 
 test "scene format by extension" {

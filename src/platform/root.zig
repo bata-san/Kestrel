@@ -2,6 +2,7 @@ pub const console = @import("console.zig");
 pub const directory_watch = @import("directory_watch.zig");
 pub const process = @import("process.zig");
 pub const file = @import("file.zig");
+pub const mmap = @import("mmap.zig");
 pub const input = @import("input.zig");
 pub const gamepad = @import("gamepad.zig");
 pub const library = @import("library.zig");
@@ -14,6 +15,7 @@ test "platform smoke test" {}
 
 test {
     _ = file;
+    _ = mmap;
     _ = input;
     _ = thread;
     _ = time;
