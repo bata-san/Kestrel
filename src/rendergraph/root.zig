@@ -2,15 +2,45 @@ const std = @import("std");
 const rhi = @import("rhi");
 
 pub const max_passes = 32;
-pub const max_resources = 32;
+pub const max_resources = 64;
 pub const max_histories = 8;
 const max_alias_heaps = 4;
-pub const GpuTimings = @import("timings.zig").Timings(max_passes);
+const timings_module = @import("timings.zig");
+pub const GpuTimings = timings_module.Timings(max_passes);
 const max_uses = 24;
+const max_batches = 12;
+const max_transfers = 48;
+// Command buffers one frame may take from the rhi pools. The caller holds one more graphics buffer.
+const max_graphics_buffers = 3;
+const max_compute_buffers = 4;
 const PassMask = u32;
-const ResourceMask = u32;
+const ResourceMask = u64;
 const Index = u8;
 const unused = std.math.maxInt(Index);
+/// Transfer slots recorded at the start of the frame's first graphics batch and at the end of the
+/// caller's batch, instead of after a pass.
+const prologue = unused;
+const epilogue = unused - 1;
+
+/// The queue a pass runs on. Compute passes fall back to graphics when the async compute queue
+/// is unavailable or disabled, or when no graphics work could overlap them.
+pub const Queue = enum(u8) {
+    graphics,
+    compute,
+
+    fn native(self: Queue) rhi.Queue {
+        return switch (self) {
+            .graphics => .graphics,
+            .compute => .compute,
+        };
+    }
+};
+
+/// `auto` uses the async compute queue when the device has one, except on tier T0.
+pub const AsyncCompute = enum { auto, on, off };
+
+/// Stages a compute-only queue supports in barriers.
+const compute_queue_stages = rhi.Stage.compute | rhi.Stage.copy | rhi.Stage.indirect | rhi.Stage.all_commands;
 
 pub const Access = enum(u8) {
     color_output,
@@ -55,6 +85,14 @@ pub const Access = enum(u8) {
         };
     }
 
+    /// Accesses a pass on the async compute queue may declare.
+    fn computeQueue(self: Access) bool {
+        return switch (self) {
+            .compute_sampled, .compute_storage_read, .compute_storage_write, .compute_storage_read_write, .transfer_src, .transfer_dst, .indirect_argument => true,
+            else => false,
+        };
+    }
+
     fn supports(self: Access, kind: Kind) bool {
         return switch (self) {
             .color_output, .color_load, .depth_output, .depth_read, .fragment_sampled, .compute_sampled, .present => kind == .image,
@@ -69,6 +107,9 @@ pub const State = extern struct {
     layout: rhi.Layout = .undefined,
     reads: bool = false,
     writes: bool = false,
+    /// The queue whose accesses `scope` describes. Persistent resources enter and leave every
+    /// frame owned by the graphics queue.
+    queue: Queue = .graphics,
 
     pub fn after(access: Access) State {
         return access.state();
@@ -175,6 +216,7 @@ const Pass = struct {
     count: Index = 0,
     record: Record,
     payload: Payload = undefined,
+    queue: Queue = .graphics,
 };
 
 const Role = enum(u8) { transient, imported, history_previous, history_current };
@@ -335,6 +377,18 @@ pub const Builder = struct {
 
     // Names must remain valid for the lifetime of the cached graph. Per-frame values are copied.
     pub fn addPass(self: *Builder, name: [:0]const u8, bindings: anytype, data: anytype, comptime record: fn (Context(@TypeOf(bindings)), @TypeOf(data)) anyerror!void) !void {
+        return self.addPassOn(.graphics, name, bindings, data, record);
+    }
+
+    /// A pass that may run on the async compute queue beside graphics work. It declares only
+    /// compute, transfer and indirect-argument accesses, and its record function must only
+    /// record commands a compute queue supports. It runs on the graphics queue when async compute
+    /// is off or unavailable, or when its dependencies leave no graphics work to overlap.
+    pub fn addAsyncComputePass(self: *Builder, name: [:0]const u8, bindings: anytype, data: anytype, comptime record: fn (Context(@TypeOf(bindings)), @TypeOf(data)) anyerror!void) !void {
+        return self.addPassOn(.compute, name, bindings, data, record);
+    }
+
+    fn addPassOn(self: *Builder, queue: Queue, name: [:0]const u8, bindings: anytype, data: anytype, comptime record: fn (Context(@TypeOf(bindings)), @TypeOf(data)) anyerror!void) !void {
         if (self.pass_count == max_passes) return error.TooManyPasses;
         const Bindings = @TypeOf(bindings);
         const Data = @TypeOf(data);
@@ -349,7 +403,7 @@ pub const Builder = struct {
             }
         };
         comptime if (@sizeOf(Invocation) > @sizeOf(Payload)) @compileError("Graph pass payload exceeds fixed capacity");
-        var pass: Pass = .{ .name = name, .record = Invocation.call };
+        var pass: Pass = .{ .name = name, .record = Invocation.call, .queue = queue };
         inline for (@typeInfo(Bindings).@"struct".fields) |field| {
             const value = @field(bindings, field.name);
             if (@typeInfo(field.type) == .array) {
@@ -371,6 +425,7 @@ pub const Builder = struct {
         if (!binding.desc.allows(access)) return error.IncompatibleGraphUsage;
         if (access == .present and binding.imported == null) return error.PresentRequiresImport;
         if (binding.role == .history_previous and access.state().writes) return error.HistoryPreviousIsReadOnly;
+        if (pass.queue == .compute and !access.computeQueue()) return error.AccessNotOnComputeQueue;
         const use: Use = .{ .resource = @intCast(ref.resource.index), .access = access };
         for (pass.uses[0..pass.count]) |earlier| {
             if (earlier.resource != use.resource) continue;
@@ -384,11 +439,18 @@ pub const Builder = struct {
 };
 
 const Lifetime = extern struct { first: Index = unused, last: Index = unused };
+const Transfer = enum(u8) { none, release, acquire };
+
 const Transition = extern struct {
     resource: Index,
     initial: bool,
     before: State,
     after: State,
+    /// Queue family ownership transfer from `source` to `destination`. A release is recorded on
+    /// `source` and an acquire on `destination`, with the same layouts, ordered by a semaphore.
+    transfer: Transfer = .none,
+    source: Queue = .graphics,
+    destination: Queue = .graphics,
 };
 
 const Boundary = struct {
@@ -405,6 +467,32 @@ const Boundary = struct {
     }
 };
 
+const Release = struct {
+    /// Recorded after this pass, or at the `prologue` or `epilogue` slot.
+    at: Index,
+    transition: Transition,
+};
+
+/// One queue submission. The batches of a queue run in submission order, and a batch waits for
+/// the signal of one batch of the other queue (which also covers that queue's earlier batches).
+const Batch = struct {
+    queue: Queue,
+    /// Position among the batches of its queue.
+    ordinal: Index,
+    /// Ordinal of the other queue's batch this batch waits for.
+    wait: Index = unused,
+    passes: [max_passes]Index = undefined,
+    count: Index = 0,
+    /// Recorded into the caller's command buffer. Its wait is an empty submission just before.
+    caller: bool = false,
+    /// The frame's first graphics batch: no passes, only the prologue releases.
+    prologue: bool = false,
+
+    fn items(self: *const Batch) []const Index {
+        return self.passes[0..self.count];
+    }
+};
+
 const Plan = struct {
     order: [max_passes]Index = undefined,
     count: Index = 0,
@@ -413,8 +501,37 @@ const Plan = struct {
     boundaries: [max_passes]Boundary = @splat(.{}),
     final: [max_resources]State = @splat(.{}),
     slots: [max_resources]Index = @splat(unused),
+    queue: [max_passes]Queue = @splat(.graphics),
+    position: [max_passes]Index = @splat(unused),
+    users: [max_resources]PassMask = @splat(0),
+    /// Some pass runs on the async compute queue.
+    asynchronous: bool = false,
+    /// Async compute was requested, but the schedule needed more command buffers than a frame has.
+    fallback: bool = false,
+    releases: [max_transfers]Release = undefined,
+    release_count: Index = 0,
+    batches: [max_batches]Batch = undefined,
+    batch_count: Index = 0,
+    /// Batch indices in submission order. The caller's batch is last.
+    submission: [max_batches]Index = undefined,
+    submission_count: Index = 0,
+    batch_of: [max_passes]Index = @splat(unused),
+    /// Timestamp query pair per pass, contiguous within each batch.
+    query: [max_passes]Index = @splat(unused),
 
-    fn compile(builder: *const Builder) !Plan {
+    fn compile(builder: *const Builder, asynchronous: bool) !Plan {
+        if (!asynchronous) return schedule(builder, false);
+        return schedule(builder, true) catch |err| switch (err) {
+            error.ScheduleOverBudget, error.TooManyQueueTransfers => {
+                var plan = try schedule(builder, false);
+                plan.fallback = true;
+                return plan;
+            },
+            else => return err,
+        };
+    }
+
+    fn schedule(builder: *const Builder, asynchronous: bool) !Plan {
         var plan: Plan = .{};
         var last_writer: [max_resources]PassMask = @splat(0);
         var producers: [max_passes]PassMask = @splat(0);
@@ -440,31 +557,84 @@ const Plan = struct {
             i -= 1;
             if (live & bit(i) != 0) live |= producers[i];
         }
+        for (builder.passes[0..builder.pass_count], 0..) |*pass, p| plan.queue[p] = if (asynchronous) pass.queue else .graphics;
         plan.buildDependencies(builder, live);
+        var ancestors = plan.closure(builder.pass_count, live);
+        if (asynchronous) {
+            while (plan.demote(live, &ancestors)) {
+                plan.dependencies = @splat(0);
+                plan.buildDependencies(builder, live);
+                ancestors = plan.closure(builder.pass_count, live);
+            }
+            for (0..builder.pass_count) |p| {
+                if (live & bit(p) != 0 and plan.queue[p] == .compute) plan.asynchronous = true;
+            }
+        }
+        // Passes that unblock the other queue go first, so its work can start early.
+        var urgent: PassMask = 0;
+        for (0..builder.pass_count) |d| {
+            if (live & bit(d) == 0) continue;
+            var sources = ancestors[d];
+            while (sources != 0) {
+                const p = @ctz(sources);
+                sources &= sources - 1;
+                if (plan.queue[p] != plan.queue[d]) urgent |= bit(p);
+            }
+        }
         var remaining = live;
         while (remaining != 0) {
-            var ready = remaining;
-            while (ready != 0) {
-                const p: Index = @intCast(@ctz(ready));
-                ready &= ~bit(p);
-                if (plan.dependencies[p] & remaining != 0) continue;
-                plan.order[plan.count] = p;
-                plan.count += 1;
-                remaining &= ~bit(p);
-                break;
-            } else return error.CyclicGraph;
+            var ready: PassMask = 0;
+            var candidates = remaining;
+            while (candidates != 0) {
+                const p = @ctz(candidates);
+                candidates &= candidates - 1;
+                if (plan.dependencies[p] & remaining == 0) ready |= bit(p);
+            }
+            if (ready == 0) return error.CyclicGraph;
+            const preferred = if (ready & urgent != 0) ready & urgent else ready;
+            const p: Index = @intCast(@ctz(preferred));
+            plan.position[p] = plan.count;
+            plan.order[plan.count] = p;
+            plan.count += 1;
+            remaining &= ~bit(p);
         }
+        try plan.transitions(builder);
+        if (plan.asynchronous) {
+            try plan.batch();
+        } else {
+            plan.batches[0] = .{ .queue = .graphics, .ordinal = 0, .caller = true, .count = plan.count };
+            @memcpy(plan.batches[0].passes[0..plan.count], plan.order[0..plan.count]);
+            plan.batch_count = 1;
+            plan.submission[0] = 0;
+            plan.submission_count = 1;
+            for (plan.order[0..plan.count]) |p| plan.batch_of[p] = 0;
+        }
+        var query: Index = 0;
+        for (plan.submission[0..plan.submission_count]) |b| {
+            for (plan.batches[b].items()) |p| {
+                plan.query[p] = query;
+                query += 1;
+            }
+        }
+        return plan;
+    }
+
+    fn transitions(plan: *Plan, builder: *const Builder) !void {
         var states: [max_resources]State = @splat(.{});
         var writers: [max_resources]rhi.Scope = @splat(.{});
+        var last: [max_resources]Index = @splat(unused);
         for (plan.order[0..plan.count], 0..) |p, position| {
             const pass = &builder.passes[p];
+            const queue = plan.queue[p];
             for (pass.uses[0..pass.count]) |use| {
                 const id = use.resource;
                 const binding = builder.resources[id];
                 const life = &plan.lifetimes[id];
                 const first = life.first == unused;
                 const before = states[id];
-                const after = use.access.state();
+                var after = use.access.state();
+                after.queue = queue;
+                plan.users[id] |= bit(p);
                 if (first) {
                     // Aliased memory holds another resource's data, so a transient is written first.
                     if (after.reads and !binding.preinitialized()) return error.UninitializedGraphResource;
@@ -472,30 +642,86 @@ const Plan = struct {
                 }
                 life.last = @intCast(position);
                 const image = binding.desc == .image;
-                if (first or needsBarrier(before, after, image)) {
+                var dst = after;
+                if (!after.writes) dst.scope = plan.readGroup(builder, position + 1, id, after, image);
+                if (!first and before.queue != queue) {
+                    // The contents move to this queue: release after the last use on the other queue.
+                    var src = before;
+                    src.scope = merge(before.scope, writers[id]);
+                    const moved: Transition = .{ .resource = id, .initial = false, .before = src, .after = dst, .source = before.queue, .destination = queue };
+                    try plan.release(last[id], moved);
+                    var acquire = moved;
+                    acquire.transfer = .acquire;
+                    plan.boundaries[p].append(acquire);
+                    // The semaphore orders and makes visible every earlier access.
+                    writers[id] = .{};
+                } else if (first and queue != .graphics and binding.preinitialized()) {
+                    // Persistent contents enter the frame owned by the graphics queue. The source
+                    // state is known only when recording.
+                    const moved: Transition = .{ .resource = id, .initial = true, .before = .{}, .after = dst, .source = .graphics, .destination = queue };
+                    try plan.release(prologue, moved);
+                    var acquire = moved;
+                    acquire.transfer = .acquire;
+                    plan.boundaries[p].append(acquire);
+                } else if (first or needsBarrier(before, after, image)) {
                     var src = before;
                     if (image and before.layout != after.layout) src.scope = merge(src.scope, writers[id]);
-                    var dst = after;
-                    if (!after.writes) dst.scope = plan.readGroup(builder, position + 1, id, after, image);
-                    plan.boundaries[p].append(.{ .resource = id, .initial = first, .before = src, .after = dst });
+                    plan.boundaries[p].append(.{ .resource = id, .initial = first, .before = src, .after = dst, .source = queue, .destination = queue });
                 }
                 if (after.writes) writers[id] = after.scope;
+                const same_group = !first and before.queue == queue and !after.writes and !before.writes and (!image or before.layout == after.layout);
                 states[id] = after;
-                if (!first and !after.writes and !before.writes and (!image or before.layout == after.layout))
-                    states[id].scope = merge(before.scope, after.scope);
+                if (same_group) states[id].scope = merge(before.scope, after.scope);
+                last[id] = p;
                 // Carry prior writes across submissions, including when the final use is a read.
                 plan.final[id] = states[id];
                 plan.final[id].scope = merge(states[id].scope, writers[id]);
                 plan.final[id].writes = writers[id].access != 0;
             }
         }
-        return plan;
+        if (!plan.asynchronous) return;
+        // Persistent contents return to the graphics queue at the end of the frame.
+        for (builder.resources[0..builder.resource_count], 0..) |binding, id| {
+            if (binding.role == .transient or last[id] == unused or plan.final[id].queue == .graphics) continue;
+            const final = plan.final[id];
+            const returned: State = .{ .scope = .{ .stages = rhi.Stage.all_commands }, .layout = final.layout, .reads = final.reads, .queue = .graphics };
+            const moved: Transition = .{ .resource = @intCast(id), .initial = false, .before = final, .after = returned, .source = final.queue, .destination = .graphics };
+            try plan.release(last[id], moved);
+            var acquire = moved;
+            acquire.transfer = .acquire;
+            try plan.addRelease(epilogue, acquire);
+            plan.final[id] = returned;
+        }
+    }
+
+    fn release(self: *Plan, at: Index, moved: Transition) !void {
+        var transition = moved;
+        transition.transfer = .release;
+        try self.addRelease(at, transition);
+    }
+
+    fn addRelease(self: *Plan, at: Index, transition: Transition) !void {
+        if (self.release_count == max_transfers) return error.TooManyQueueTransfers;
+        self.releases[self.release_count] = .{ .at = at, .transition = transition };
+        self.release_count += 1;
+    }
+
+    /// Transfers recorded at one slot: releases after a pass, the prologue or the epilogue.
+    fn releasesAt(self: *const Plan, at: Index, buffer: *[max_resources]Transition) []const Transition {
+        var count: usize = 0;
+        for (self.releases[0..self.release_count]) |item| {
+            if (item.at != at) continue;
+            buffer[count] = item.transition;
+            count += 1;
+        }
+        return buffer[0..count];
     }
 
     fn buildDependencies(self: *Plan, builder: *const Builder, live: PassMask) void {
         var writers: [max_resources]PassMask = @splat(0);
         var readers: [max_resources]PassMask = @splat(0);
         var layouts: [max_resources]rhi.Layout = @splat(.undefined);
+        var queues: [max_resources]Queue = @splat(.graphics);
         var previous_group: [max_resources]PassMask = @splat(0);
         for (builder.passes[0..builder.pass_count], 0..) |*pass, p| {
             const pass_bit = bit(p);
@@ -504,8 +730,12 @@ const Plan = struct {
                 const id = use.resource;
                 const next = use.access.state();
                 self.dependencies[p] |= writers[id];
-                if (builder.resources[id].desc == .image and next.layout != layouts[id]) {
+                // A queue cannot read contents another queue owns, so a queue change ends a read
+                // group like a layout change does.
+                const layout_change = builder.resources[id].desc == .image and next.layout != layouts[id];
+                if (layout_change or self.queue[p] != queues[id]) {
                     layouts[id] = next.layout;
+                    queues[id] = self.queue[p];
                     previous_group[id] = readers[id];
                     readers[id] = 0;
                 }
@@ -522,6 +752,172 @@ const Plan = struct {
         }
     }
 
+    /// Transitive dependencies. Edges always point to earlier declared passes.
+    fn closure(self: *const Plan, pass_count: usize, live: PassMask) [max_passes]PassMask {
+        var ancestors: [max_passes]PassMask = @splat(0);
+        for (0..pass_count) |p| {
+            if (live & bit(p) == 0) continue;
+            var direct = self.dependencies[p];
+            ancestors[p] = direct;
+            while (direct != 0) {
+                const d = @ctz(direct);
+                direct &= direct - 1;
+                ancestors[p] |= ancestors[d];
+            }
+        }
+        return ancestors;
+    }
+
+    /// Move a compute pass back to graphics when every graphics pass depends on it or it on them,
+    /// since then it cannot overlap anything and only adds cross-queue synchronization.
+    fn demote(self: *Plan, live: PassMask, ancestors: *const [max_passes]PassMask) bool {
+        var demoted = false;
+        var passes = live;
+        while (passes != 0) {
+            const p = @ctz(passes);
+            passes &= passes - 1;
+            if (self.queue[p] != .compute) continue;
+            var others = live;
+            const overlaps = while (others != 0) {
+                const g = @ctz(others);
+                others &= others - 1;
+                if (self.queue[g] != .graphics) continue;
+                if (ancestors[p] & bit(g) == 0 and ancestors[g] & bit(p) == 0) break true;
+            } else false;
+            if (!overlaps) {
+                self.queue[p] = .graphics;
+                demoted = true;
+            }
+        }
+        return demoted;
+    }
+
+    /// Split each queue's passes into batches: a batch ends right after a pass the other queue
+    /// waits for (signal early) and starts at the first pass that needs a new wait (wait late).
+    fn batch(self: *Plan) !void {
+        var open: [2]Index = .{ unused, unused };
+        var waited: [2]i16 = .{ -1, -1 };
+        var ordinals: [2]Index = .{ 0, 0 };
+        // An empty first graphics batch carries the prologue releases and orders the compute queue
+        // after the previous frame, whose work ends on the graphics queue.
+        const first = try self.newBatch(.graphics, &ordinals, unused);
+        self.batches[first].prologue = true;
+        self.close(first);
+        var compute_started = false;
+        for (self.order[0..self.count]) |p| {
+            const queue = self.queue[p];
+            const q = @intFromEnum(queue);
+            var need: i16 = -1;
+            var sources = self.dependencies[p];
+            while (sources != 0) {
+                const d = @ctz(sources);
+                sources &= sources - 1;
+                if (self.queue[d] != queue) need = @max(need, self.batches[self.batch_of[d]].ordinal);
+            }
+            if (queue == .compute and !compute_started) {
+                need = @max(need, 0);
+                compute_started = true;
+            }
+            if (open[q] == unused or need > waited[q]) {
+                if (open[q] != unused) self.close(open[q]);
+                open[q] = try self.newBatch(queue, &ordinals, if (need > waited[q]) @intCast(need) else unused);
+                waited[q] = @max(waited[q], need);
+            }
+            const b = &self.batches[open[q]];
+            b.passes[b.count] = p;
+            b.count += 1;
+            self.batch_of[p] = open[q];
+            if (self.feedsOtherQueue(p)) {
+                self.close(open[q]);
+                open[q] = unused;
+            }
+        }
+        const g = @intFromEnum(Queue.graphics);
+        const c = @intFromEnum(Queue.compute);
+        if (open[c] != unused) self.close(open[c]);
+        // The caller's batch waits for all compute work, so its signal completes the frame.
+        const last: i16 = @as(i16, ordinals[c]) - 1;
+        var caller = open[g];
+        if (caller == unused or waited[g] < last) {
+            if (caller != unused) self.close(caller);
+            caller = try self.newBatch(.graphics, &ordinals, if (last > waited[g]) @intCast(last) else unused);
+        }
+        self.batches[caller].caller = true;
+        self.close(caller);
+        var graphics_buffers: usize = 0;
+        var compute_buffers: usize = 0;
+        for (self.batches[0..self.batch_count]) |b| {
+            if (b.caller) continue;
+            const recorded = b.count != 0 or (b.prologue and self.hasReleasesAt(prologue));
+            if (!recorded) continue;
+            if (b.queue == .graphics) graphics_buffers += 1 else compute_buffers += 1;
+        }
+        if (graphics_buffers > max_graphics_buffers or compute_buffers > max_compute_buffers) return error.ScheduleOverBudget;
+    }
+
+    fn hasReleasesAt(self: *const Plan, at: Index) bool {
+        for (self.releases[0..self.release_count]) |item| {
+            if (item.at == at) return true;
+        }
+        return false;
+    }
+
+    fn newBatch(self: *Plan, queue: Queue, ordinals: *[2]Index, wait: Index) !Index {
+        if (self.batch_count == max_batches) return error.ScheduleOverBudget;
+        const index = self.batch_count;
+        self.batches[index] = .{ .queue = queue, .ordinal = ordinals[@intFromEnum(queue)], .wait = wait };
+        ordinals[@intFromEnum(queue)] += 1;
+        self.batch_count += 1;
+        return index;
+    }
+
+    fn close(self: *Plan, b: Index) void {
+        self.submission[self.submission_count] = b;
+        self.submission_count += 1;
+    }
+
+    fn feedsOtherQueue(self: *const Plan, p: usize) bool {
+        for (self.order[0..self.count]) |d| {
+            if (self.dependencies[d] & bit(p) != 0 and self.queue[d] != self.queue[p]) return true;
+        }
+        return false;
+    }
+
+    /// Whether every command of pass `u` completes before pass `v` starts: on one queue through
+    /// barriers in submission order, across queues through a batch wait at or before `v`'s batch
+    /// for a signal at or after `u`'s batch.
+    fn ordered(self: *const Plan, u: usize, v: usize) bool {
+        if (u == v) return false;
+        if (self.queue[u] == self.queue[v]) return self.position[u] < self.position[v];
+        const signal = self.batches[self.batch_of[u]].ordinal;
+        const target = self.batches[self.batch_of[v]];
+        for (self.batches[0..self.batch_count]) |b| {
+            if (b.queue != target.queue or b.ordinal > target.ordinal or b.wait == unused) continue;
+            if (b.wait >= signal) return true;
+        }
+        return false;
+    }
+
+    fn allBefore(self: *const Plan, a: PassMask, b: PassMask) bool {
+        var first = a;
+        while (first != 0) {
+            const u = @ctz(first);
+            first &= first - 1;
+            var second = b;
+            while (second != 0) {
+                const v = @ctz(second);
+                second &= second - 1;
+                if (!self.ordered(u, v)) return false;
+            }
+        }
+        return true;
+    }
+
+    /// Whether two resources can be in use at the same time on the GPU, including on two queues.
+    fn concurrent(self: *const Plan, a: usize, b: usize) bool {
+        return !(self.allBefore(self.users[a], self.users[b]) or self.allBefore(self.users[b], self.users[a]));
+    }
+
     fn readGroup(self: *const Plan, builder: *const Builder, start: usize, id: Index, after: State, image: bool) rhi.Scope {
         var scope = after.scope;
         for (self.order[start..self.count]) |p| {
@@ -529,7 +925,7 @@ const Plan = struct {
             for (pass.uses[0..pass.count]) |use| {
                 if (use.resource != id) continue;
                 const next = use.access.state();
-                if (next.writes or (image and next.layout != after.layout)) return scope;
+                if (next.writes or (image and next.layout != after.layout) or self.queue[p] != after.queue) return scope;
                 scope = merge(scope, next.scope);
             }
         }
@@ -541,26 +937,53 @@ fn bit(i: usize) u32 {
     return @as(u32, 1) << @as(u5, @intCast(i));
 }
 
+fn resourceBit(i: usize) ResourceMask {
+    return @as(ResourceMask, 1) << @as(u6, @intCast(i));
+}
+
 fn needsBarrier(before: State, after: State, image: bool) bool {
     return (image and before.layout != after.layout) or
         (before.scope.stages != 0 and (before.writes or after.writes));
 }
 
-/// `discard` permits reading undefined contents, which only an invalid history does.
-fn resolveBarrier(candidate: Transition, initial: State, image: bool, discard: bool) !?Transition {
+/// Complete a first-use candidate with the state the resource enters the frame with.
+/// `discard` permits reading undefined contents, which only an invalid history does. With
+/// `asynchronous`, the source stages also include the destination stages, so the barrier chains to
+/// the batch's semaphore wait that orders accesses from the other queue.
+fn resolveBarrier(candidate: Transition, initial: State, image: bool, discard: bool, asynchronous: bool) !?Transition {
     if (!candidate.initial) return candidate;
     if (image and initial.layout == .undefined and candidate.after.reads and !discard) return error.UninitializedGraphResource;
-    if (!needsBarrier(initial, candidate.after, image)) return null;
     var barrier = candidate;
-    barrier.before = initial;
+    const chain: rhi.Scope = .{ .stages = candidate.after.scope.stages };
+    if (candidate.transfer != .none) {
+        // Persistent contents move from the graphics queue to the first user's queue.
+        if (image and initial.layout == .undefined) {
+            // Nothing to keep, so no ownership transfer: discard on the first user's queue.
+            if (candidate.transfer == .release) return null;
+            barrier.transfer = .none;
+            barrier.source = candidate.destination;
+            barrier.before = .{ .scope = chain, .queue = candidate.destination };
+            return barrier;
+        }
+        barrier.before = initial;
+        barrier.before.layout = initial.layout;
+        return barrier;
+    }
+    var start = initial;
+    if (initial.queue != candidate.after.queue) {
+        // The previous frame used the memory on the other queue, and the frame's semaphores order
+        // it. Only transients get here, and their first access writes, so the contents go.
+        if (!image) return null;
+        start = .{ .scope = chain, .queue = candidate.after.queue };
+    } else if (asynchronous) {
+        start.scope = merge(start.scope, chain);
+    }
+    if (!needsBarrier(start, candidate.after, image)) return null;
+    barrier.before = start;
     return barrier;
 }
 
 const Placed = struct { heap: rhi.AliasHeap, offset: u64 };
-
-fn livesOverlap(a: Lifetime, b: Lifetime) bool {
-    return a.first <= b.last and b.first <= a.last;
-}
 
 fn rangesOverlap(a_offset: u64, a_size: u64, b_offset: u64, b_size: u64) bool {
     return a_offset < b_offset + b_size and b_offset < a_offset + a_size;
@@ -639,12 +1062,11 @@ const Placement = struct {
                 break :new fresh;
             } else continue;
             self.heap_bits[g] &= req.type_bits;
-            const life = plan.lifetimes[id];
             var offset: u64 = 0;
             search: while (true) {
                 offset = std.mem.alignForward(u64, offset, req.alignment);
                 for (placed[0..placed_count]) |other| {
-                    if (self.heap[other] != g or !livesOverlap(life, plan.lifetimes[other])) continue;
+                    if (self.heap[other] != g or !plan.concurrent(id, other)) continue;
                     if (!rangesOverlap(offset, req.size, self.offset[other], self.size[other])) continue;
                     offset = self.offset[other] + self.size[other];
                     continue :search;
@@ -658,14 +1080,16 @@ const Placement = struct {
             placed_count += 1;
         }
         // Accesses from earlier in this frame and, through the same queue, from the previous frame.
+        // Accesses on the other queue are ordered by semaphores and cannot appear in a barrier.
         for (placed[0..placed_count]) |id| {
+            const queue = plan.queue[plan.order[plan.lifetimes[id].first]];
             var scope: rhi.Scope = .{};
             for (placed[0..placed_count]) |other| {
                 if (self.heap[other] != self.heap[id]) continue;
                 if (!rangesOverlap(self.offset[id], self.size[id], self.offset[other], self.size[other])) continue;
-                scope = merge(scope, plan.final[other].scope);
+                if (plan.final[other].queue == queue) scope = merge(scope, plan.final[other].scope);
             }
-            self.before[id] = .{ .scope = scope, .layout = .undefined, .writes = true };
+            self.before[id] = .{ .scope = scope, .layout = .undefined, .writes = true, .queue = queue };
         }
         var aliased = unaliased;
         for (placed[0..placed_count]) |id| aliased -= self.size[id];
@@ -775,19 +1199,21 @@ const PassSignature = struct {
     record: Record,
     uses: [max_uses]Use,
     count: Index,
+    queue: Queue,
 };
 
 const Signature = struct {
     hash: u64,
     resource_count: Index,
     pass_count: Index,
+    asynchronous: bool,
     resources: [max_resources]ResourceSignature = undefined,
     passes: [max_passes]PassSignature = undefined,
 
-    fn capture(builder: *const Builder) Signature {
-        var signature: Signature = .{ .hash = 0, .resource_count = builder.resource_count, .pass_count = builder.pass_count };
+    fn capture(builder: *const Builder, asynchronous: bool) Signature {
+        var signature: Signature = .{ .hash = 0, .resource_count = builder.resource_count, .pass_count = builder.pass_count, .asynchronous = asynchronous };
         var hash = std.hash.Wyhash.init(0);
-        hash.update(&.{ builder.resource_count, builder.pass_count });
+        hash.update(&.{ builder.resource_count, builder.pass_count, @intFromBool(asynchronous) });
         for (builder.resources[0..builder.resource_count], 0..) |resource, i| {
             const name = resource.desc.name();
             const key = resource.desc.key();
@@ -798,12 +1224,12 @@ const Signature = struct {
             hash.update(&.{ @intFromEnum(resource.role), @intFromBool(resource.output) });
         }
         for (builder.passes[0..builder.pass_count], 0..) |*pass, i| {
-            signature.passes[i] = .{ .name = pass.name, .record = pass.record, .uses = pass.uses, .count = pass.count };
+            signature.passes[i] = .{ .name = pass.name, .record = pass.record, .uses = pass.uses, .count = pass.count, .queue = pass.queue };
             hash.update(pass.name);
             hash.update(&.{0});
             const address = @intFromPtr(pass.record);
             hash.update(std.mem.asBytes(&address));
-            hash.update(&.{pass.count});
+            hash.update(&.{ pass.count, @intFromEnum(pass.queue) });
             hash.update(std.mem.sliceAsBytes(pass.uses[0..pass.count]));
         }
         signature.hash = hash.final();
@@ -811,13 +1237,13 @@ const Signature = struct {
     }
 
     fn matches(a: *const Signature, b: *const Signature) bool {
-        if (a.hash != b.hash or a.resource_count != b.resource_count or a.pass_count != b.pass_count) return false;
+        if (a.hash != b.hash or a.resource_count != b.resource_count or a.pass_count != b.pass_count or a.asynchronous != b.asynchronous) return false;
         for (a.resources[0..a.resource_count], b.resources[0..b.resource_count]) |x, y| {
             if (x.role != y.role or x.output != y.output or !std.mem.eql(u64, &x.key, &y.key) or
                 !std.mem.eql(u8, x.name, y.name)) return false;
         }
         for (a.passes[0..a.pass_count], b.passes[0..b.pass_count]) |*x, *y| {
-            if (x.record != y.record or x.count != y.count or !std.mem.eql(u8, x.name, y.name) or
+            if (x.record != y.record or x.count != y.count or x.queue != y.queue or !std.mem.eql(u8, x.name, y.name) or
                 !std.mem.eql(u8, std.mem.sliceAsBytes(x.uses[0..x.count]), std.mem.sliceAsBytes(y.uses[0..y.count]))) return false;
         }
         return true;
@@ -838,6 +1264,11 @@ pub const Graph = struct {
     /// Share memory between transients with disjoint lifetimes. Turn it off, alone or with
     /// `paranoid`, to bisect an image difference. Takes effect at the next provision.
     aliasing: bool = true,
+    /// Run async compute passes on the compute queue. Turn it off, alone or with `paranoid` and
+    /// `aliasing`, to bisect an image difference. Takes effect at the next compile.
+    async_compute: AsyncCompute = .auto,
+    /// Replaced by CPU tests. The default asks the device.
+    async_support: *const fn () rhi.AsyncComputeSupport = rhi.asyncComputeSupport,
     /// Replaced by CPU tests. The default asks the device without creating resources.
     requirements: *const fn (Desc) anyerror!rhi.MemoryRequirements = queryRequirements,
     placement: Placement = .{},
@@ -847,16 +1278,27 @@ pub const Graph = struct {
     histories: [max_histories][2]?PoolSlot = @splat(@splat(null)),
     history_states: [max_histories][2]State = @splat(@splat(.{})),
 
+    /// Whether the next compile may place passes on the async compute queue.
+    pub fn asyncComputeEnabled(self: *const Graph) bool {
+        const support = self.async_support();
+        return support.available and switch (self.async_compute) {
+            .auto => support.default_enabled,
+            .on => true,
+            .off => false,
+        };
+    }
+
     /// Compile the CPU plan and the transient memory layout. Returns true on a structural cache hit.
     pub fn compile(self: *Graph) !bool {
-        const signature = Signature.capture(&self.builder);
+        const asynchronous = self.asyncComputeEnabled();
+        const signature = Signature.capture(&self.builder, asynchronous);
         if (self.signature) |*previous| {
             if (previous.matches(&signature)) {
                 self.compiled_revision = self.builder.revision;
                 return true;
             }
         }
-        const plan = try Plan.compile(&self.builder);
+        const plan = try Plan.compile(&self.builder, asynchronous);
         var requirements: [max_resources]?rhi.MemoryRequirements = @splat(null);
         for (self.builder.resources[0..self.builder.resource_count], 0..) |resource, id| {
             if (resource.role == .transient and plan.lifetimes[id].first != unused)
@@ -891,11 +1333,11 @@ pub const Graph = struct {
             if (!self.pooled(resource, id, aliasing)) continue;
             const key = resource.desc.key();
             for (&self.pool, 0..) |*entry, slot| {
-                if (reserved & bit(slot) != 0) continue;
+                if (reserved & resourceBit(slot) != 0) continue;
                 if (entry.*) |*existing| {
                     if (existing.retiring or !std.mem.eql(u64, &existing.key, &key)) continue;
                     plan.slots[id] = @intCast(slot);
-                    reserved |= bit(slot);
+                    reserved |= resourceBit(slot);
                     break;
                 }
             }
@@ -908,11 +1350,11 @@ pub const Graph = struct {
             entry.* = null;
             entry.* = try PoolSlot.create(resource.desc, null);
             plan.slots[id] = @intCast(slot);
-            reserved |= bit(slot);
+            reserved |= resourceBit(slot);
         }
         // Release what this shape no longer uses, so the reported savings are real memory.
         for (&self.pool, 0..) |*entry, slot| {
-            if (reserved & bit(slot) != 0) continue;
+            if (reserved & resourceBit(slot) != 0) continue;
             if (entry.*) |*old| try old.retire();
             entry.* = null;
         }
@@ -1010,58 +1452,137 @@ pub const Graph = struct {
         return self.signature != null and self.compiled_revision == self.builder.revision;
     }
 
+    /// Record the frame. Without async compute everything goes into `cmd`. With it, the graph
+    /// records and submits its earlier batches itself (graphics and compute), records the last
+    /// graphics batch into `cmd`. Its submission also waits for any remaining compute work.
+    /// Additional waits the caller passes with `cmd` cover only that last batch.
     pub fn execute(self: *Graph, cmd: rhi.CommandBuffer) !void {
         if (!self.isCompiled()) return error.UncompiledGraph;
         if (!self.provisioned) return error.UnprovisionedGraph;
         self.recorded_paranoid = null;
+        const plan = &self.plan;
         var physical: [max_resources]Physical = undefined;
         for (0..self.builder.resource_count) |id| {
             if (self.physicalOf(id)) |value| physical[id] = value;
         }
-        if (self.timings) |timings| try timings.begin(cmd, self.plan.count);
-        for (self.plan.order[0..self.plan.count], 0..) |p, position| {
+        var families: [2]u32 = .{ 0, 0 };
+        if (plan.asynchronous) {
+            families = .{ try rhi.queueFamilyIndex(.graphics), try rhi.queueFamilyIndex(.compute) };
+            try self.checkAcquiredImports();
+        }
+        if (self.timings) |timings| try timings.begin(plan.count, plan.asynchronous);
+        // Finish recording before submitting anything. The CPU cost of recording one batch
+        // must not delay the launch of another independent batch on the GPU.
+        var commands: [max_batches]rhi.CommandBuffer = @splat(.none);
+        const submission = plan.submission[0..plan.submission_count];
+        const caller = &plan.batches[submission[submission.len - 1]];
+        for (submission) |b| {
+            const batch = &plan.batches[b];
+            if (batch.caller) {
+                try self.recordBatch(cmd, batch, &physical, families);
+            } else if (batch.count != 0 or (batch.prologue and plan.hasReleasesAt(prologue))) {
+                commands[b] = try rhi.beginCommands(batch.queue.native(), 0);
+                try self.recordBatch(commands[b], batch, &physical, families);
+                try rhi.endCommands(commands[b]);
+            }
+        }
+        var values: [2][max_batches]u64 = undefined;
+        for (submission[0 .. submission.len - 1]) |b| {
+            const batch = &plan.batches[b];
+            var wait: [1]rhi.SubmitWait = undefined;
+            const count: usize = @intFromBool(commands[b].bits != rhi.CommandBuffer.none.bits);
+            values[@intFromEnum(batch.queue)][batch.ordinal] = try rhi.submit(batch.queue.native(), commands[b..][0..count], waitFor(batch, &values, &wait));
+        }
+        if (caller.wait != unused)
+            try rhi.setCommandDependency(cmd, .compute, values[@intFromEnum(Queue.compute)][caller.wait]);
+        self.recorded_paranoid = self.paranoid;
+    }
+
+    fn waitFor(batch: *const Batch, values: *const [2][max_batches]u64, storage: *[1]rhi.SubmitWait) []const rhi.SubmitWait {
+        if (batch.wait == unused) return &.{};
+        const source: Queue = if (batch.queue == .graphics) .compute else .graphics;
+        storage[0] = .{ .queue = source.native(), .value = values[@intFromEnum(source)][batch.wait] };
+        return storage;
+    }
+
+    /// The caller's waits (a swapchain acquire) reach only its own batch, so acquired images
+    /// must not be touched earlier.
+    fn checkAcquiredImports(self: *const Graph) !void {
+        const acquired = State.acquired();
+        for (self.builder.resources[0..self.builder.resource_count], 0..) |resource, id| {
+            if (resource.role != .imported or self.plan.lifetimes[id].first == unused) continue;
+            const initial = resource.initial;
+            if (initial.layout != acquired.layout or initial.writes or initial.scope.stages != acquired.scope.stages or initial.scope.access != acquired.scope.access) continue;
+            const first = self.plan.order[self.plan.lifetimes[id].first];
+            if (!self.plan.batches[self.plan.batch_of[first]].caller) return error.AcquiredImageOutsideCallerBatch;
+        }
+    }
+
+    fn recordBatch(self: *Graph, cmd: rhi.CommandBuffer, batch: *const Batch, physical: *const [max_resources]Physical, families: [2]u32) !void {
+        const plan = &self.plan;
+        var transfers: [max_resources]Transition = undefined;
+        if (batch.count != 0) {
+            if (self.timings) |timings| try timings.reset(cmd, plan.query[batch.passes[0]], batch.count, batch.queue == .compute);
+        }
+        if (batch.prologue) try self.emit(cmd, plan.releasesAt(prologue, &transfers), physical, families, null, false);
+        for (batch.items()) |p| {
             const pass = &self.builder.passes[p];
-            if (self.timings) |timings| try timings.stamp(cmd, position, pass.name, false);
+            const compute = batch.queue == .compute;
+            if (self.timings) |timings| try timings.stamp(cmd, plan.query[p], pass.name, compute, false);
             const actual = &self.recorded[p];
             actual.count = 0;
-            var buffers: [max_uses]rhi.BufferBarrier = undefined;
-            var textures: [max_uses]rhi.TextureBarrier = undefined;
-            var buffer_count: usize = 0;
-            var texture_count: usize = 0;
-            for (self.plan.boundaries[p].items()) |candidate| {
-                const id = candidate.resource;
-                const binding = self.builder.resources[id];
-                const initial = if (candidate.initial) self.initialState(id) else State{};
-                const barrier = (try resolveBarrier(candidate, initial, binding.desc == .image, binding.role == .history_previous)) orelse continue;
-                actual.append(barrier);
-                switch (physical[id]) {
-                    .buffer => |buffer| {
-                        buffers[buffer_count] = .{ .buffer = buffer, .src = barrier.before.scope, .dst = barrier.after.scope };
-                        buffer_count += 1;
-                    },
-                    .image => |image| {
-                        textures[texture_count] = .{
-                            .texture = image.texture,
-                            .src = barrier.before.scope,
-                            .dst = barrier.after.scope,
-                            .old_layout = barrier.before.layout,
-                            .new_layout = barrier.after.layout,
-                            .range = binding.desc.range(),
-                        };
-                        texture_count += 1;
-                    },
-                }
-            }
-            const full: rhi.Scope = .{ .stages = rhi.Stage.all_commands, .access = rhi.Access.memory_read | rhi.Access.memory_write };
-            const paranoid = self.paranoid and position != 0;
-            if (paranoid or buffer_count != 0 or texture_count != 0)
-                try rhi.pipelineBarrier(cmd, if (paranoid) &.{.{ .src = full, .dst = full }} else &.{}, buffers[0..buffer_count], textures[0..texture_count]);
+            try self.emit(cmd, plan.boundaries[p].items(), physical, families, actual, self.paranoid and plan.position[p] != 0);
             try rhi.beginLabel(cmd, pass.name.ptr);
-            try pass.record(cmd, &physical, &pass.payload);
+            try pass.record(cmd, physical, &pass.payload);
             try rhi.endLabel(cmd);
-            if (self.timings) |timings| try timings.stamp(cmd, position, pass.name, true);
+            if (self.timings) |timings| try timings.stamp(cmd, plan.query[p], pass.name, compute, true);
+            try self.emit(cmd, plan.releasesAt(@intCast(p), &transfers), physical, families, null, false);
         }
-        self.recorded_paranoid = self.paranoid;
+        if (batch.caller) try self.emit(cmd, plan.releasesAt(epilogue, &transfers), physical, families, null, false);
+    }
+
+    /// Record one barrier batch. Releases keep only their source scope and acquires only their
+    /// destination scope, as the other half is ignored.
+    fn emit(self: *const Graph, cmd: rhi.CommandBuffer, candidates: []const Transition, physical: *const [max_resources]Physical, families: [2]u32, actual: ?*Boundary, paranoid: bool) !void {
+        var buffers: [max_resources]rhi.BufferBarrier = undefined;
+        var textures: [max_resources]rhi.TextureBarrier = undefined;
+        var buffer_count: usize = 0;
+        var texture_count: usize = 0;
+        for (candidates) |candidate| {
+            const id = candidate.resource;
+            const binding = self.builder.resources[id];
+            const initial = if (candidate.initial) self.initialState(id) else State{};
+            const barrier = (try resolveBarrier(candidate, initial, binding.desc == .image, binding.role == .history_previous, self.plan.asynchronous)) orelse continue;
+            if (actual) |recorded| recorded.append(barrier);
+            var src = barrier.before.scope;
+            var dst = barrier.after.scope;
+            var ownership: rhi.Ownership = .{};
+            if (barrier.transfer != .none) {
+                ownership = .{ .source = families[@intFromEnum(barrier.source)], .destination = families[@intFromEnum(barrier.destination)] };
+                if (barrier.transfer == .release) dst = .{} else src = .{};
+            }
+            switch (physical[id]) {
+                .buffer => |buffer| {
+                    buffers[buffer_count] = .{ .buffer = buffer, .src = src, .dst = dst, .ownership = ownership };
+                    buffer_count += 1;
+                },
+                .image => |image| {
+                    textures[texture_count] = .{
+                        .texture = image.texture,
+                        .src = src,
+                        .dst = dst,
+                        .ownership = ownership,
+                        .old_layout = barrier.before.layout,
+                        .new_layout = barrier.after.layout,
+                        .range = binding.desc.range(),
+                    };
+                    texture_count += 1;
+                },
+            }
+        }
+        const full: rhi.Scope = .{ .stages = rhi.Stage.all_commands, .access = rhi.Access.memory_read | rhi.Access.memory_write };
+        if (paranoid or buffer_count != 0 or texture_count != 0)
+            try rhi.pipelineBarrier(cmd, if (paranoid) &.{.{ .src = full, .dst = full }} else &.{}, buffers[0..buffer_count], textures[0..texture_count]);
     }
 
     /// Only advance persistent pool state after the caller successfully submits the commands.
@@ -1114,10 +1635,14 @@ pub const Graph = struct {
         try json.beginArray();
         for (self.builder.passes[0..self.builder.pass_count], 0..) |*pass, i| {
             const p: Index = @intCast(i);
+            const batch = self.plan.batch_of[p];
             try json.write(.{
                 .id = p,
                 .name = pass.name,
                 .order = std.mem.indexOfScalar(Index, self.plan.order[0..self.plan.count], p),
+                .requested_queue = pass.queue,
+                .queue = self.plan.queue[p],
+                .batch = if (batch == unused) null else @as(?Index, batch),
                 .uses = pass.uses[0..pass.count],
             });
         }
@@ -1170,6 +1695,37 @@ pub const Graph = struct {
         memory.aliasing = self.provisioned_aliasing;
         memory.allocated_bytes = if (memory.aliasing) memory.aliased_bytes else memory.unaliased_bytes;
         try json.write(memory);
+        try json.objectField("async_compute");
+        try json.write(.{ .active = self.plan.asynchronous, .fallback = self.plan.fallback });
+        try json.objectField("batches");
+        try json.beginArray();
+        for (self.plan.submission[0..self.plan.submission_count]) |b| {
+            const batch = &self.plan.batches[b];
+            // Wide integers, since a byte slice would serialize as a string.
+            var passes: [max_passes]u16 = undefined;
+            for (batch.items(), passes[0..batch.count]) |p, *id| id.* = p;
+            try json.write(.{
+                .id = b,
+                .queue = batch.queue,
+                .ordinal = batch.ordinal,
+                .wait = if (batch.wait == unused) null else @as(?Index, batch.wait),
+                .caller = batch.caller,
+                .prologue = batch.prologue,
+                .passes = passes[0..batch.count],
+            });
+        }
+        try json.endArray();
+        try json.objectField("queue_transfers");
+        try json.beginArray();
+        for (self.plan.releases[0..self.plan.release_count]) |item| {
+            const slot: []const u8 = switch (item.at) {
+                prologue => "prologue",
+                epilogue => "epilogue",
+                else => "after_pass",
+            };
+            try json.write(.{ .slot = slot, .pass = if (item.at >= epilogue) null else @as(?Index, item.at), .transition = item.transition });
+        }
+        try json.endArray();
         try json.objectField("dependencies");
         try json.beginArray();
         for (self.plan.dependencies[0..self.builder.pass_count], 0..) |mask, p| {
@@ -1193,12 +1749,25 @@ pub const Graph = struct {
         try writer.writeByte('\n');
     }
 };
+/// CPU model of the GPU running a plan. Barriers order work and make it visible within a queue.
+/// Across queues only batch waits order work, and a queue may use contents only after the owning
+/// queue released them and it acquired them.
 const MockRhi = struct {
+    const Pending = struct { to: Queue, old: rhi.Layout, new: rhi.Layout, at: Index };
+
     const ResourceState = struct {
         layout: rhi.Layout,
         writer: rhi.Scope = .{},
         readers: rhi.Scope = .{},
         visible: rhi.Scope = .{},
+        /// The queue of the accesses the scopes describe.
+        queue: Queue = .graphics,
+        writer_pass: Index = unused,
+        reader_passes: PassMask = 0,
+        /// The queue family that owns the contents.
+        owner: Queue = .graphics,
+        content: bool = false,
+        released: ?Pending = null,
     };
 
     fn check(builder: *const Builder, plan: *const Plan) !usize {
@@ -1213,17 +1782,29 @@ const MockRhi = struct {
         var resources: [max_resources]ResourceState = undefined;
         var seen: ResourceMask = 0;
         for (initial[0..builder.resource_count], 0..) |state, id| {
-            resources[id] = .{ .layout = state.layout };
+            const binding = builder.resources[id];
+            const undefined_image = binding.desc == .image and state.layout == .undefined;
+            resources[id] = .{ .layout = state.layout, .queue = state.queue, .owner = state.queue, .content = binding.preinitialized() and !undefined_image };
             if (state.writes) {
                 resources[id].writer = state.scope;
             } else {
                 resources[id].readers = state.scope;
             }
         }
+        try checkFrameSemaphores(plan);
+        var transfers: [max_resources]Transition = undefined;
+        for (plan.releasesAt(prologue, &transfers)) |candidate| {
+            const id = candidate.resource;
+            const binding = builder.resources[id];
+            const image = binding.desc == .image;
+            const release = (try resolveBarrier(candidate, initial[id], image, binding.role == .history_previous, plan.asynchronous)) orelse continue;
+            try registerRelease(&resources[id], release, prologue, .graphics, image);
+        }
 
         var total: usize = 0;
         for (plan.order[0..plan.count]) |p| {
             const pass = &builder.passes[p];
+            const queue = plan.queue[p];
             for (pass.uses[0..pass.count]) |use| {
                 const id = use.resource;
                 const binding = builder.resources[id];
@@ -1233,13 +1814,19 @@ const MockRhi = struct {
                 var found: ?Transition = null;
                 for (plan.boundaries[p].items()) |candidate| {
                     if (candidate.resource != id) continue;
-                    found = try resolveBarrier(candidate, initial[id], image, binding.role == .history_previous);
+                    found = try resolveBarrier(candidate, initial[id], image, binding.role == .history_previous, plan.asynchronous);
                     break;
                 }
+                if (found) |barrier| try checkStages(barrier, queue);
                 if (placement) |layout| {
-                    if (seen & bit(id) == 0 and layout.isPlaced(id)) try checkAlias(layout, plan, &resources, seen, id, found, image);
+                    if (seen & resourceBit(id) == 0 and layout.isPlaced(id)) try checkAlias(layout, plan, &resources, seen, id, queue, found, image);
                 }
-                seen |= bit(id);
+                seen |= resourceBit(id);
+                if (previous.queue != queue) {
+                    try crossQueue(plan, previous, p, queue, found, image);
+                } else if (previous.released != null) {
+                    return error.AccessAfterRelease;
+                }
 
                 const changes_layout = image and previous.layout != next.layout;
                 if (changes_layout and found == null) return error.UnsynchronizedLayout;
@@ -1268,21 +1855,113 @@ const MockRhi = struct {
                     previous.writer = next.scope;
                     previous.visible = .{};
                     previous.readers = .{};
+                    previous.writer_pass = @intCast(p);
+                    previous.reader_passes = 0;
+                    previous.content = true;
+                } else {
+                    previous.reader_passes |= bit(p);
                 }
                 previous.layout = next.layout;
             }
+            for (plan.releasesAt(@intCast(p), &transfers)) |release| {
+                const image = builder.resources[release.resource].desc == .image;
+                try checkStages(release, queue);
+                try registerRelease(&resources[release.resource], release, @intCast(p), queue, image);
+            }
+        }
+        // Persistent contents end the frame owned by the graphics queue.
+        for (plan.releasesAt(epilogue, &transfers)) |acquire| {
+            const state = &resources[acquire.resource];
+            const pending = state.released orelse return error.MissingOwnershipTransfer;
+            if (acquire.transfer != .acquire or pending.to != .graphics) return error.MissingOwnershipTransfer;
+            if (builder.resources[acquire.resource].desc == .image and (acquire.before.layout != pending.old or acquire.after.layout != pending.new))
+                return error.OwnershipLayoutMismatch;
+            state.* = .{ .layout = pending.new, .queue = .graphics, .owner = .graphics, .content = state.content };
+        }
+        for (builder.resources[0..builder.resource_count], resources[0..builder.resource_count]) |binding, state| {
+            if (state.released != null) return error.MissingOwnershipTransfer;
+            if (binding.role != .transient and state.content and state.owner != .graphics) return error.MissingOwnershipTransfer;
         }
         return total;
     }
 
-    fn checkAlias(layout: *const Placement, plan: *const Plan, resources: *const [max_resources]ResourceState, seen: ResourceMask, id: usize, found: ?Transition, image: bool) !void {
+    /// The first compute batch waits for the frame's first graphics batch, which follows the
+    /// previous frame, and the caller's batch waits for the last compute batch.
+    fn checkFrameSemaphores(plan: *const Plan) !void {
+        if (!plan.asynchronous) return;
+        var compute_batches: i16 = 0;
+        var first_compute_waits = false;
+        var caller_waited: i16 = -1;
+        var waited: i16 = -1;
+        for (plan.submission[0..plan.submission_count]) |b| {
+            const batch = plan.batches[b];
+            const wait: i16 = if (batch.wait == unused) -1 else batch.wait;
+            if (batch.queue == .compute) {
+                if (batch.ordinal == 0) first_compute_waits = wait >= 0;
+                compute_batches += 1;
+            } else {
+                waited = @max(waited, wait);
+                if (batch.caller) caller_waited = waited;
+            }
+        }
+        if (compute_batches != 0 and (!first_compute_waits or caller_waited < compute_batches - 1)) return error.MissingFrameSemaphore;
+    }
+
+    /// A compute queue cannot name graphics stages. Releases keep only their source scope and
+    /// acquires only their destination scope.
+    fn checkStages(barrier: Transition, queue: Queue) !void {
+        if (queue != .compute) return;
+        const src = if (barrier.transfer == .acquire) 0 else barrier.before.scope.stages;
+        const dst = if (barrier.transfer == .release) 0 else barrier.after.scope.stages;
+        if ((src | dst) & ~compute_queue_stages != 0) return error.StageNotOnQueue;
+    }
+
+    fn registerRelease(state: *ResourceState, release: Transition, at: Index, queue: Queue, image: bool) !void {
+        if (release.transfer != .release or release.source != queue or state.owner != queue) return error.WrongReleaseQueue;
+        if (state.queue == queue) {
+            if (!covers(release.before.scope, state.writer)) return error.IncompleteRelease;
+            if (release.before.scope.stages & state.readers.stages != state.readers.stages) return error.IncompleteRelease;
+        }
+        if (image and release.before.layout != state.layout) return error.WrongLayout;
+        state.released = .{ .to = release.destination, .old = release.before.layout, .new = release.after.layout, .at = at };
+    }
+
+    fn crossQueue(plan: *const Plan, state: *ResourceState, p: usize, queue: Queue, found: ?Transition, image: bool) !void {
+        // Earlier accesses on the other queue must complete first, through a batch wait.
+        if (state.writer_pass != unused and plan.queue[state.writer_pass] != queue and !plan.ordered(state.writer_pass, p))
+            return error.MissingSemaphore;
+        var readers = state.reader_passes;
+        while (readers != 0) {
+            const r = @ctz(readers);
+            readers &= readers - 1;
+            if (plan.queue[r] != queue and !plan.ordered(r, p)) return error.MissingSemaphore;
+        }
+        if (state.content and state.owner != queue) {
+            const pending = state.released orelse return error.MissingOwnershipTransfer;
+            const acquire = found orelse return error.MissingOwnershipTransfer;
+            if (acquire.transfer != .acquire or pending.to != queue) return error.MissingOwnershipTransfer;
+            if (pending.at != prologue and !plan.ordered(pending.at, p)) return error.MissingSemaphore;
+            if (image and (acquire.before.layout != pending.old or acquire.after.layout != pending.new)) return error.OwnershipLayoutMismatch;
+            state.layout = pending.old;
+            state.released = null;
+        } else if (image) {
+            // Nothing to keep: the first access on this queue discards the contents.
+            state.layout = .undefined;
+        }
+        // The semaphore makes every earlier access available and visible.
+        state.* = .{ .layout = state.layout, .queue = queue, .owner = queue, .content = state.content };
+    }
+
+    fn checkAlias(layout: *const Placement, plan: *const Plan, resources: *const [max_resources]ResourceState, seen: ResourceMask, id: usize, queue: Queue, found: ?Transition, image: bool) !void {
         for (0..max_resources) |other| {
-            if (other == id or seen & bit(other) == 0 or layout.heap[other] != layout.heap[id]) continue;
+            if (other == id or seen & resourceBit(other) == 0 or layout.heap[other] != layout.heap[id]) continue;
             if (!rangesOverlap(layout.offset[id], layout.size[id], layout.offset[other], layout.size[other])) continue;
-            if (livesOverlap(plan.lifetimes[id], plan.lifetimes[other])) return error.AliasedLifetimesOverlap;
+            if (plan.concurrent(id, other)) return error.AliasedLifetimesOverlap;
             const earlier = resources[other];
             const barrier = found orelse return error.AliasHazard;
             if (image and barrier.before.layout != .undefined) return error.AliasHazard;
+            // Accesses on the other queue are ordered by the semaphores `concurrent` checked.
+            if (earlier.queue != queue) continue;
             if (!covers(barrier.before.scope, earlier.writer)) return error.AliasHazard;
             if (barrier.before.scope.stages & earlier.readers.stages != earlier.readers.stages) return error.AliasHazard;
         }
@@ -1332,7 +2011,7 @@ test "mock RHI checks RAW, WAR and WAW through a read group" {
     try builder.exportResource(second_output);
     try builder.exportResource(read_update);
     // The overwrite replaces the previous version. The dead update contributes no dependency.
-    var plan = try Plan.compile(&builder);
+    var plan = try Plan.compile(&builder, false);
     try std.testing.expectEqualSlices(Index, &.{ 0, 1, 2, 4, 5 }, plan.order[0..plan.count]);
     try std.testing.expectEqual(bit(0) | bit(1) | bit(2), plan.dependencies[4]);
     try std.testing.expectEqual(3, try MockRhi.check(&builder, &plan));
@@ -1349,7 +2028,7 @@ test "mock RHI checks RAW, WAR and WAW through a read group" {
     const imported = try builder.import(mock_buffer, .{ .buffer = .none }, .after(.transfer_dst));
     try mockPass(&builder, "Write", .{ .buffer = imported.bind(.compute_storage_write) });
     try builder.exportResource(imported);
-    plan = try Plan.compile(&builder);
+    plan = try Plan.compile(&builder, false);
     try std.testing.expectEqual(1, try MockRhi.check(&builder, &plan));
     plan.boundaries[0].count = 0;
     try std.testing.expectError(error.WriteAfterWrite, MockRhi.check(&builder, &plan));
@@ -1368,7 +2047,7 @@ test "mock RHI batches image transitions and combines different shader readers" 
     try mockPass(&builder, "Host", .{ .buffer = buffer.bind(.host_read) });
     try builder.exportResource(extra);
     try builder.exportResource(output);
-    var plan = try Plan.compile(&builder);
+    var plan = try Plan.compile(&builder, false);
     try std.testing.expectEqual(5, plan.count);
     try std.testing.expectEqual(5, try MockRhi.check(&builder, &plan));
     const visibility = plan.boundaries[1].items()[0].after.scope;
@@ -1389,7 +2068,7 @@ test "same-layout imported readers emit no barrier and unused resources have no 
     try mockPass(&builder, "Read first", .{ .color = image.bind(.compute_sampled), .output = outputs[0].bind(.compute_storage_write) });
     try mockPass(&builder, "Read again", .{ .color = image.bind(.fragment_sampled), .output = outputs[1].bind(.compute_storage_write) });
     for (outputs) |resource| try builder.exportResource(resource);
-    const plan = try Plan.compile(&builder);
+    const plan = try Plan.compile(&builder, false);
     try std.testing.expectEqual(0, try MockRhi.check(&builder, &plan));
     try std.testing.expectEqual(unused, plan.lifetimes[unused_image.index].first);
     try std.testing.expectEqualSlices(Index, &.{ 1, 2 }, plan.order[0..plan.count]);
@@ -1421,7 +2100,7 @@ test "builder rejects stale handles and transient reads with no producer" {
     const buffer = try builder.create(mock_buffer);
     try mockPass(&builder, "Copy before write", .{ .image = image.bind(.transfer_src), .buffer = buffer.bind(.transfer_dst) });
     try mockPass(&builder, "Host", .{ .buffer = buffer.bind(.host_read) });
-    try std.testing.expectError(error.UninitializedGraphResource, Plan.compile(&builder));
+    try std.testing.expectError(error.UninitializedGraphResource, Plan.compile(&builder, false));
 }
 
 const MockMemory = struct {
@@ -1497,7 +2176,7 @@ test "aliasing shares memory between disjoint lifetimes and separates overlappin
         if (barrier.resource == third.index) break barrier;
     } else return error.MissingAliasBarrier;
     try std.testing.expect(entry.initial);
-    const resolved = (try resolveBarrier(entry, initial[third.index], true, false)).?;
+    const resolved = (try resolveBarrier(entry, initial[third.index], true, false, false)).?;
     try std.testing.expect(resolved.before.scope.stages & rhi.Stage.fragment != 0);
 
     // Without the dependency on the first image, the mock reports the hazard.
@@ -1599,4 +2278,68 @@ test "history swaps its pair, reports invalid contents, and carries hazards acro
     const unwritten = try builder.history(mock_image);
     try mockPass(builder, "Read only current", .{ .current = unwritten.current.bind(.fragment_sampled), .previous = unwritten.previous.bind(.compute_sampled) });
     try std.testing.expectError(error.UninitializedGraphResource, graph.compile());
+}
+
+test "async schedule requires semaphore waits and paired ownership transfers" {
+    var builder: Builder = .{};
+    const history = try builder.history(mock_image);
+    const filtered = try builder.create(mock_image);
+    const input_buffer = try builder.import(mock_device_buffer, .{ .buffer = .none }, .after(.compute_storage_write));
+    const filtered_buffer = try builder.create(mock_device_buffer);
+    const graphics = try builder.create(mock_image);
+    const output = try builder.import(mock_image, .{ .image = .{} }, .{});
+
+    const Filter = struct {
+        const Bindings = struct {
+            previous: Ref(.compute_sampled),
+            result: Ref(.compute_storage_write),
+            input_buffer: Ref(.compute_storage_read),
+            result_buffer: Ref(.compute_storage_write),
+        };
+        fn record(_: Context(Bindings), _: void) anyerror!void {}
+    };
+    try builder.addAsyncComputePass("Filter history", Filter.Bindings{
+        .previous = history.previous.bind(.compute_sampled),
+        .result = filtered.bind(.compute_storage_write),
+        .input_buffer = input_buffer.bind(.compute_storage_read),
+        .result_buffer = filtered_buffer.bind(.compute_storage_write),
+    }, {}, Filter.record);
+    try mockPass(&builder, "Render", .{ .out = graphics.bind(.color_output) });
+    try mockPass(&builder, "Store history", .{
+        .in = graphics.bind(.compute_sampled),
+        .out = history.current.bind(.compute_storage_write),
+    });
+    try mockPass(&builder, "Composite", .{
+        .filtered = filtered.bind(.fragment_sampled),
+        .filtered_buffer = filtered_buffer.bind(.compute_storage_read),
+        .in = graphics.bind(.fragment_sampled),
+        .out = output.bind(.color_output),
+    });
+    try builder.exportResource(output);
+
+    var initial: [max_resources]State = @splat(.{});
+    initial[history.previous.index] = .after(.compute_storage_write);
+    initial[input_buffer.index] = .after(.compute_storage_write);
+    const plan = try Plan.compile(&builder, true);
+    try std.testing.expect(plan.asynchronous);
+    try std.testing.expectEqual(Queue.compute, plan.queue[0]);
+    try std.testing.expect(!plan.ordered(0, 1) and !plan.ordered(1, 0));
+    try std.testing.expect(plan.concurrent(filtered.index, graphics.index));
+    _ = try MockRhi.checkWith(&builder, &plan, &initial, null);
+
+    var broken = plan;
+    const composite_batch = broken.batch_of[3];
+    try std.testing.expect(broken.batches[composite_batch].wait != unused);
+    broken.batches[composite_batch].wait = unused;
+    try std.testing.expectError(error.MissingFrameSemaphore, MockRhi.checkWith(&builder, &broken, &initial, null));
+
+    broken = plan;
+    broken.boundaries[3].count = 0;
+    try std.testing.expectError(error.MissingOwnershipTransfer, MockRhi.checkWith(&builder, &broken, &initial, null));
+
+    const serial = try Plan.compile(&builder, false);
+    try std.testing.expect(!serial.asynchronous);
+    try std.testing.expectEqual(Queue.graphics, serial.queue[0]);
+    try std.testing.expectEqual(1, serial.batch_count);
+    _ = try MockRhi.checkWith(&builder, &serial, &initial, null);
 }

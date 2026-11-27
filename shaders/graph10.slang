@@ -32,7 +32,9 @@ void computeMain(uint3 id : SV_DispatchThreadID)
     }
     else
     {
-        color = loadSource(xy);
+        bool halfResolution = post.input_size.width != post.output_size.width
+            || post.input_size.height != post.output_size.height;
+        color = loadSource(halfResolution ? xy / 2 : xy);
         if (post.mode == 0)
             color = max(color - 0.35, 0.0);
         else
