@@ -36,7 +36,11 @@ pub fn build(b: *std.Build) void {
     @import("build/input.zig").addTests(b, optimize);
     @import("build/cook.zig").addTests(b, optimize);
     const build_options = b.addOptions();
-    build_options.addOption(bool, "tracy", b.option(bool, "tracy", "Reserve the Tracy backend switch") orelse false);
+    const tracy = b.option(bool, "tracy", "Enable the Tracy client (on-demand)") orelse false;
+    build_options.addOption(bool, "tracy", tracy);
+    const tracy_build = @import("build/tracy.zig");
+    const tracy_lib = if (tracy) tracy_build.client(b, target, optimize) else null;
+    tracy_build.addTests(b, target, optimize, build_options, tracy_lib);
     const update_golden = b.option(bool, "update-golden", "Update golden hashes during gpu-test") orelse false;
     const app_options = b.addOptions();
     app_options.addOption(bool, "update_golden", update_golden);
@@ -85,7 +89,10 @@ pub fn build(b: *std.Build) void {
                 (!std.mem.eql(u8, entry.name, "bvh") or std.mem.eql(u8, lower.name, "core")))
                 module.addImport(lower.name, lower_module);
         }
-        if (std.mem.eql(u8, entry.name, "core")) module.addOptions("build_options", build_options);
+        if (std.mem.eql(u8, entry.name, "core")) {
+            module.addOptions("build_options", build_options);
+            if (tracy_lib) |lib| module.linkLibrary(lib);
+        }
         if (std.mem.eql(u8, entry.name, "asset")) addAssetCSources(b, module);
         if (std.mem.eql(u8, entry.name, "rhi")) {
             module.addImport("vulkan_c", vulkan_c);

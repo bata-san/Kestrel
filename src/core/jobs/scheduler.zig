@@ -1,4 +1,5 @@
 const std = @import("std");
+const profiler = @import("../profiler.zig");
 const builtin = @import("builtin");
 const Arena = @import("../memory/arena.zig").Arena;
 const CountingAllocator = @import("../memory/counting.zig").CountingAllocator;
@@ -441,7 +442,11 @@ pub const Scheduler = struct {
         var local_data align(16) = slot.data;
         self.free_slots.enqueue(slot_idx) catch unreachable;
 
-        func(@ptrCast(&local_data));
+        {
+            const zone = profiler.zoneAt("Job", @src());
+            defer zone.end();
+            func(@ptrCast(&local_data));
+        }
 
         if (counter) |c| {
             // acq_rel publishes all memory writes performed by `func` to any thread
@@ -487,6 +492,11 @@ pub const Scheduler = struct {
     fn workerEntry(arg: ?*anyopaque) callconv(.winapi) u32 {
         const worker: *Worker = @ptrCast(@alignCast(arg.?));
         const self = worker.scheduler;
+        if (profiler.tracy_enabled) {
+            var name: [40]u8 = undefined;
+            const text = std.fmt.bufPrintZ(&name, "Kestrel worker {d}", .{worker.index}) catch unreachable;
+            profiler.threadName(text);
+        }
 
         tls_scheduler = self;
         tls_worker_index = worker.index;
