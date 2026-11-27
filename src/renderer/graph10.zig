@@ -35,7 +35,7 @@ pub const Post = struct {
             source = try self.computePass(builder, name, .upsample, source, source, levels[level], levels[level - 1], .rgba8_unorm);
         }
         source = try self.computePass(builder, "Composite bloom", .composite, source, scene_color, extent, extent, .rgba8_unorm);
-        source = try self.computePass(builder, "Composite glow", .composite, glow, source, reduced(extent, 1), extent, .rgba8_unorm);
+        source = try self.computePass(builder, "Composite glow", .composite, glow, source, reduced(extent, glow_levels), extent, .rgba8_unorm);
         _ = try self.computePass(builder, "Unused highlights", .extract, scene_color, scene_color, extent, extent, .rgba8_unorm);
         try builder.addPass("Tone map", ToneBindings{
             .source = source.bind(.fragment_sampled),
@@ -78,11 +78,8 @@ pub const Post = struct {
         for (down, 2..) |name, i| {
             source = try self.asyncPass(builder, name, .downsample, source, levels[i - 1], levels[i]);
         }
-        const up = [_][:0]const u8{ "Glow upsample 6", "Glow upsample 5", "Glow upsample 4", "Glow upsample 3", "Glow upsample 2" };
-        for (up, 0..) |name, i| {
-            const level = glow_levels - i;
-            source = try self.asyncPass(builder, name, .upsample, source, levels[level], levels[level - 1]);
-        }
+        // The composite repeats the lowest mip's pixels directly. Each former upsample only
+        // repeated RGBA8 texels, so the five intermediate images cannot change the result.
         return source;
     }
 
