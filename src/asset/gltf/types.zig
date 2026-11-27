@@ -104,12 +104,19 @@ pub const Sampler = extern struct {
 
 pub const ColorSpace = enum(u32) { srgb, linear };
 
+/// Texel encoding of an image's data in `Scene.pixels`.
+/// `rgba8`: 4 bytes per texel, rows packed. Upload as `R8G8B8A8_SRGB` / `_UNORM` by color space.
+/// `bc7`: 16-byte 4x4 blocks. Upload as `BC7_SRGB_BLOCK` / `BC7_UNORM_BLOCK` by color space.
+/// `bc5`: 16-byte 4x4 blocks (RG only, normal maps; z is reconstructed). Always `BC5_UNORM_BLOCK`.
+/// Block-compressed mips are padded up to whole blocks; `MipLevel.width/height` stay the texel size.
+pub const ImageFormat = enum(u32) { rgba8, bc7, bc5 };
+
 pub const Texture = extern struct {
     image: u32,
     sampler: Sampler,
 };
 
-/// RGBA8 image with its full mip chain in `Scene.pixels`.
+/// Image with its full mip chain in `Scene.pixels` (encoding given by `format`).
 pub const Image = extern struct {
     /// Offset of mip 0 in `Scene.pixels`; the chain is contiguous.
     data_offset: u64,
@@ -119,12 +126,12 @@ pub const Image = extern struct {
     /// First entry in `Scene.mips` (mip offsets there are absolute in `Scene.pixels`).
     first_mip: u32,
     mip_count: u32,
-    /// Upload as `R8G8B8A8_SRGB` when `.srgb`, otherwise `R8G8B8A8_UNORM`.
+    /// sRGB or linear; combined with `format` to pick the Vulkan format.
     color_space: ColorSpace,
     kind: ImageKind,
     /// glTF image index this was decoded from.
     source: u32,
-    _pad: u32 = 0,
+    format: ImageFormat = .rgba8,
 };
 
 pub const InstanceFlags = struct {
@@ -229,7 +236,7 @@ pub const Scene = struct {
     textures: []Texture,
     images: []Image,
     mips: []MipLevel,
-    /// RGBA8 texels of every image and mip level.
+    /// Texel data of every image and mip level (see `Image.format`).
     pixels: []u8,
     instances: []Instance,
     cameras: []Camera,

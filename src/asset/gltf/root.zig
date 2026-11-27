@@ -23,6 +23,7 @@ pub const Sampler = types_.Sampler;
 pub const Image = types_.Image;
 pub const MipLevel = types_.MipLevel;
 pub const ColorSpace = types_.ColorSpace;
+pub const ImageFormat = types_.ImageFormat;
 pub const Instance = types_.Instance;
 pub const InstanceFlags = types_.InstanceFlags;
 pub const Camera = types_.Camera;
