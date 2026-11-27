@@ -1,0 +1,108 @@
+{
+ "nodes": [
+  {
+   "mesh": 0
+  }
+ ],
+ "meshes": [
+  {
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 0,
+      "NORMAL": 3
+     }
+    },
+    {
+     "attributes": {
+      "POSITION": 1,
+      "NORMAL": 4
+     },
+     "mode": 5
+    },
+    {
+     "attributes": {
+      "POSITION": 2,
+      "NORMAL": 4
+     },
+     "mode": 6
+    },
+    {
+     "attributes": {
+      "POSITION": 0
+     },
+     "mode": 0
+    }
+   ]
+  }
+ ],
+ "asset": {
+  "version": "2.0",
+  "generator": "Kestrel test fixtures"
+ },
+ "bufferViews": [
+  {
+   "buffer": 0,
+   "byteOffset": 0,
+   "byteLength": 72
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 72,
+   "byteLength": 48
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 120,
+   "byteLength": 48
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 168,
+   "byteLength": 72
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 240,
+   "byteLength": 48
+  }
+ ],
+ "accessors": [
+  {
+   "componentType": 5126,
+   "count": 6,
+   "type": "VEC3",
+   "bufferView": 0
+  },
+  {
+   "componentType": 5126,
+   "count": 4,
+   "type": "VEC3",
+   "bufferView": 1
+  },
+  {
+   "componentType": 5126,
+   "count": 4,
+   "type": "VEC3",
+   "bufferView": 2
+  },
+  {
+   "componentType": 5126,
+   "count": 6,
+   "type": "VEC3",
+   "bufferView": 3
+  },
+  {
+   "componentType": 5126,
+   "count": 4,
+   "type": "VEC3",
+   "bufferView": 4
+  }
+ ],
+ "buffers": [
+  {
+   "uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAQAAAAAAAAAAAAABAQAAAAAAAAAAAAAAAQAAAgD8AAAAAAAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAACAPwAAgD8AAAAAAAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAACAPwAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/",
+   "byteLength": 288
+  }
+ ]
+}

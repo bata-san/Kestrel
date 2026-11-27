@@ -27,3 +27,6 @@ Thumbs.db
 
 # Local tooling
 .claude/settings.local.json
+
+# Downloaded reference assets (tools/fetch-assets.ps1)
+/assets/external/

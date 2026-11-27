@@ -1,0 +1,58 @@
+{
+ "nodes": [
+  {
+   "children": [
+    1
+   ]
+  },
+  {
+   "children": [
+    0
+   ],
+   "mesh": 0
+  }
+ ],
+ "meshes": [
+  {
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 0
+     }
+    }
+   ]
+  }
+ ],
+ "scenes": [
+  {
+   "nodes": [
+    0
+   ]
+  }
+ ],
+ "asset": {
+  "version": "2.0",
+  "generator": "Kestrel test fixtures"
+ },
+ "bufferViews": [
+  {
+   "buffer": 0,
+   "byteOffset": 0,
+   "byteLength": 36
+  }
+ ],
+ "accessors": [
+  {
+   "componentType": 5126,
+   "count": 3,
+   "type": "VEC3",
+   "bufferView": 0
+  }
+ ],
+ "buffers": [
+  {
+   "uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA",
+   "byteLength": 36
+  }
+ ]
+}
