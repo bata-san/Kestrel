@@ -1,6 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const Arena = @import("../memory/arena.zig").Arena;
+const thread = @import("platform").thread;
 
 /// Fixed-capacity lock-free bounded MPMC queue (Dmitry Vyukov algorithm).
 /// Used for the global job injection queue and the lock-free job slot freelist.
@@ -56,7 +57,15 @@ pub fn MpmcQueue(comptime T: type) type {
                         return;
                     }
                 } else if (diff < 0) {
-                    return error.Full;
+                    // The cell still holds the item from one lap ago. Either the queue is
+                    // full, or the consumer that claimed that item has not yet released the
+                    // cell. Only the first case is Full; in the second, the consumer is a few
+                    // instructions from finishing, so wait for it.
+                    // Signed: `pos` may be stale and already behind `dequeue_pos`.
+                    const used: isize = @bitCast(pos -% self.dequeue_pos.load(.acquire));
+                    if (used >= @as(isize, @intCast(self.buffer.len))) return error.Full;
+                    std.atomic.spinLoopHint();
+                    pos = self.enqueue_pos.load(.monotonic);
                 } else {
                     pos = self.enqueue_pos.load(.monotonic);
                 }
@@ -82,7 +91,13 @@ pub fn MpmcQueue(comptime T: type) type {
                         return item;
                     }
                 } else if (diff < 0) {
-                    return null;
+                    // The cell has not been published. Either the queue is empty, or a
+                    // producer has claimed this position and is still writing the item.
+                    // Only the first case is empty; in the second, wait for the producer.
+                    const pending: isize = @bitCast(self.enqueue_pos.load(.acquire) -% pos);
+                    if (pending <= 0) return null;
+                    std.atomic.spinLoopHint();
+                    pos = self.dequeue_pos.load(.monotonic);
                 } else {
                     pos = self.dequeue_pos.load(.monotonic);
                 }
@@ -116,4 +131,62 @@ test "MpmcQueue FIFO order, full/empty, and wrap-around" {
     try testing.expectEqual(@as(?u32, 50), q.dequeue());
     try testing.expectEqual(@as(?u32, 60), q.dequeue());
     try testing.expectEqual(@as(?u32, null), q.dequeue());
+}
+
+test "MpmcQueue never reports spurious Full or empty under contention" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    const testing = std.testing;
+
+    // The queue holds `capacity` items and each thread holds at most one, so the
+    // queue is never logically full when a thread enqueues and never logically
+    // empty when a thread dequeues. Any Full or null result is spurious.
+    const capacity: usize = 8;
+    const thread_count: usize = 4;
+    const iterations: u32 = 200_000;
+
+    var arena = try Arena.init(Arena.commit_unit);
+    defer arena.deinit() catch unreachable;
+
+    var q = try MpmcQueue(u32).init(&arena, capacity);
+    for (0..capacity) |i| try q.enqueue(@intCast(i));
+
+    const Shared = struct {
+        q: *MpmcQueue(u32),
+        spurious_full: std.atomic.Value(u32) = .init(0),
+        spurious_empty: std.atomic.Value(u32) = .init(0),
+    };
+
+    const entry = struct {
+        fn run(arg: ?*anyopaque) callconv(.winapi) u32 {
+            const shared: *Shared = @ptrCast(@alignCast(arg.?));
+            var i: u32 = 0;
+            while (i < iterations) : (i += 1) {
+                const item = shared.q.dequeue() orelse {
+                    _ = shared.spurious_empty.fetchAdd(1, .monotonic);
+                    continue;
+                };
+                while (true) {
+                    shared.q.enqueue(item) catch {
+                        _ = shared.spurious_full.fetchAdd(1, .monotonic);
+                        continue;
+                    };
+                    break;
+                }
+            }
+            return 0;
+        }
+    }.run;
+
+    var shared = Shared{ .q = &q };
+    var threads: [thread_count]thread.Thread = undefined;
+    for (&threads) |*t| t.* = try thread.spawn(entry, &shared, 0);
+    for (&threads) |*t| t.join();
+
+    try testing.expectEqual(@as(u32, 0), shared.spurious_full.load(.monotonic));
+    try testing.expectEqual(@as(u32, 0), shared.spurious_empty.load(.monotonic));
+
+    // Every item is still present exactly once.
+    var seen = [_]u32{0} ** capacity;
+    while (q.dequeue()) |item| seen[item] += 1;
+    for (seen) |count| try testing.expectEqual(@as(u32, 1), count);
 }

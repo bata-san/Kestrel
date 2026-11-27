@@ -13,6 +13,7 @@ const std = @import("std");
 const modules = [_]struct { name: []const u8, path: []const u8 }{
     .{ .name = "platform", .path = "src/platform/root.zig" },
     .{ .name = "core", .path = "src/core/root.zig" },
+    .{ .name = "engine", .path = "src/engine/root.zig" },
     .{ .name = "rhi", .path = "src/rhi/root.zig" },
     .{ .name = "renderer", .path = "src/renderer/root.zig" },
     .{ .name = "app", .path = "src/app/main.zig" },
@@ -137,6 +138,23 @@ pub fn build(b: *std.Build) void {
     });
     const bench_jobs_step = b.step("bench-jobs", "Run job system parallelFor benchmark");
     bench_jobs_step.dependOn(&b.addRunArtifact(bench_jobs_exe).step);
+
+    const bench_ecs_module = b.createModule(.{
+        .root_source_file = b.path("src/engine/bench_ecs.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    for (modules, built_modules) |entry, module| {
+        if (std.mem.eql(u8, entry.name, "platform") or std.mem.eql(u8, entry.name, "core") or std.mem.eql(u8, entry.name, "engine")) {
+            bench_ecs_module.addImport(entry.name, module);
+        }
+    }
+    const bench_ecs_exe = b.addExecutable(.{
+        .name = "bench-ecs",
+        .root_module = bench_ecs_module,
+    });
+    const bench_ecs_step = b.step("bench-ecs", "Run ECS transform hierarchy benchmark (100k entities)");
+    bench_ecs_step.dependOn(&b.addRunArtifact(bench_ecs_exe).step);
 }
 
 fn sdkTool(b: *std.Build, name: []const u8) ?[]const u8 {

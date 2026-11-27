@@ -1,0 +1,10 @@
+//! Engine layer: ECS, scene and transform hierarchy. Depends only on
+//! `platform` and `core` for now (no rendering).
+
+pub const ecs = @import("ecs/root.zig");
+pub const scene = @import("scene/root.zig");
+
+test {
+    _ = ecs;
+    _ = scene;
+}
