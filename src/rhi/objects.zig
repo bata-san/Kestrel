@@ -175,8 +175,8 @@ pub const Retired = union(enum) {
             .view => |object| d.vkDestroyImageView(device.handle, object.handle, null),
             .semaphore => |object| d.vkDestroySemaphore(device.handle, object.handle, null),
             .pipeline => |object| {
-                d.vkDestroyPipeline(device.handle, object.handle, null);
-                d.vkDestroyPipelineLayout(device.handle, object.layout, null);
+                if (object.handle != null) d.vkDestroyPipeline(device.handle, object.handle, null);
+                if (object.layout != null) d.vkDestroyPipelineLayout(device.handle, object.layout, null);
             },
             .binding => |slot| ctx.bindings.recycle(slot),
             .swapchain => |generation| generation.destroy(device),

@@ -2,19 +2,9 @@ const std = @import("std");
 const rhi = @import("rhi");
 const rg = @import("rendergraph");
 
-const vertex align(4) = @embedFile("graph10_vertex").*;
-const fragment align(4) = @embedFile("graph10_fragment").*;
-const compute align(4) = @embedFile("graph10_compute").*;
-
-const Mode = enum(u32) { extract, downsample, upsample, composite };
-const Push = extern struct {
-    source: u32,
-    base: u32 = 0,
-    destination: u32 = 0,
-    mode: Mode = .extract,
-    input_size: rhi.Extent2D,
-    output_size: rhi.Extent2D,
-};
+const gpu = @import("gpu_types.zig");
+const Mode = gpu.Mode;
+const Push = gpu.PostPush;
 
 const ComputeBindings = struct {
     source: rg.Ref(.compute_sampled),
@@ -28,32 +18,6 @@ const Draw = extern struct { pipeline: rhi.Pipeline, extent: rhi.Extent2D };
 pub const Post = struct {
     compute_pipeline: rhi.Pipeline,
     tone_pipeline: rhi.Pipeline,
-
-    pub fn init(format: rhi.Format) !Post {
-        if (!try rhi.graphicsQueueSupportsCompute()) return error.GraphicsQueueDoesNotSupportCompute;
-        const compute_pipeline = try rhi.createComputePipeline(.{
-            .shader = &compute,
-            .name = "Graph10 bloom",
-            .push_bytes = @sizeOf(Push),
-        });
-        errdefer rhi.destroyPipeline(compute_pipeline) catch {};
-        return .{
-            .compute_pipeline = compute_pipeline,
-            .tone_pipeline = try rhi.createGraphicsPipeline(.{
-                .format = format,
-                .vertex = &vertex,
-                .fragment = &fragment,
-                .name = "Graph10 tone map",
-                .bindless = true,
-                .push_bytes = @sizeOf(Push),
-            }),
-        };
-    }
-
-    pub fn retire(self: Post) !void {
-        try rhi.destroyPipeline(self.tone_pipeline);
-        try rhi.destroyPipeline(self.compute_pipeline);
-    }
 
     pub fn add(self: Post, builder: *rg.Builder, extent: rhi.Extent2D, scene_color: rg.Resource, output: rg.Resource) !void {
         const levels = [4]rhi.Extent2D{
@@ -105,9 +69,10 @@ fn recordCompute(ctx: rg.Context(ComputeBindings), data: Dispatch) anyerror!void
         .base = ctx.image(.base, 0).sampled orelse return error.MissingSampledBinding,
         .destination = ctx.image(.destination, 0).storage orelse return error.MissingStorageBinding,
         .mode = data.mode,
-        .input_size = data.input,
-        .output_size = data.output,
+        .input_size = .{ .width = data.input.width, .height = data.input.height },
+        .output_size = .{ .width = data.output.width, .height = data.output.height },
     };
+    if (!try rhi.pipelineReady(data.pipeline)) return;
     try rhi.bindComputePipeline(ctx.cmd, data.pipeline);
     try rhi.pushConstants(ctx.cmd, data.pipeline, std.mem.asBytes(&push));
     try rhi.dispatch(ctx.cmd, (data.output.width - 1) / 8 + 1, (data.output.height - 1) / 8 + 1, 1);
@@ -116,14 +81,18 @@ fn recordCompute(ctx: rg.Context(ComputeBindings), data: Dispatch) anyerror!void
 fn recordToneMap(ctx: rg.Context(ToneBindings), data: Draw) anyerror!void {
     const push: Push = .{
         .source = ctx.image(.source, 0).sampled orelse return error.MissingSampledBinding,
-        .input_size = data.extent,
-        .output_size = data.extent,
+        .input_size = .{ .width = data.extent.width, .height = data.extent.height },
+        .output_size = .{ .width = data.extent.width, .height = data.extent.height },
     };
     try rhi.beginRendering(ctx.cmd, data.extent, .{
         .view = ctx.image(.color, 0).view,
         .layout = .color_attachment,
         .clear = .{ 0, 0, 0, 1 },
     });
+    if (!try rhi.pipelineReady(data.pipeline)) {
+        try rhi.endRendering(ctx.cmd);
+        return;
+    }
     try rhi.bindGraphicsPipeline(ctx.cmd, data.pipeline);
     try rhi.setViewportAndScissor(ctx.cmd, data.extent);
     try rhi.pushConstants(ctx.cmd, data.pipeline, std.mem.asBytes(&push));

@@ -8,6 +8,8 @@ const binding = @import("binding/root.zig");
 const upload = @import("upload.zig");
 const memory = @import("memory/root.zig");
 const objects = @import("objects.zig");
+const pipeline = @import("pipeline.zig");
+const DiskCache = @import("pipeline_cache.zig").DiskCache;
 const Stage = @import("commands.zig").Stage;
 
 pub const Queue = enum(u32) { graphics, compute, transfer };
@@ -70,11 +72,32 @@ pub const Context = struct {
     retired_count: u32 = 0,
     frame_index: u32 = 0,
     frame_open: bool = false,
+    main_thread: u32,
+    main_frame_open: bool = false,
+    pipeline_jobs: *core.jobs.Scheduler,
+    pipeline_entries: []pipeline.Entry,
+    disk_pipeline_cache: DiskCache,
+    pipeline_stats: pipeline.Stats = .{},
 
     pub fn init(device: Device, families: QueueFamilies) !Context {
         var arena = try core.memory.Arena.init(null);
         errdefer releaseArena(&arena);
+        const entries = try arena.allocSlice(pipeline.Entry, pipeline.capacity);
+        @memset(entries, .{});
+        const jobs = try core.jobs.Scheduler.init(&arena, .{
+            .worker_count = 1,
+            .job_pool_capacity = pipeline.capacity,
+            .deque_capacity = pipeline.capacity,
+            .global_queue_capacity = pipeline.capacity,
+        });
+        errdefer jobs.deinit();
+        var disk_cache = try DiskCache.init(&device, &arena);
+        errdefer disk_cache.deinit(&device, &arena);
         var ctx: Context = .{
+            .main_thread = @import("platform").thread.currentId(),
+            .pipeline_jobs = jobs,
+            .pipeline_entries = entries,
+            .disk_pipeline_cache = disk_cache,
             .device = device,
             .objects = try .init(&arena),
             .memory = try .init(&arena),
@@ -132,7 +155,10 @@ pub const Context = struct {
 
     pub fn deinit(self: *Context) void {
         // A lost device still needs host-side object teardown.
+        pipeline.waitAll(self);
+        self.pipeline_jobs.deinit();
         waitIdle() catch {};
+        self.disk_pipeline_cache.deinit(&self.device, &self.arena);
         @import("swapchain.zig").shutdown(self);
         self.destroyInfrastructure();
         while (self.retired_count != 0) self.destroyOldest();
@@ -237,6 +263,7 @@ fn releaseArena(arena: *core.memory.Arena) void {
 pub fn beginFrame() !void {
     const ctx = try get();
     if (ctx.frame_open) return error.FrameStillOpen;
+    pipeline.publish(ctx);
     const frame = &ctx.frames[ctx.frame_index];
     try ctx.waitValues(frame.submitted);
     try ctx.collect();

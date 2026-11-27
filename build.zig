@@ -9,6 +9,8 @@ comptime {
 }
 
 const std = @import("std");
+const shaders = @import("shaders/manifest.zig");
+const gpu_types = @import("src/renderer/gpu_types.zig");
 
 const modules = [_]struct { name: []const u8, path: []const u8 }{
     .{ .name = "platform", .path = "src/platform/root.zig" },
@@ -34,6 +36,18 @@ pub fn build(b: *std.Build) void {
     const app_options = b.addOptions();
     app_options.addOption(bool, "update_golden", update_golden);
     const shader_step = b.step("shaders", "Compile and validate scene SPIR-V");
+    const shader_debug_info = b.option(bool, "shader-debug-info", "Include SPIR-V debug information for RenderDoc") orelse false;
+    const shader_reload = b.option(bool, "shader-reload", "Enable development shader hot reload") orelse (optimize == .Debug);
+    const shader_tool = b.addExecutable(.{ .name = "shader-build", .root_module = b.createModule(.{
+        .root_source_file = b.path("src/renderer/shader_build.zig"),
+        .target = b.graph.host,
+    }) });
+    shader_tool.root_module.addAnonymousImport("shader_manifest", .{ .root_source_file = b.path("shaders/manifest.zig") });
+    const manifest_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("shaders/manifest.zig"),
+        .target = b.graph.host,
+    }) });
+    test_step.dependOn(&b.addRunArtifact(manifest_tests).step);
     const vulkan_options = b.addOptions();
     vulkan_options.addOption(bool, "vk_validation", b.option(bool, "vk-validation", "Enable Vulkan validation") orelse (optimize == .Debug));
 
@@ -69,7 +83,7 @@ pub fn build(b: *std.Build) void {
             module.addImport("vulkan_c", vulkan_c);
             module.addOptions("build_options", vulkan_options);
         }
-        if (std.mem.eql(u8, entry.name, "renderer")) addShaders(b, module, shader_step);
+        if (std.mem.eql(u8, entry.name, "renderer")) addShaders(b, module, shader_step, shader_tool, shader_debug_info, shader_reload);
         if (std.mem.eql(u8, entry.name, "app")) {
             module.addOptions("app_options", app_options);
             if (!update_golden) {
@@ -97,38 +111,48 @@ pub fn build(b: *std.Build) void {
     if (b.args) |args| run.addArgs(args);
     run_step.dependOn(&run.step);
 
-    const smoke_step = b.step("smoke", "Check for frame allocations over 600 headless frames");
+    const smoke_step = b.step("smoke", "Check frame allocations and synchronous pipeline creation over 600 headless frames");
     const smoke = b.addRunArtifact(executable);
-    smoke.addArgs(&.{ "--headless", "--frames", "600", "--check-zero-alloc", "--metrics-out", "zig-out/metrics" });
+    smoke.addArgs(&.{ "--headless", "--frames", "600", "--check-zero-alloc", "--check-no-sync-pipeline", "--metrics-out", "zig-out/metrics" });
     smoke_step.dependOn(&smoke.step);
 
     const gpu_test = b.addRunArtifact(executable);
-    gpu_test.addArgs(&.{ "--headless", "--frames", "5", "--gpu-test" });
+    gpu_test.addArgs(&.{ "--headless", "--frames", "5", "--gpu-test", "--check-zero-alloc", "--check-no-sync-pipeline" });
     gpu_test.setCwd(b.path("."));
     gpu_test.setEnvironmentVariable("VK_LAYER_GPUAV_ENABLE", "true");
     const cubes_test = b.addRunArtifact(executable);
-    cubes_test.addArgs(&.{ "--headless", "--frames", "5", "--gpu-test", "--scene", "cubes", "--check-zero-alloc" });
+    cubes_test.addArgs(&.{ "--headless", "--frames", "5", "--gpu-test", "--scene", "cubes", "--check-zero-alloc", "--check-no-sync-pipeline" });
     cubes_test.setCwd(b.path("."));
     cubes_test.setEnvironmentVariable("VK_LAYER_GPUAV_ENABLE", "true");
     cubes_test.step.dependOn(&gpu_test.step);
     const graph_test = b.addRunArtifact(executable);
-    graph_test.addArgs(&.{ "--headless", "--frames", "5", "--gpu-test", "--scene", "graph10", "--check-zero-alloc" });
+    graph_test.addArgs(&.{ "--headless", "--frames", "5", "--gpu-test", "--scene", "graph10", "--check-zero-alloc", "--check-no-sync-pipeline" });
     graph_test.setCwd(b.path("."));
     graph_test.setEnvironmentVariable("VK_LAYER_GPUAV_ENABLE", "true");
     graph_test.step.dependOn(&cubes_test.step);
-    b.step("gpu-test", "Verify golden images, graph barriers, and deferred destruction on a GPU").dependOn(&graph_test.step);
+    const gpu_test_step = b.step("gpu-test", "Verify golden images, graph barriers, deferred destruction, and shader reload on a GPU");
+    if (shader_reload) {
+        const reload_test = b.addRunArtifact(shader_tool);
+        reload_test.addArg("reload-test");
+        reload_test.addArtifactArg(executable);
+        reload_test.setCwd(b.path("."));
+        reload_test.step.dependOn(&graph_test.step);
+        gpu_test_step.dependOn(&reload_test.step);
+    } else {
+        gpu_test_step.dependOn(&graph_test.step);
+    }
 
     const smoke_gpu = b.step("smoke-gpu", "Verify 300 windowed and 300 headless frames with Vulkan validation");
     const windowed_gpu = b.addRunArtifact(executable);
     windowed_gpu.setCwd(b.path("."));
-    windowed_gpu.addArgs(&.{ "--smoke-gpu", "--frames", "300", "--check-zero-alloc", "--metrics-out", "zig-out/metrics-gpu", "--screenshot", "zig-out/triangle.png" });
+    windowed_gpu.addArgs(&.{ "--smoke-gpu", "--frames", "300", "--check-zero-alloc", "--check-no-sync-pipeline", "--metrics-out", "zig-out/metrics-gpu", "--screenshot", "zig-out/triangle.png" });
     const headless_gpu = b.addRunArtifact(executable);
     headless_gpu.setCwd(b.path("."));
-    headless_gpu.addArgs(&.{ "--smoke-gpu", "--headless", "--frames", "300", "--check-zero-alloc", "--metrics-out", "zig-out/metrics-gpu-headless", "--screenshot", "zig-out/triangle-headless.png" });
+    headless_gpu.addArgs(&.{ "--smoke-gpu", "--headless", "--frames", "300", "--check-zero-alloc", "--check-no-sync-pipeline", "--metrics-out", "zig-out/metrics-gpu-headless", "--screenshot", "zig-out/triangle-headless.png" });
     headless_gpu.step.dependOn(&windowed_gpu.step);
     const cubes_gpu = b.addRunArtifact(executable);
     cubes_gpu.setCwd(b.path("."));
-    cubes_gpu.addArgs(&.{ "--smoke-gpu", "--scene", "cubes", "--frames", "300", "--check-zero-alloc", "--metrics-out", "zig-out/metrics-cubes", "--fps-cap", "0", "--screenshot", "zig-out/cubes.png" });
+    cubes_gpu.addArgs(&.{ "--smoke-gpu", "--scene", "cubes", "--frames", "300", "--check-zero-alloc", "--check-no-sync-pipeline", "--metrics-out", "zig-out/metrics-cubes", "--fps-cap", "0", "--screenshot", "zig-out/cubes.png" });
     cubes_gpu.step.dependOn(&headless_gpu.step);
     smoke_gpu.dependOn(&cubes_gpu.step);
 
@@ -175,7 +199,7 @@ fn sdkTool(b: *std.Build, name: []const u8) ?[]const u8 {
     return b.findProgram(&.{ b.fmt("{s}.exe", .{name}), name }, &.{}) catch null;
 }
 
-fn addShaders(b: *std.Build, renderer: *std.Build.Module, step: *std.Build.Step) void {
+fn addShaders(b: *std.Build, renderer: *std.Build.Module, step: *std.Build.Step, checker: *std.Build.Step.Compile, debug_info: bool, reload: bool) void {
     const slang = sdkTool(b, "slangc") orelse {
         step.dependOn(&b.addFail("slangc was not found. Set VULKAN_SDK to an installed Vulkan SDK or, if unset, put slangc on PATH.").step);
         return;
@@ -184,31 +208,70 @@ fn addShaders(b: *std.Build, renderer: *std.Build.Module, step: *std.Build.Step)
         step.dependOn(&b.addFail("spirv-val was not found. Set VULKAN_SDK to an installed Vulkan SDK or, if unset, put spirv-val on PATH.").step);
         return;
     };
-    const stages = [_]struct { stage: []const u8, entry: []const u8 }{
-        .{ .stage = "vertex", .entry = "vertexMain" },
-        .{ .stage = "fragment", .entry = "fragmentMain" },
-        .{ .stage = "compute", .entry = "computeMain" },
+    _ = shaders.permutationCount(shaders.manifest) catch {
+        step.dependOn(&b.addFail("Shader manifest permutation limit exceeded").step);
+        return;
     };
-    for ([_][]const u8{ "triangle", "cubes", "graph10" }) |scene| {
-        const triangle = std.mem.eql(u8, scene, "triangle");
-        const cubes = std.mem.eql(u8, scene, "cubes");
-        const graph = std.mem.eql(u8, scene, "graph10");
-        for (stages[0..if (graph) stages.len else 2]) |stage| {
-            const compile = b.addSystemCommand(&.{slang});
-            compile.addFileArg(b.path(b.fmt("shaders/{s}.slang", .{scene})));
-            if (cubes) compile.addFileInput(b.path("shaders/resource.slang"));
-            // Slang's texture interface advertises this capability set.
-            const profile = if (!triangle and !std.mem.eql(u8, stage.stage, "vertex"))
-                "spirv_1_5+SPV_KHR_non_semantic_info+SPV_GOOGLE_user_type+spvDerivativeControl+spvImageQuery+spvImageGatherExtended+spvSparseResidency+spvMinLod+spvFragmentFullyCoveredEXT"
-            else
-                "spirv_1_5";
-            compile.addArgs(&.{ "-target", "spirv", "-profile", profile, "-stage", stage.stage, "-entry", stage.entry, "-o" });
-            const spirv = compile.addOutputFileArg(b.fmt("{s}.{s}.spv", .{ scene, stage.stage }));
-            const validate = b.addSystemCommand(&.{ validator, "--target-env", "vulkan1.3" });
-            validate.addFileArg(spirv);
-            step.dependOn(&validate.step);
-            const import = if (triangle) stage.stage else b.fmt("{s}_{s}", .{ scene, stage.stage });
-            renderer.addAnonymousImport(import, .{ .root_source_file = spirv });
-        }
+    const generated = b.addWriteFiles();
+    const declarations = generated.add("gpu_types.slang", gpu_types.declarations);
+    const probe = generated.add("layout_probe.slang", gpu_types.reflection_probe);
+    const reflect = b.addSystemCommand(&.{slang});
+    reflect.addFileInput(.{ .cwd_relative = slang });
+    reflect.addFileInput(declarations);
+    reflect.addFileArg(probe);
+    reflect.addArgs(&.{ "-target", "spirv", "-profile", "spirv_1_5", shaders.scalar_flag, "-entry", "computeMain", "-reflection-json" });
+    const layout = reflect.addOutputFileArg("gpu_layout.json");
+    reflect.addArg("-o");
+    _ = reflect.addOutputFileArg("gpu_layout.spv");
+    const check_layout = b.addRunArtifact(checker);
+    check_layout.addFileArg(layout);
+    step.dependOn(&check_layout.step);
+
+    renderer.addAnonymousImport("shader_manifest", .{ .root_source_file = b.path("shaders/manifest.zig") });
+    const options = b.addOptions();
+    options.addOption(bool, "debug_info", debug_info);
+    options.addOption(bool, "reload", reload);
+    options.addOption([]const u8, "slang", slang);
+    options.addOption([]const u8, "validator", validator);
+    renderer.addOptions("shader_options", options);
+
+    for (shaders.permutations) |variant| {
+        addShader(b, renderer, step, checker, slang, validator, declarations, debug_info, variant.shader, variant.name, variant.defines);
     }
+}
+
+fn addShader(
+    b: *std.Build,
+    renderer: *std.Build.Module,
+    step: *std.Build.Step,
+    checker: *std.Build.Step.Compile,
+    slang: []const u8,
+    validator: []const u8,
+    declarations: std.Build.LazyPath,
+    debug_info: bool,
+    shader: shaders.Shader,
+    name: []const u8,
+    defines: []const shaders.Define,
+) void {
+    const compile = b.addRunArtifact(checker);
+    compile.addArg("compile");
+    _ = compile.addDepFileOutputArg("inputs.d");
+    compile.addFileArg(.{ .cwd_relative = slang });
+    compile.addFileArg(b.path(b.fmt("shaders/{s}", .{shader.file})));
+    if (shader.gpu_types) {
+        compile.addFileInput(declarations);
+        compile.addPrefixedDirectoryArg("-I", declarations.dirname());
+    }
+    compile.addArgs(&.{ "-target", "spirv", "-profile", shaders.profile(shader), "-stage", @tagName(shader.stage), "-entry", shader.entry, shaders.scalar_flag });
+    if (debug_info) compile.addArg("-g");
+    for (defines) |constant| compile.addArg(b.fmt("-D{s}={s}", .{ constant.name, constant.value }));
+    compile.addArg("-o");
+    const spirv = compile.addOutputFileArg(b.fmt("{s}.spv", .{name}));
+    const validate = b.addSystemCommand(&.{validator});
+    validate.addFileInput(.{ .cwd_relative = validator });
+    validate.expectExitCode(0);
+    validate.addArgs(&shaders.validator_args);
+    validate.addFileArg(spirv);
+    step.dependOn(&validate.step);
+    renderer.addAnonymousImport(name, .{ .root_source_file = spirv });
 }

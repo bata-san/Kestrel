@@ -25,6 +25,10 @@ const Options = struct {
     smoke_gpu: bool = false,
     present_mode: rhi.PresentMode = .fifo,
     check_zero_alloc: bool = false,
+    check_no_sync_pipeline: bool = false,
+    shader_dir: ?[]const u8 = null,
+    shader_debug_printf: bool = false,
+    gpu_test_shader_reload: bool = false,
     sim_hz: u32 = 120,
     fps_cap: ?u32 = null,
 };
@@ -76,6 +80,18 @@ fn parseOptions(iter: *std.process.Args.Iterator) !Options {
             opts.present_mode = std.meta.stringToEnum(rhi.PresentMode, value) orelse return error.InvalidPresentMode;
         } else if (std.mem.eql(u8, arg, "--check-zero-alloc")) {
             opts.check_zero_alloc = true;
+        } else if (std.mem.eql(u8, arg, "--check-no-sync-pipeline")) {
+            opts.check_no_sync_pipeline = true;
+        } else if (std.mem.eql(u8, arg, "--shader-dir")) {
+            const value = iter.next() orelse return error.MissingShaderDirectory;
+            if (value.len == 0 or std.mem.startsWith(u8, value, "--")) return error.MissingShaderDirectory;
+            if (!renderer.shader_reload.enabled) return error.ShaderReloadDisabled;
+            opts.shader_dir = value;
+        } else if (std.mem.eql(u8, arg, "--gpu-test-shader-reload")) {
+            opts.gpu_test_shader_reload = true;
+        } else if (std.mem.eql(u8, arg, "--shader-debug-printf")) {
+            if (!rhi.validation_enabled) return error.ShaderDebugPrintfRequiresValidation;
+            opts.shader_debug_printf = true;
         } else if (std.mem.eql(u8, arg, "--sim-hz")) {
             const value = iter.next() orelse return error.MissingSimulationRate;
             opts.sim_hz = try std.fmt.parseUnsigned(u32, value, 10);
@@ -87,12 +103,15 @@ fn parseOptions(iter: *std.process.Args.Iterator) !Options {
             return error.UnknownArgument;
         }
     }
+    if (opts.gpu_test_shader_reload and (!opts.headless or opts.scene != .triangle or
+        opts.shader_dir == null or opts.gpu_info != null or opts.frames == 0))
+        return error.ShaderReloadTestRequiresHeadlessTriangleAndShaderDirectory;
     if (opts.gpu_test and !opts.headless) return error.HeadlessRenderingRequired;
     if (opts.screenshot != null or opts.gpu_test or opts.smoke_gpu or opts.rg_dump != null) {
         if (opts.gpu_info != null) return error.RenderingRequired;
         if (opts.frames == 0) return error.NoScreenshotFrame;
     }
-    if ((opts.gpu_test or opts.smoke_gpu) and !rhi.validation_enabled) return error.GpuTestRequiresValidation;
+    if ((opts.gpu_test or opts.gpu_test_shader_reload or opts.smoke_gpu) and !rhi.validation_enabled) return error.GpuTestRequiresValidation;
     if (opts.smoke_gpu and opts.frames == null) return error.MissingFrameCount;
     return opts;
 }
@@ -110,7 +129,7 @@ fn run(args: std.process.Args) !u8 {
         log.write(.err, .app, .{
             .event = .invalid_arguments,
             .reason = err,
-            .usage = "kestrel [--gpu-info PATH] [--headless] [--scene triangle|cubes|graph10] [--rg-paranoid] [--rg-dump PATH] [--frames N] [--metrics-out DIR] [--screenshot PATH] [--present-mode mailbox|immediate|fifo] [--check-zero-alloc] [--sim-hz N] [--fps-cap N]",
+            .usage = "kestrel [--gpu-info PATH] [--headless] [--scene triangle|cubes|graph10] [--rg-paranoid] [--rg-dump PATH] [--frames N] [--metrics-out DIR] [--screenshot PATH] [--present-mode mailbox|immediate|fifo] [--check-zero-alloc] [--check-no-sync-pipeline] [--shader-dir DIR] [--shader-debug-printf] [--sim-hz N] [--fps-cap N]",
         });
         return 1;
     };
@@ -120,19 +139,19 @@ fn run(args: std.process.Args) !u8 {
         .client_size = .{ .width = 1280, .height = 720 },
     });
     defer if (window) |win| win.destroy();
-    const gpu = try rhi.init(if (window) |win| win.nativeHandle() else null);
+    const gpu = try rhi.initWithOptions(if (window) |win| win.nativeHandle() else null, .{ .shader_debug_printf = opts.shader_debug_printf });
     var golden_update: ?[64]u8 = null;
     const run_result = result: {
         defer rhi.deinit();
         if (opts.gpu_info) |path| break :result writeGpuInfo(path, gpu);
-        if ((opts.gpu_test or opts.smoke_gpu) and !rhi.synchronizationValidationEnabled())
+        if ((opts.gpu_test or opts.gpu_test_shader_reload or opts.smoke_gpu) and !rhi.synchronizationValidationEnabled())
             break :result error.SynchronizationValidationUnavailable;
         break :result runFrames(opts, window, &counting, &golden_update);
     };
     const counts = rhi.validationCounts();
     log.write(.info, .vulkan, .{ .event = .validation_summary, .errors = counts.errors, .warnings = counts.warnings, .info = counts.info });
     const status = try run_result;
-    if (counts.errors != 0 or ((opts.gpu_test or opts.smoke_gpu) and counts.warnings != 0)) return 1;
+    if (counts.errors != 0 or ((opts.gpu_test or opts.gpu_test_shader_reload or opts.smoke_gpu) and counts.warnings != 0)) return 1;
     if (opts.gpu_test and status == 0) {
         if (golden_update) |hash| {
             const file = try platform.file.File.create(switch (opts.scene) {
@@ -169,7 +188,23 @@ fn runFrames(opts: Options, window: ?platform.window.Window, counting: *core.mem
     var metrics = try core.metrics.Metrics.init(allocator, core.metrics.default_capacity);
     defer metrics.deinit(allocator);
     const format = if (opts.headless) .rgba8_unorm else try rhi.swapchainFormat();
-    const pass = try renderer.Scene.init(opts.scene, format);
+    if (opts.scene == .graph10 and !try rhi.graphicsQueueSupportsCompute()) return error.GraphicsQueueDoesNotSupportCompute;
+    var shader_arena: ?core.memory.Arena = if (renderer.shader_reload.enabled) try .init(null) else null;
+    defer if (shader_arena) |*arena| arena.deinit() catch |err| {
+        log.write(.err, .app, .{ .event = .arena_release_failed, .arena = .shaders, .reason = err });
+    };
+    const reload: ?*renderer.shader_reload.Reload = if (shader_arena) |*arena|
+        renderer.shader_reload.Reload.init(arena, opts.shader_dir orelse "shaders") catch |err| reload: {
+            if (opts.shader_dir != null or err != error.ShaderDirectoryOpenFailed) return err;
+            break :reload null;
+        }
+    else
+        null;
+    defer if (reload) |active| active.deinit();
+    const codes = if (reload != null and opts.shader_dir != null) try reload.?.initialCodes() else renderer.ShaderPipelines.embedded;
+    var pipelines = try renderer.ShaderPipelines.prewarm(format, codes);
+    defer pipelines.retire();
+    var pass = try renderer.Scene.init(opts.scene, pipelines);
     var graph: renderer.FrameGraph = .{};
     graph.graph.paranoid = opts.rg_paranoid;
     var offscreen: ?headless.Offscreen = if (opts.headless) try .init() else null;
@@ -196,6 +231,8 @@ fn runFrames(opts: Options, window: ?platform.window.Window, counting: *core.mem
         const allocations_before = counting.allocationCount();
         const start = platform.time.now();
         const closing = frame: {
+            rhi.markMainFrame(true);
+            defer rhi.markMainFrame(false);
             const frame_zone = profiler.zone("Frame");
             defer frame_zone.end();
             frame_arena.reset();
@@ -216,6 +253,9 @@ fn runFrames(opts: Options, window: ?platform.window.Window, counting: *core.mem
             {
                 const render_zone = profiler.zone("Render");
                 defer render_zone.end();
+                if (reload) |active| {
+                    if (try active.poll(format, &pipelines)) pass.usePipelines(pipelines);
+                }
                 if (offscreen) |*target| {
                     try target.draw(&pass, &graph);
                     drawn += 1;
@@ -260,6 +300,15 @@ fn runFrames(opts: Options, window: ?platform.window.Window, counting: *core.mem
         defer file.close();
         try file.writeAll(writer.written());
     }
+    if (opts.gpu_test_shader_reload) try headless.verifyShaderReload(
+        opts.shader_dir.?,
+        reload orelse return error.ShaderReloadDisabled,
+        &pipelines,
+        &pass,
+        &offscreen.?,
+        &graph,
+        counting,
+    );
     const graph_stats = graph.stats();
     const gpu_memory = if (opts.metrics_out != null) try rhi.memoryStats() else null;
     if (offscreen) |*target| {
@@ -321,7 +370,19 @@ fn runFrames(opts: Options, window: ?platform.window.Window, counting: *core.mem
     }
     try graph.retire();
     try pass.retire();
-    if (opts.metrics_out) |dir| try metrics.writeOutput(dir, opts.headless, .{ .scene = opts.scene, .gpu_memory_heaps = gpu_memory.?, .rendergraph_compile = graph_stats });
+    const pipeline_stats = rhi.pipelineStats();
+    if (opts.metrics_out) |dir| try metrics.writeOutput(dir, opts.headless, .{
+        .scene = opts.scene,
+        .gpu_memory_heaps = gpu_memory.?,
+        .rendergraph_compile = graph_stats,
+        .pipelines = pipeline_stats,
+    });
+    log.write(.info, .vulkan, .{
+        .event = .pipeline_summary,
+        .synchronous_in_frame = pipeline_stats.synchronous_in_frame,
+        .skipped = pipeline_stats.skipped,
+    });
+    if (opts.check_no_sync_pipeline and pipeline_stats.synchronous_in_frame != 0) return error.SynchronousPipelineCreationDuringFrame;
     log.write(.info, .app, .{ .event = .shutdown, .frames = metrics.frame_count });
     return status;
 }

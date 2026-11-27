@@ -5,9 +5,8 @@ const time = @import("platform").time;
 const Cubes = @import("cubes.zig").Pass;
 const Post = @import("graph10.zig").Post;
 
-const vertex align(4) = @embedFile("vertex").*;
-const fragment align(4) = @embedFile("fragment").*;
-
+pub const shader_reload = @import("shader_reload.zig");
+pub const ShaderPipelines = @import("shader_pipelines.zig");
 pub const SceneKind = enum { triangle, cubes, graph10 };
 const Graph10 = struct { cubes: Cubes, post: Post };
 
@@ -16,21 +15,28 @@ pub const Scene = union(SceneKind) {
     cubes: Cubes,
     graph10: Graph10,
 
-    pub fn init(kind: SceneKind, format: rhi.Format) !Scene {
+    pub fn init(kind: SceneKind, pipelines: ShaderPipelines.Handles) !Scene {
         return switch (kind) {
-            .triangle => .{ .triangle = try rhi.createGraphicsPipeline(.{
-                .format = format,
-                .vertex = &vertex,
-                .fragment = &fragment,
-                .name = "Triangle pipeline",
-            }) },
-            .cubes => .{ .cubes = try .init(format, false) },
-            .graph10 => blk: {
-                const cubes = try Cubes.init(.rgba8_unorm, true);
-                errdefer cubes.retire() catch {};
-                break :blk .{ .graph10 = .{ .cubes = cubes, .post = try .init(format) } };
-            },
+            .triangle => .{ .triangle = pipelines.get("triangle") },
+            .cubes => .{ .cubes = try .init(pipelines.get("cubes"), null) },
+            .graph10 => .{ .graph10 = .{
+                .cubes = try Cubes.init(pipelines.get("cubes_equal"), pipelines.get("cubes_depth")),
+                .post = .{ .compute_pipeline = pipelines.get("graph10_bloom"), .tone_pipeline = pipelines.get("graph10_tone") },
+            } },
         };
+    }
+
+    pub fn usePipelines(self: *Scene, pipelines: ShaderPipelines.Handles) void {
+        switch (self.*) {
+            .triangle => self.triangle = pipelines.get("triangle"),
+            .cubes => self.cubes.pipeline = pipelines.get("cubes"),
+            .graph10 => |*graph| {
+                graph.cubes.pipeline = pipelines.get("cubes_equal");
+                graph.cubes.prepass = pipelines.get("cubes_depth");
+                graph.post.compute_pipeline = pipelines.get("graph10_bloom");
+                graph.post.tone_pipeline = pipelines.get("graph10_tone");
+            },
+        }
     }
 
     pub fn add(self: *const Scene, builder: *rg.Builder, extent: rhi.Extent2D, output: rg.Resource) !void {
@@ -64,12 +70,9 @@ pub const Scene = union(SceneKind) {
 
     pub fn retire(self: Scene) !void {
         switch (self) {
-            .triangle => |pipeline| try rhi.destroyPipeline(pipeline),
+            .triangle => {},
             .cubes => |cubes| try cubes.retire(),
-            .graph10 => |graph10| {
-                try graph10.post.retire();
-                try graph10.cubes.retire();
-            },
+            .graph10 => |graph10| try graph10.cubes.retire(),
         }
     }
 };
@@ -83,6 +86,10 @@ fn recordTriangle(ctx: rg.Context(TriangleBindings), data: TriangleDraw) anyerro
         .layout = .color_attachment,
         .clear = .{ 0, 0, 0, 1 },
     });
+    if (!try rhi.pipelineReady(data.pipeline)) {
+        try rhi.endRendering(ctx.cmd);
+        return;
+    }
     try rhi.bindGraphicsPipeline(ctx.cmd, data.pipeline);
     try rhi.setViewportAndScissor(ctx.cmd, data.extent);
     try rhi.draw(ctx.cmd, 3);

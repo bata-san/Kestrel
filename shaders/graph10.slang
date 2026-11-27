@@ -1,21 +1,14 @@
+#include "gpu_types.slang"
+
 [[vk::binding(1, 0)]] [[vk::image_format("rgba8")]] RWTexture2D<float4> outputs[];
 [[vk::binding(3, 0)]] Texture2D<float4> inputs[];
 
-struct Post
-{
-    uint source;
-    uint base;
-    uint destination;
-    uint mode;
-    uint2 inputSize;
-    uint2 outputSize;
-};
-
-[[vk::push_constant]] ConstantBuffer<Post> post;
+[[vk::push_constant]] ConstantBuffer<PostPush> post;
 
 float3 loadSource(uint2 xy)
 {
-    return inputs[NonUniformResourceIndex(post.source)].Load(int3(min(xy, post.inputSize - 1), 0)).rgb;
+    uint2 size = uint2(post.input_size.width, post.input_size.height);
+    return inputs[NonUniformResourceIndex(post.source)].Load(int3(min(xy, size - 1), 0)).rgb;
 }
 
 [shader("compute")]
@@ -23,7 +16,7 @@ float3 loadSource(uint2 xy)
 void computeMain(uint3 id : SV_DispatchThreadID)
 {
     uint2 xy = id.xy;
-    if (any(xy >= post.outputSize))
+    if (any(xy >= uint2(post.output_size.width, post.output_size.height)))
         return;
 
     float3 color;

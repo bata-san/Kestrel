@@ -1,5 +1,7 @@
 const std = @import("std");
 const rhi = @import("rhi");
+const platform = @import("platform");
+const core = @import("core");
 const renderer = @import("renderer");
 const log = @import("core").log;
 
@@ -207,4 +209,100 @@ pub fn verifyBindingRetirement() !void {
     try rhi.retireBinding(new_slot);
     try rhi.destroyBuffer(buffer);
     try rhi.destroySemaphore(gate);
+}
+
+pub fn verifyShaderReload(
+    dir: []const u8,
+    reload: *renderer.shader_reload.Reload,
+    pipelines: *renderer.ShaderPipelines.Handles,
+    pass: *renderer.Scene,
+    offscreen: *Offscreen,
+    graph: *renderer.FrameGraph,
+    counting: *core.memory.CountingAllocator,
+) !void {
+    var pixels: [pixel_count * pixel_size]u8 = undefined;
+    try captureReloadPixel(pass, &pixels, .{ 255, 128, 0, 255 });
+    var path_buffer: [4096]u8 = undefined;
+    const shader = try std.fmt.bufPrint(&path_buffer, "{s}/triangle.slang", .{dir});
+    var source_buffer: [8192]u8 = undefined;
+    const original = block: {
+        const input = try platform.file.File.open(shader);
+        defer input.close();
+        break :block try input.readAll(&source_buffer);
+    };
+    defer {
+        if (platform.file.File.create(shader)) |restored| {
+            defer restored.close();
+            restored.writeAll(original) catch {};
+        } else |_| {}
+    }
+    const old_color = "1.0, 128.0 / 255.0, 0.0, 1.0";
+    const new_color = "0.0, 1.0, 0.0, 1.0";
+    const offset = std.mem.indexOf(u8, original, old_color) orelse return error.ReloadFixtureColorMissing;
+    {
+        const changed = try platform.file.File.create(shader);
+        defer changed.close();
+        try changed.writeAll(original[0..offset]);
+        try changed.writeAll(new_color);
+        try changed.writeAll(original[offset + old_color.len ..]);
+    }
+    const baseline_generation = reload.generation;
+    const baseline_failures = reload.failures;
+    const start = platform.time.now();
+    while (reload.generation == baseline_generation) {
+        if (reload.failures != baseline_failures) return error.UnexpectedShaderCompileFailure;
+        try drawReloadTestFrame(reload, pipelines, pass, offscreen, graph, counting, start);
+    }
+    try captureReloadPixel(pass, &pixels, .{ 0, 255, 0, 255 });
+    const updated_generation = reload.generation;
+    {
+        const broken = try platform.file.File.create(shader);
+        defer broken.close();
+        try broken.writeAll("this intentionally fails to compile\n");
+    }
+    const broken_start = platform.time.now();
+    while (reload.failures == baseline_failures) {
+        if (reload.generation != updated_generation) return error.BrokenShaderWasApplied;
+        try drawReloadTestFrame(reload, pipelines, pass, offscreen, graph, counting, broken_start);
+    }
+    try captureReloadPixel(pass, &pixels, .{ 0, 255, 0, 255 });
+    log.write(.info, .app, .{ .event = .shader_reload_gpu_test_passed });
+}
+
+fn captureReloadPixel(pass: *const renderer.Scene, pixels: []u8, expected: [4]u8) !void {
+    var target = try Offscreen.init();
+    defer target.retire() catch {};
+    var graph: renderer.FrameGraph = .{};
+    defer graph.retire() catch {};
+    try target.draw(pass, &graph);
+    try target.readback(pixels, false);
+    const center = (128 * extent.width + 128) * pixel_size;
+    if (!std.mem.eql(u8, pixels[center..][0..pixel_size], &expected)) {
+        log.write(.err, .app, .{
+            .event = .unexpected_reload_pixel,
+            .expected_rgba = std.mem.readInt(u32, &expected, .big),
+            .actual_rgba = std.mem.readInt(u32, pixels[center..][0..4], .big),
+        });
+        return error.UnexpectedReloadPixel;
+    }
+}
+
+fn drawReloadTestFrame(
+    reload: *renderer.shader_reload.Reload,
+    pipelines: *renderer.ShaderPipelines.Handles,
+    pass: *renderer.Scene,
+    offscreen: *Offscreen,
+    graph: *renderer.FrameGraph,
+    counting: *core.memory.CountingAllocator,
+    start: platform.time.Ticks,
+) !void {
+    if (platform.time.ticksToNs(platform.time.now() - start) > 15 * std.time.ns_per_s)
+        return error.ShaderReloadTimedOut;
+    rhi.markMainFrame(true);
+    defer rhi.markMainFrame(false);
+    const allocations = counting.allocationCount();
+    if (try reload.poll(.rgba8_unorm, pipelines)) pass.usePipelines(pipelines.*);
+    try offscreen.draw(pass, graph);
+    if (counting.allocationCount() != allocations) return error.ShaderReloadFrameAllocated;
+    platform.time.sleepPrecise(8 * std.time.ns_per_ms);
 }

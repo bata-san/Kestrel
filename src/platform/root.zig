@@ -1,4 +1,6 @@
 pub const console = @import("console.zig");
+pub const directory_watch = @import("directory_watch.zig");
+pub const process = @import("process.zig");
 pub const file = @import("file.zig");
 pub const input = @import("input.zig");
 pub const library = @import("library.zig");

@@ -59,6 +59,7 @@ pub const Caps = extern struct {
     update_after_bind: DescriptorLimits = .{},
     timeline_semaphore: bool = false,
     buffer_device_address: bool = false,
+    scalar_block_layout: bool = false,
     synchronization2: bool = false,
     dynamic_rendering: bool = false,
     shader_draw_parameters: bool = false,
@@ -111,6 +112,7 @@ pub const required_12 = .{
     .{ "runtimeDescriptorArray", "runtime_descriptor_array" },
     .{ "timelineSemaphore", "timeline_semaphore" },
     .{ "bufferDeviceAddress", "buffer_device_address" },
+    .{ "scalarBlockLayout", "scalar_block_layout" },
 };
 
 pub const required_13 = .{

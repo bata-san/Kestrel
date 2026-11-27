@@ -22,7 +22,14 @@ pub const acquireSwapchainImage = swapchain.acquire;
 pub const submitAndPresent = swapchain.submitAndPresent;
 
 pub const Pipeline = objects.Pipeline;
+pub const SpecializationConstant = pipeline.Constant;
 pub const GraphicsPipelineDesc = pipeline.GraphicsPipelineDesc;
+pub const markMainFrame = pipeline.markMainFrame;
+pub const pipelineStats = pipeline.stats;
+pub const pipelineCacheLoaded = pipeline.cacheLoaded;
+pub const pipelineReady = pipeline.pipelineReady;
+pub const pipelineStatus = pipeline.pipelineStatus;
+pub const waitPipelines = pipeline.waitPipelines;
 pub const createGraphicsPipeline = pipeline.createGraphicsPipeline;
 pub const createComputePipeline = pipeline.createComputePipeline;
 pub const bindComputePipeline = pipeline.bindComputePipeline;
@@ -112,6 +119,13 @@ var validation: instance.Validation = .{};
 
 /// Startup and shutdown are owned by the main thread.
 pub fn init(native: ?platform.window.NativeHandle) !GpuInfo {
+    return initWithOptions(native, .{});
+}
+
+pub const InitOptions = struct { shader_debug_printf: bool = false };
+
+pub fn initWithOptions(native: ?platform.window.NativeHandle, options: InitOptions) !GpuInfo {
+    if (options.shader_debug_printf and !build_options.vk_validation) return error.ShaderDebugPrintfRequiresValidation;
     if (state != null) return error.VulkanAlreadyInitialized;
     validation = .{};
     var scratch = try core.memory.Arena.init(null);
@@ -120,7 +134,7 @@ pub fn init(native: ?platform.window.NativeHandle) !GpuInfo {
     };
     const dll = try Loader.open();
     errdefer dll.library.close();
-    const vk_instance = try instance.Instance.create(dll, &scratch, native != null, if (build_options.vk_validation) &validation else null);
+    const vk_instance = try instance.Instance.create(dll, &scratch, native != null, if (build_options.vk_validation) &validation else null, options.shader_debug_printf);
     errdefer vk_instance.destroy();
     const surface = if (native) |window| try swapchain.createSurface(vk_instance, window) else null;
     errdefer if (surface != null) vk_instance.dispatch.vkDestroySurfaceKHR.?(vk_instance.handle, surface, null);
@@ -194,4 +208,9 @@ pub fn memoryStats() !MemoryStats {
 test {
     _ = caps;
     _ = @import("memory/root.zig");
+}
+
+test {
+    _ = @import("pipeline_cache.zig");
+    _ = pipeline;
 }

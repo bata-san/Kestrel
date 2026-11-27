@@ -41,6 +41,7 @@ pub const Instance = struct {
         scratch: *core.memory.Arena,
         windowed: bool,
         validation: ?*Validation,
+        shader_debug_printf: bool,
     ) !Instance {
         const mark = scratch.mark();
         defer scratch.resetTo(mark);
@@ -65,17 +66,26 @@ pub const Instance = struct {
         var debug_utils = hasExtension(available, vk.VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
         var debug: vk.VkDebugUtilsMessengerCreateInfoEXT = undefined;
         const setting_enabled: vk.VkBool32 = vk.VK_TRUE;
-        const setting: vk.VkLayerSettingEXT = .{
-            .pLayerName = validation_layer,
-            .pSettingName = "validate_sync",
-            .type = vk.VK_LAYER_SETTING_TYPE_BOOL32_EXT,
-            .valueCount = 1,
-            .pValues = &setting_enabled,
+        const layer_settings = [_]vk.VkLayerSettingEXT{
+            .{
+                .pLayerName = validation_layer,
+                .pSettingName = "validate_sync",
+                .type = vk.VK_LAYER_SETTING_TYPE_BOOL32_EXT,
+                .valueCount = 1,
+                .pValues = &setting_enabled,
+            },
+            .{
+                .pLayerName = validation_layer,
+                .pSettingName = "printf_enable",
+                .type = vk.VK_LAYER_SETTING_TYPE_BOOL32_EXT,
+                .valueCount = 1,
+                .pValues = &setting_enabled,
+            },
         };
         var settings: vk.VkLayerSettingsCreateInfoEXT = .{
             .sType = vk.VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT,
-            .settingCount = 1,
-            .pSettings = &setting,
+            .settingCount = if (shader_debug_printf) 2 else 1,
+            .pSettings = &layer_settings,
         };
         const sync_feature: vk.VkValidationFeatureEnableEXT = vk.VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT;
         var features: vk.VkValidationFeaturesEXT = .{
@@ -101,7 +111,8 @@ pub const Instance = struct {
 
             debug = .{
                 .sType = vk.VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
-                .messageSeverity = vk.VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | vk.VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT,
+                .messageSeverity = @as(u32, vk.VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | vk.VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) |
+                    (if (shader_debug_printf) @as(u32, vk.VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT) else 0),
                 .messageType = vk.VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | vk.VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT | vk.VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT,
                 .pfnUserCallback = validationCallback,
                 .pUserData = counters,
@@ -113,6 +124,8 @@ pub const Instance = struct {
                 settings.pNext = next;
                 next = &settings;
                 sync_validation = true;
+            } else if (shader_debug_printf) {
+                return error.ShaderDebugPrintfLayerSettingsUnavailable;
             } else if (hasExtension(layer_extensions, vk.VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME)) {
                 enabled[count] = vk.VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME;
                 count += 1;
@@ -208,6 +221,9 @@ fn validationCallback(
         }
         _ = @atomicRmw(u32, &counters.warnings, .Add, 1, .monotonic);
         log.write(.warn, .vulkan, fields);
+    } else if (std.mem.indexOf(u8, id, "DEBUG-PRINTF") != null or std.mem.indexOf(u8, id, "DebugPrintf") != null) {
+        _ = @atomicRmw(u32, &counters.info, .Add, 1, .monotonic);
+        log.write(.info, .vulkan, .{ .event = .shader_debug_printf, .message = fields.message });
     }
     return vk.VK_FALSE;
 }

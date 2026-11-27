@@ -2,8 +2,6 @@ const std = @import("std");
 const rhi = @import("rhi");
 const rg = @import("rendergraph");
 
-const vertex_shader align(4) = @embedFile("cubes_vertex").*;
-const fragment_shader align(4) = @embedFile("cubes_fragment").*;
 const grid_size = 100;
 const instance_count = grid_size * grid_size;
 const material_count = 16;
@@ -14,9 +12,10 @@ const material_names = names: {
     break :names names;
 };
 
-const Vertex = extern struct { position: [4]f32, surface: [4]f32 };
-const Instance = extern struct { center: [3]f32, image: u32 };
-const Push = extern struct { vertices: u64, instances: u64, mesh_indices: u64, inverse_aspect: f32, sampler: u32 };
+const gpu = @import("gpu_types.zig");
+const Vertex = gpu.Vertex;
+const Instance = gpu.Instance;
+const Push = gpu.CubePush;
 
 const Material = extern struct {
     image: rhi.Texture,
@@ -32,25 +31,7 @@ pub const Pass = struct {
     instances: rhi.Buffer,
     materials: [material_count]Material,
 
-    pub fn init(format: rhi.Format, prepass: bool) !Pass {
-        const pipeline = try rhi.createGraphicsPipeline(.{
-            .format = format,
-            .vertex = &vertex_shader,
-            .fragment = &fragment_shader,
-            .name = "Cubes bindless pipeline",
-            .bindless = true,
-            .push_bytes = @sizeOf(Push),
-            .depth = true,
-            .depth_read_only = prepass,
-        });
-        const depth_pipeline = if (prepass) try rhi.createGraphicsPipeline(.{
-            .format = null,
-            .vertex = &vertex_shader,
-            .fragment = &.{},
-            .name = "Cubes depth prepass pipeline",
-            .push_bytes = @sizeOf(Push),
-            .depth = true,
-        }) else null;
+    pub fn init(pipeline: rhi.Pipeline, depth_pipeline: ?rhi.Pipeline) !Pass {
         const vertices = try rhi.createBuffer(meshDesc(@sizeOf(@TypeOf(mesh_vertices)), false, "Cube vertices"));
         const indices = try rhi.createBuffer(meshDesc(@sizeOf(IndexData), true, "Cube indices"));
         const instances = try rhi.createBuffer(meshDesc(@sizeOf(Instance) * instance_count, false, "Cube instances"));
@@ -193,12 +174,13 @@ pub const Pass = struct {
     fn draw(ctx: anytype, data: Draw) !void {
         const indices = ctx.buffer(.indices, 0);
         const push: Push = .{
-            .vertices = try rhi.bufferDeviceAddress(ctx.buffer(.vertices, 0)),
-            .instances = try rhi.bufferDeviceAddress(ctx.buffer(.instances, 0)),
-            .mesh_indices = (try rhi.bufferDeviceAddress(indices)) + @offsetOf(IndexData, "mesh"),
+            .vertices = .{ .value = try rhi.bufferDeviceAddress(ctx.buffer(.vertices, 0)) },
+            .instances = .{ .value = try rhi.bufferDeviceAddress(ctx.buffer(.instances, 0)) },
+            .mesh_indices = .{ .value = (try rhi.bufferDeviceAddress(indices)) + @offsetOf(IndexData, "mesh") },
             .inverse_aspect = @as(f32, @floatFromInt(data.extent.height)) / @as(f32, @floatFromInt(data.extent.width)),
-            .sampler = @intFromEnum(rhi.PredefinedSampler.nearest_repeat),
+            .sampler_index = @intFromEnum(rhi.PredefinedSampler.nearest_repeat),
         };
+        if (!try rhi.pipelineReady(data.pipeline)) return;
         try rhi.bindGraphicsPipeline(ctx.cmd, data.pipeline);
         try rhi.setViewportAndScissor(ctx.cmd, data.extent);
         try rhi.pushConstants(ctx.cmd, data.pipeline, std.mem.asBytes(&push));
@@ -206,7 +188,6 @@ pub const Pass = struct {
     }
 
     pub fn retire(self: Pass) !void {
-        if (self.prepass) |pipeline| try rhi.destroyPipeline(pipeline);
         for (self.materials) |material| {
             try rhi.retireBinding(material.slot);
             try rhi.destroyTextureView(material.view);
@@ -215,7 +196,6 @@ pub const Pass = struct {
         try rhi.destroyBuffer(self.instances);
         try rhi.destroyBuffer(self.indices);
         try rhi.destroyBuffer(self.vertices);
-        try rhi.destroyPipeline(self.pipeline);
     }
 };
 

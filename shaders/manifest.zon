@@ -1,0 +1,20 @@
+.{
+    .limit = 256,
+    .pipelines = .{
+        .{ .name = "triangle", .vertex = "vertex", .fragment = "fragment" },
+        .{ .name = "cubes", .vertex = "cubes_vertex", .fragment = "cubes_fragment", .push = .cubes, .bindless = true, .depth = .write },
+        .{ .name = "cubes_equal", .vertex = "cubes_vertex", .fragment = "cubes_fragment", .push = .cubes, .bindless = true, .format = .rgba8, .depth = .equal },
+        .{ .name = "cubes_depth", .vertex = "cubes_vertex", .push = .cubes, .format = .none, .depth = .write },
+        .{ .name = "graph10_bloom", .compute = "graph10_compute", .push = .post },
+        .{ .name = "graph10_tone", .vertex = "graph10_vertex", .fragment = "graph10_fragment", .push = .post, .bindless = true },
+    },
+    .shaders = .{
+        .{ .name = "vertex", .file = "triangle.slang", .entry = "vertexMain", .stage = .vertex },
+        .{ .name = "fragment", .file = "triangle.slang", .entry = "fragmentMain", .stage = .fragment },
+        .{ .name = "cubes_vertex", .file = "cubes.slang", .entry = "vertexMain", .stage = .vertex, .gpu_types = true },
+        .{ .name = "cubes_fragment", .file = "cubes.slang", .entry = "fragmentMain", .stage = .fragment, .gpu_types = true, .textures = true },
+        .{ .name = "graph10_vertex", .file = "graph10.slang", .entry = "vertexMain", .stage = .vertex, .gpu_types = true },
+        .{ .name = "graph10_fragment", .file = "graph10.slang", .entry = "fragmentMain", .stage = .fragment, .gpu_types = true, .textures = true },
+        .{ .name = "graph10_compute", .file = "graph10.slang", .entry = "computeMain", .stage = .compute, .gpu_types = true, .textures = true },
+    },
+}

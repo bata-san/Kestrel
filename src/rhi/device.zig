@@ -16,6 +16,7 @@ pub const Device = struct {
     memory_budget: bool,
     limits: vk.VkPhysicalDeviceLimits,
     caps: caps.Caps,
+    pipeline_cache_uuid: [vk.VK_UUID_SIZE]u8,
     families: caps.QueueFamilies,
 
     pub fn create(instance: Instance, physical: caps.PhysicalDevice, windowed: bool) !Device {
@@ -92,6 +93,7 @@ pub const Device = struct {
             .memory_budget = physical.caps.memory_budget,
             .limits = properties.properties.limits,
             .caps = physical.caps,
+            .pipeline_cache_uuid = properties.properties.pipelineCacheUUID,
             .families = families,
             .handle = handle,
             .dispatch = dispatch,

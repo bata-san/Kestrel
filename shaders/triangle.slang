@@ -11,7 +11,9 @@ float4 vertexMain(uint vertex : SV_VertexID) : SV_Position
 }
 
 [shader("fragment")]
-float4 fragmentMain() : SV_Target
+float4 fragmentMain(float4 position : SV_Position) : SV_Target
 {
+    if (all(uint2(position.xy) == uint2(128, 128)))
+        printf("Kestrel triangle fragment");
     return float4(1.0, 128.0 / 255.0, 0.0, 1.0);
 }

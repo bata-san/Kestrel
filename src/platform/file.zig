@@ -1,7 +1,7 @@
 const std = @import("std");
 
-const Handle = *anyopaque;
-const invalid_handle = ~@as(usize, 0);
+pub const Handle = *anyopaque;
+pub const invalid_handle = ~@as(usize, 0);
 const invalid_attributes = ~@as(u32, 0);
 const directory_attribute: u32 = 0x10;
 const path_not_found: u32 = 3;
@@ -14,6 +14,54 @@ extern "kernel32" fn GetLastError() callconv(.winapi) u32;
 extern "kernel32" fn CreateFileW(path: [*:0]const u16, access: u32, share: u32, security: ?*anyopaque, disposition: u32, attributes: u32, template: ?Handle) callconv(.winapi) Handle;
 extern "kernel32" fn WriteFile(file: Handle, buffer: [*]const u8, size: u32, written: *u32, overlapped: ?*anyopaque) callconv(.winapi) i32;
 extern "kernel32" fn CloseHandle(file: Handle) callconv(.winapi) i32;
+
+extern "kernel32" fn ReadFile(file: Handle, buffer: [*]u8, size: u32, read: *u32, overlapped: ?*anyopaque) callconv(.winapi) i32;
+extern "kernel32" fn MoveFileExW(source: [*:0]const u16, destination: [*:0]const u16, flags: u32) callconv(.winapi) i32;
+extern "kernel32" fn DeleteFileW(path: [*:0]const u16) callconv(.winapi) i32;
+extern "kernel32" fn RemoveDirectoryW(path: [*:0]const u16) callconv(.winapi) i32;
+extern "kernel32" fn GetEnvironmentVariableW(name: [*:0]const u16, buffer: [*]u16, capacity: u32) callconv(.winapi) u32;
+extern "kernel32" fn GetTempPathW(capacity: u32, buffer: [*]u16) callconv(.winapi) u32;
+extern "kernel32" fn GetCurrentProcessId() callconv(.winapi) u32;
+
+pub fn processId() u32 {
+    return GetCurrentProcessId();
+}
+
+pub fn environment(name: [:0]const u16, output: []u8) ![]const u8 {
+    var wide: [path_capacity]u16 = undefined;
+    const len = GetEnvironmentVariableW(name, &wide, wide.len);
+    if (len == 0 or len >= wide.len) return error.EnvironmentVariableUnavailable;
+    if (std.unicode.calcWtf8Len(wide[0..len]) > output.len) return error.PathTooLong;
+    return output[0..std.unicode.wtf16LeToWtf8(output, wide[0..len])];
+}
+
+pub fn tempPath(output: []u8) ![]const u8 {
+    var wide: [path_capacity]u16 = undefined;
+    const len = GetTempPathW(wide.len, &wide);
+    if (len == 0 or len >= wide.len) return error.TempPathUnavailable;
+    if (std.unicode.calcWtf8Len(wide[0..len]) > output.len) return error.PathTooLong;
+    return output[0..std.unicode.wtf16LeToWtf8(output, wide[0..len])];
+}
+
+pub fn replace(source: []const u8, destination: []const u8) !void {
+    var source_buffer: [path_capacity]u16 = undefined;
+    var destination_buffer: [path_capacity]u16 = undefined;
+    const from = try resolvePath(source, &source_buffer);
+    const to = try resolvePath(destination, &destination_buffer);
+    if (MoveFileExW(from, to, 1 | 8) == 0) return error.FileReplaceFailed;
+}
+
+pub fn delete(path: []const u8) void {
+    var buffer: [path_capacity]u16 = undefined;
+    const resolved = resolvePath(path, &buffer) catch return;
+    _ = DeleteFileW(resolved);
+}
+
+pub fn removeDirectory(path: []const u8) void {
+    var buffer: [path_capacity]u16 = undefined;
+    const resolved = resolvePath(path, &buffer) catch return;
+    _ = RemoveDirectoryW(resolved);
+}
 
 pub const Directory = struct {
     path: [path_capacity]u16,
@@ -43,7 +91,7 @@ pub const Directory = struct {
     }
 };
 
-fn resolvePath(path: []const u8, buffer: *[path_capacity]u16) ![:0]u16 {
+pub fn resolvePath(path: []const u8, buffer: *[path_capacity]u16) ![:0]u16 {
     if (path.len == 0 or std.mem.indexOfScalar(u8, path, 0) != null) return error.InvalidPath;
     var wide: [path_capacity]u16 = undefined;
     const len = try std.unicode.calcWtf16LeLen(path);
@@ -102,6 +150,30 @@ pub const File = struct {
             full[separator] = '\\';
         }
         return createWide(full);
+    }
+
+    pub fn open(path: []const u8) !File {
+        var buffer: [path_capacity]u16 = undefined;
+        const full = try resolvePath(path, &buffer);
+        const handle = CreateFileW(full, 0x8000_0000, 1 | 2 | 4, null, 3, 0x80, null);
+        if (@intFromPtr(handle) == invalid_handle) return error.FileOpenFailed;
+        return .{ .handle = handle };
+    }
+
+    pub fn readAll(self: File, bytes: []u8) ![]u8 {
+        var filled: usize = 0;
+        while (filled < bytes.len) {
+            const size: u32 = @intCast(@min(bytes.len - filled, 0xffff_ffff));
+            var read: u32 = 0;
+            if (ReadFile(self.handle, bytes[filled..].ptr, size, &read, null) == 0) return error.FileReadFailed;
+            if (read == 0) return bytes[0..filled];
+            filled += read;
+        }
+        var extra: [1]u8 = undefined;
+        var read: u32 = 0;
+        if (ReadFile(self.handle, &extra, 1, &read, null) == 0) return error.FileReadFailed;
+        if (read != 0) return error.FileTooLarge;
+        return bytes;
     }
 
     fn createWide(path: [:0]const u16) !File {
