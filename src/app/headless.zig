@@ -226,9 +226,9 @@ pub fn verifyShaderReload(
     const shader = try std.fmt.bufPrint(&path_buffer, "{s}/triangle.slang", .{dir});
     var source_buffer: [8192]u8 = undefined;
     const original = block: {
-        const input = try platform.file.File.open(shader);
+        const input = try platform.file.File.openRead(shader);
         defer input.close();
-        break :block try input.readAll(&source_buffer);
+        break :block try input.readToEnd(&source_buffer);
     };
     defer {
         if (platform.file.File.create(shader)) |restored| {

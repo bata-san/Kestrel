@@ -200,9 +200,9 @@ pub const Reload = struct {
         try runCompiler(argv[0..len], capture, variant.name);
         const validate = [_][]const u8{options.validator} ++ manifest.validator_args;
         try runCompiler(&(validate ++ .{binary}), capture, variant.name);
-        const input = try file.File.open(binary);
+        const input = try file.File.openRead(binary);
         defer input.close();
-        const bytes = storage[0..(try input.readAll(storage)).len];
+        const bytes = storage[0..(try input.readToEnd(storage)).len];
         try manifest.checkSpirv(bytes);
         return bytes;
     }

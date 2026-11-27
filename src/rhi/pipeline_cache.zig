@@ -59,9 +59,9 @@ pub const DiskCache = struct {
         defer arena.resetTo(mark);
         var info: vk.VkPipelineCacheCreateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
         if (self.path_len != 0) load: {
-            const file = platform.file.File.open(self.path[0..self.path_len]) catch break :load;
+            const file = platform.file.File.openRead(self.path[0..self.path_len]) catch break :load;
             defer file.close();
-            const data = file.readAll(try arena.allocSlice(u8, max_size + header_size)) catch break :load;
+            const data = file.readToEnd(try arena.allocSlice(u8, max_size + header_size)) catch break :load;
             const identity: Identity = .{
                 .vendor = device.caps.vendor_id,
                 .device = device.caps.device_id,

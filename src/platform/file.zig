@@ -18,7 +18,6 @@ extern "kernel32" fn CloseHandle(file: Handle) callconv(.winapi) i32;
 extern "kernel32" fn ReadFile(file: Handle, buffer: [*]u8, size: u32, read: *u32, overlapped: ?*anyopaque) callconv(.winapi) i32;
 extern "kernel32" fn GetFileSizeEx(file: Handle, size: *i64) callconv(.winapi) i32;
 
-extern "kernel32" fn ReadFile(file: Handle, buffer: [*]u8, size: u32, read: *u32, overlapped: ?*anyopaque) callconv(.winapi) i32;
 extern "kernel32" fn MoveFileExW(source: [*:0]const u16, destination: [*:0]const u16, flags: u32) callconv(.winapi) i32;
 extern "kernel32" fn DeleteFileW(path: [*:0]const u16) callconv(.winapi) i32;
 extern "kernel32" fn RemoveDirectoryW(path: [*:0]const u16) callconv(.winapi) i32;
@@ -155,20 +154,14 @@ pub const File = struct {
         return createWide(full);
     }
 
-    pub fn open(path: []const u8) !File {
-        var buffer: [path_capacity]u16 = undefined;
-        const full = try resolvePath(path, &buffer);
-        const handle = CreateFileW(full, 0x8000_0000, 1 | 2 | 4, null, 3, 0x80, null);
-        if (@intFromPtr(handle) == invalid_handle) return error.FileOpenFailed;
-        return .{ .handle = handle };
-    }
-
-    pub fn readAll(self: File, bytes: []u8) ![]u8 {
+    /// Read from the current position to end of file into `bytes` and return the filled
+    /// prefix. Fails with FileTooLarge if the file does not fit.
+    pub fn readToEnd(self: File, bytes: []u8) error{ FileReadFailed, FileTooLarge }![]u8 {
         var filled: usize = 0;
         while (filled < bytes.len) {
-            const size: u32 = @intCast(@min(bytes.len - filled, 0xffff_ffff));
+            const chunk: u32 = @intCast(@min(bytes.len - filled, 0xffff_ffff));
             var read: u32 = 0;
-            if (ReadFile(self.handle, bytes[filled..].ptr, size, &read, null) == 0) return error.FileReadFailed;
+            if (ReadFile(self.handle, bytes[filled..].ptr, chunk, &read, null) == 0) return error.FileReadFailed;
             if (read == 0) return bytes[0..filled];
             filled += read;
         }
@@ -188,7 +181,8 @@ pub const File = struct {
         return .{ .handle = handle };
     }
 
-    /// Open an existing file for reading. Other readers may open it concurrently.
+    /// Open an existing file for reading. Other handles may read, write, rename or delete
+    /// it concurrently (shader outputs and process captures are rewritten while open).
     pub fn openRead(path: []const u8) error{ InvalidPath, PathTooLong, FileNotFound, FileOpenFailed }!File {
         var buffer: [path_capacity]u16 = undefined;
         const full = resolvePath(path, &buffer) catch |err| switch (err) {
@@ -196,10 +190,10 @@ pub const File = struct {
             else => return error.InvalidPath,
         };
         const generic_read = 0x8000_0000;
-        const file_share_read = 0x1;
+        const share_read_write_delete = 0x1 | 0x2 | 0x4;
         const open_existing = 3;
         const normal_attribute = 0x80;
-        const handle = CreateFileW(full, generic_read, file_share_read, null, open_existing, normal_attribute, null);
+        const handle = CreateFileW(full, generic_read, share_read_write_delete, null, open_existing, normal_attribute, null);
         if (@intFromPtr(handle) == invalid_handle) {
             const code = GetLastError();
             if (code == file_not_found or code == path_not_found) return error.FileNotFound;

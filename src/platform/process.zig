@@ -93,9 +93,9 @@ pub fn run(args: []const []const u8, capture_path: []const u8, output: []u8, tim
         }
         if (GetExitCodeProcess(process.process, &exit_code) == 0) return error.ChildExitCodeFailed;
     }
-    const captured = try file.File.open(capture_path);
+    const captured = try file.File.openRead(capture_path);
     defer captured.close();
-    const bytes = captured.readAll(output) catch |err| switch (err) {
+    const bytes = captured.readToEnd(output) catch |err| switch (err) {
         error.FileTooLarge => output,
         else => return err,
     };
