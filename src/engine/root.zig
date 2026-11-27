@@ -3,8 +3,10 @@
 
 pub const ecs = @import("ecs/root.zig");
 pub const scene = @import("scene/root.zig");
+pub const input = @import("input/root.zig");
 
 test {
     _ = ecs;
     _ = scene;
+    _ = input;
 }

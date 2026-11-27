@@ -3,6 +3,7 @@ pub const directory_watch = @import("directory_watch.zig");
 pub const process = @import("process.zig");
 pub const file = @import("file.zig");
 pub const input = @import("input.zig");
+pub const gamepad = @import("gamepad.zig");
 pub const library = @import("library.zig");
 pub const thread = @import("thread.zig");
 pub const time = @import("time.zig");

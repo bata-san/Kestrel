@@ -9,6 +9,8 @@ const app_options = @import("app_options");
 const windowed = @import("windowed.zig");
 const headless = @import("headless.zig");
 const viewer = @import("camera.zig");
+const input_runtime = @import("input_runtime.zig");
+const input_map = @import("engine").input;
 const scene_data = @import("scene_data.zig");
 const flight_helmet = "assets/external/FlightHelmet/glTF/FlightHelmet.gltf";
 const png = @import("png.zig");
@@ -53,6 +55,8 @@ const Options = struct {
     gpu_test_shader_reload: bool = false,
     sim_hz: u32 = 120,
     fps_cap: ?u32 = null,
+    record_input: ?[]const u8 = null,
+    replay_input: ?[]const u8 = null,
 };
 
 pub fn main(init: std.process.Init.Minimal) u8 {
@@ -177,6 +181,10 @@ fn parseOptions(iter: *std.process.Args.Iterator, allocator: std.mem.Allocator) 
         } else if (std.mem.eql(u8, arg, "--shader-debug-printf")) {
             if (!rhi.validation_enabled) return error.ShaderDebugPrintfRequiresValidation;
             opts.shader_debug_printf = true;
+        } else if (std.mem.eql(u8, arg, "--record-input")) {
+            opts.record_input = iter.next() orelse return error.MissingInputPath;
+        } else if (std.mem.eql(u8, arg, "--replay-input")) {
+            opts.replay_input = iter.next() orelse return error.MissingInputPath;
         } else if (std.mem.eql(u8, arg, "--sim-hz")) {
             const value = iter.next() orelse return error.MissingSimulationRate;
             opts.sim_hz = try std.fmt.parseUnsigned(u32, value, 10);
@@ -188,6 +196,8 @@ fn parseOptions(iter: *std.process.Args.Iterator, allocator: std.mem.Allocator) 
             return error.UnknownArgument;
         }
     }
+    if (opts.record_input != null and opts.replay_input != null) return error.ConflictingInputModes;
+    if (opts.record_input != null and opts.record_input.?.len == 0 or opts.replay_input != null and opts.replay_input.?.len == 0) return error.MissingInputPath;
     opts.models = models.items;
     opts.assets.texture_search_dirs = texture_dirs.items;
     if (opts.gpu_test_shader_reload and (!opts.headless or opts.scene != .triangle or
@@ -223,7 +233,7 @@ fn run(args: std.process.Args) !u8 {
         log.write(.err, .app, .{
             .event = .invalid_arguments,
             .reason = err,
-            .usage = "kestrel [--gpu-info PATH] [--headless] [--scene triangle|cubes|graph10|spheres|model] [--model PATH [--two-sided]]... [--texture-dir DIR]... [--asset-cache DIR] [--compress bc|none] [--texture-max-size N] [--camera-index N] [--camera-eye X,Y,Z] [--camera-target X,Y,Z] [--camera-fov DEG] [--exposure auto|manual] [--exposure-compensation EV] [--ev100 EV] [--sun-elevation DEG --sun-azimuth DEG] [--shadow-distance METERS] [--tone-map agx|aces] [--debug-view NAME] [--debug-lines] [--width W --height H] [--rg-paranoid] [--rg-dump PATH] [--frames N] [--metrics-out DIR] [--screenshot PATH] [--present-mode mailbox|immediate|fifo] [--check-zero-alloc] [--check-no-sync-pipeline] [--shader-dir DIR] [--shader-debug-printf] [--sim-hz N] [--fps-cap N]",
+            .usage = "kestrel [--gpu-info PATH] [--headless] [--scene triangle|cubes|graph10|spheres|model] [--model PATH [--two-sided]]... [--texture-dir DIR]... [--asset-cache DIR] [--compress bc|none] [--texture-max-size N] [--camera-index N] [--camera-eye X,Y,Z] [--camera-target X,Y,Z] [--camera-fov DEG] [--exposure auto|manual] [--exposure-compensation EV] [--ev100 EV] [--sun-elevation DEG --sun-azimuth DEG] [--shadow-distance METERS] [--tone-map agx|aces] [--debug-view NAME] [--debug-lines] [--width W --height H] [--rg-paranoid] [--rg-dump PATH] [--frames N] [--metrics-out DIR] [--screenshot PATH] [--present-mode mailbox|immediate|fifo] [--check-zero-alloc] [--check-no-sync-pipeline] [--shader-dir DIR] [--shader-debug-printf] [--record-input PATH] [--replay-input PATH] [--sim-hz N] [--fps-cap N]",
         });
         return 1;
     };
@@ -347,7 +357,10 @@ fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.m
     defer if (frame_budget_ns != 0) platform.time.deinitSleep();
 
     log.write(.info, .app, .{ .event = .startup, .headless = opts.headless });
-    const frame_limit: ?u64 = opts.frames orelse if (opts.headless) @as(?u64, 10) else null;
+    var input = try input_runtime.Runtime.init(opts.record_input, opts.replay_input, opts.sim_hz, window != null);
+    defer input.deinit();
+    var bindings = try viewer.defaultBindings();
+    const frame_limit: ?u64 = opts.frames orelse input.frame_count orelse if (opts.headless) @as(?u64, 10) else null;
     const sim_step_seconds = 1.0 / @as(f64, @floatFromInt(opts.sim_hz));
     var remainder: u64 = 0;
     var previous_start: ?platform.time.Ticks = null;
@@ -364,17 +377,20 @@ fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.m
             frame_arena.reset();
             if (window) |win| {
                 win.pumpEvents();
-                if (win.shouldClose() or win.inputState().keys[platform.input.escape_key].pressed != 0) break :frame true;
+                if (win.shouldClose() or (opts.replay_input == null and win.inputState().keys[platform.input.escape_key].pressed != 0)) break :frame true;
             }
 
-            const elapsed_ns = platform.time.ticksToNs(start - (previous_start orelse start));
+            const measured_ns = platform.time.ticksToNs(start - (previous_start orelse start));
             previous_start = start;
-            if (window != null and opts.scene.isPbr()) {
-                const input = window.?.inputState();
+            const raw_input = if (window) |win| win.inputState() else platform.input.InputState{};
+            const packet = (try input.next(raw_input, measured_ns)) orelse break :frame true;
+            const elapsed_ns = packet.elapsed_ns;
+            bindings.beginFrame(&packet.sample);
+            if ((window != null or opts.replay_input != null) and opts.scene.isPbr()) {
                 const seconds = @as(f32, @floatFromInt(elapsed_ns)) / @as(f32, ns_per_second);
-                fly.update(&input, @min(seconds, 0.1));
+                fly.update(&bindings, @min(seconds, 0.1));
                 view.camera = fly.camera;
-                updateViewer(&view, &input);
+                updateViewer(&view, &packet.sample);
             }
             if (opts.scene.isPbr()) {
                 view.delta_seconds = if (opts.headless) 1.0 / 60.0 else @min(@as(f32, @floatFromInt(elapsed_ns)) / ns_per_second, 0.25);
@@ -606,7 +622,7 @@ fn loadModels(scratch: *core.memory.Arena, opts: Options) !renderer.render_scene
     return scene_data.merge(scratch, parts);
 }
 
-fn updateViewer(view: *renderer.render_scene.View, input: *const platform.input.InputState) void {
+fn updateViewer(view: *renderer.render_scene.View, input: *const input_map.Sample) void {
     for ('0'..'9') |key| {
         if (input.keys[key].pressed != 0) view.debug_view = @enumFromInt(key - '0');
     }
