@@ -10,6 +10,7 @@ pub const window = @import("window.zig");
 test "platform smoke test" {}
 
 test {
+    _ = file;
     _ = input;
     _ = thread;
     _ = time;
