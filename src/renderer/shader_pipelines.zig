@@ -92,6 +92,7 @@ pub fn request(format: rhi.Format, codes: Codes) !Handles {
             .atmosphere => @sizeOf(gpu.AtmospherePush),
             .exposure => @sizeOf(gpu.ExposurePush),
             .tone => @sizeOf(gpu.TonePush),
+            .gtao => @sizeOf(gpu.GtaoPush),
         };
         if (desc.compute.len != 0) {
             if (try rhi.graphicsQueueSupportsCompute()) {
