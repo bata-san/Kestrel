@@ -123,6 +123,7 @@ pub fn build(b: *std.Build) void {
 
     const gpu_test = b.addRunArtifact(executable);
     gpu_test.addArgs(&.{ "--headless", "--frames", "5", "--gpu-test", "--check-zero-alloc", "--check-no-sync-pipeline" });
+    gpu_test.step.dependOn(@import("build/input.zig").addGpuTests(b, executable, built_modules[0], built_modules[1]));
     gpu_test.setCwd(b.path("."));
     gpu_test.setEnvironmentVariable("VK_LAYER_GPUAV_ENABLE", "true");
     const cubes_test = b.addRunArtifact(executable);
