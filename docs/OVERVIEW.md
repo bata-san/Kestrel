@@ -150,6 +150,8 @@ GI は周波数で分ける。低周波はワールド空間のプローブと�
 
 ## ロードマップ
 
+> **実装順の正は [ROADMAP.md](ROADMAP.md)。** レンダラで終わらせず、ゲームを作って配布できるエンジンにするため、高度な描画(下図の M3 以降)より先に「縦の一本道」(V1〜V3: ECS・ゲームコード・アセット・物理・音声・UI・保存・エディタ・`kestrel build`)を通す。下図は描画基盤の依存関係を示す。
+
 ```mermaid
 flowchart LR
     M0["M0 基盤<br/>build.zig・Win32・入力<br/>アリーナ・計測"] --> M1["M1 RHI<br/>Vulkan 基盤・bindless<br/>Slang 統合"]
