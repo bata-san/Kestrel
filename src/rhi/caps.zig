@@ -60,6 +60,7 @@ pub const Caps = extern struct {
     buffer_device_address: bool = false,
     synchronization2: bool = false,
     dynamic_rendering: bool = false,
+    shader_draw_parameters: bool = false,
     shader_buffer_int64_atomics: bool = false,
     shader_image_atomic_int64_ext: bool = false,
     shader_image_int64_atomics: bool = false,
@@ -122,6 +123,7 @@ pub const PhysicalDevice = struct {
 pub fn select(
     dispatch: loader.Instance.Type,
     handle: vk.VkInstance,
+    surface: vk.VkSurfaceKHR,
     scratch: *core.memory.Arena,
 ) !PhysicalDevice {
     const mark = scratch.mark();
@@ -130,7 +132,7 @@ pub fn select(
     if (devices.len == 0) return error.NoVulkanPhysicalDevices;
     var best: ?PhysicalDevice = null;
     for (devices) |physical| {
-        const caps = try query(dispatch, physical, scratch);
+        const caps = (try query(dispatch, physical, surface, scratch)) orelse continue;
         if (!eligible(caps)) continue;
 
         if (best == null or (caps.discrete and !best.?.caps.discrete))
@@ -150,6 +152,10 @@ fn eligible(caps: Caps) bool {
         missing(name, "graphics queue");
         supported = false;
     }
+    if (!caps.shader_draw_parameters) {
+        missing(name, "shaderDrawParameters");
+        supported = false;
+    }
     inline for (required_12 ++ required_13) |field| {
         if (!@field(caps, field[1])) {
             missing(name, field[0]);
@@ -167,7 +173,7 @@ fn atLeast(version: u32, required: u32) bool {
     return version >> 29 == 0 and version >= required;
 }
 
-fn query(dispatch: loader.Instance.Type, handle: vk.VkPhysicalDevice, scratch: *core.memory.Arena) !Caps {
+fn query(dispatch: loader.Instance.Type, handle: vk.VkPhysicalDevice, surface: vk.VkSurfaceKHR, scratch: *core.memory.Arena) !?Caps {
     const mark = scratch.mark();
     defer scratch.resetTo(mark);
 
@@ -185,7 +191,12 @@ fn query(dispatch: loader.Instance.Type, handle: vk.VkPhysicalDevice, scratch: *
     if (has_11) dispatch.vkGetPhysicalDeviceProperties2(handle, &properties);
 
     const extensions = try loader.enumerate(vk.VkExtensionProperties, scratch, "vkEnumerateDeviceExtensionProperties", dispatch.vkEnumerateDeviceExtensionProperties, .{ handle, @as(?[*:0]const u8, null) });
+    if (surface != null and !instance.hasExtension(extensions, vk.VK_KHR_SWAPCHAIN_EXTENSION_NAME)) {
+        missing(std.mem.sliceTo(&properties.properties.deviceName, 0), vk.VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+        return null;
+    }
     var features: vk.VkPhysicalDeviceFeatures2 = .{ .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+    var draw_parameters: vk.VkPhysicalDeviceShaderDrawParametersFeatures = .{ .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES };
     var features_12: vk.VkPhysicalDeviceVulkan12Features = .{ .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
     var features_13: vk.VkPhysicalDeviceVulkan13Features = .{ .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
     var image_atomics: vk.VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT = .{ .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_IMAGE_ATOMIC_INT64_FEATURES_EXT };
@@ -197,6 +208,7 @@ fn query(dispatch: loader.Instance.Type, handle: vk.VkPhysicalDevice, scratch: *
     const mesh_ext = instance.hasExtension(extensions, vk.VK_EXT_MESH_SHADER_EXTENSION_NAME);
     const ray_query_ext = instance.hasExtension(extensions, vk.VK_KHR_RAY_QUERY_EXTENSION_NAME);
     const acceleration_ext = instance.hasExtension(extensions, vk.VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+    if (has_11) prepend(&features.pNext, &draw_parameters);
     if (has_12) prepend(&features.pNext, &features_12);
     if (has_13) prepend(&features.pNext, &features_13);
     if (image_atomics_ext) prepend(&features.pNext, &image_atomics);
@@ -215,6 +227,7 @@ fn query(dispatch: loader.Instance.Type, handle: vk.VkPhysicalDevice, scratch: *
         .discrete = props.deviceType == vk.VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU,
         .descriptor_binding_variable_descriptor_count = features_12.descriptorBindingVariableDescriptorCount != 0,
         .descriptor_binding_update_unused_while_pending = features_12.descriptorBindingUpdateUnusedWhilePending != 0,
+        .shader_draw_parameters = draw_parameters.shaderDrawParameters != 0,
         .shader_buffer_int64_atomics = features_12.shaderBufferInt64Atomics != 0,
         .shader_image_atomic_int64_ext = image_atomics_ext,
         .shader_image_int64_atomics = image_atomics.shaderImageInt64Atomics != 0,
@@ -226,7 +239,7 @@ fn query(dispatch: loader.Instance.Type, handle: vk.VkPhysicalDevice, scratch: *
         .acceleration_structure = acceleration.accelerationStructure != 0,
         .memory_budget = instance.hasExtension(extensions, vk.VK_EXT_MEMORY_BUDGET_EXTENSION_NAME),
         .descriptor_heap = instance.hasExtension(extensions, vk.VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME),
-        .queues = try queryQueues(dispatch, handle, scratch),
+        .queues = try queryQueues(dispatch, handle, surface, scratch),
         .subgroup_size = subgroup.subgroupSize,
     };
     inline for (@typeInfo(DescriptorLimits).@"struct".fields) |field| {
@@ -246,7 +259,7 @@ fn prepend(head: *?*anyopaque, node: anytype) void {
     head.* = node;
 }
 
-fn queryQueues(dispatch: loader.Instance.Type, handle: vk.VkPhysicalDevice, scratch: *core.memory.Arena) !QueueFamilies {
+fn queryQueues(dispatch: loader.Instance.Type, handle: vk.VkPhysicalDevice, surface: vk.VkSurfaceKHR, scratch: *core.memory.Arena) !QueueFamilies {
     var count: u32 = 0;
     dispatch.vkGetPhysicalDeviceQueueFamilyProperties(handle, &count, null);
     if (count == 0) return .{};
@@ -258,9 +271,13 @@ fn queryQueues(dispatch: loader.Instance.Type, handle: vk.VkPhysicalDevice, scra
         if (family.queueCount == 0) continue;
         const available: QueueFamily = .{ .index = @intCast(index), .available = true };
         const graphics = family.queueFlags & vk.VK_QUEUE_GRAPHICS_BIT != 0;
+        var can_present: vk.VkBool32 = vk.VK_TRUE;
+        if (graphics and surface != null) {
+            try loader.check(dispatch.vkGetPhysicalDeviceSurfaceSupportKHR.?(handle, available.index, surface, &can_present), "vkGetPhysicalDeviceSurfaceSupportKHR");
+        }
         const compute = family.queueFlags & vk.VK_QUEUE_COMPUTE_BIT != 0;
         const transfer = family.queueFlags & vk.VK_QUEUE_TRANSFER_BIT != 0;
-        if (graphics and !queues.graphics.available) queues.graphics = available;
+        if (graphics and can_present != 0 and !queues.graphics.available) queues.graphics = available;
         if (!graphics and compute and !queues.compute_only.available) queues.compute_only = available;
         if (!graphics and !compute and transfer and !queues.transfer_only.available) queues.transfer_only = available;
     }

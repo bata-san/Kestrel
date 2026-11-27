@@ -20,7 +20,7 @@ const max_submit_waits = 8;
 
 pub const SubmitWait = extern struct {
     semaphore: objects.Semaphore,
-    value: u64,
+    value: u64 = 0,
     stages: u64 = Stage.all_commands,
 };
 
@@ -123,6 +123,7 @@ pub const Context = struct {
     pub fn deinit(self: *Context) void {
         // A lost device still needs host-side object teardown.
         waitIdle() catch {};
+        @import("swapchain.zig").shutdown(self);
         self.destroyInfrastructure();
         while (self.retired_count != 0) self.destroyOldest();
         self.objects.destroy(&self.device);
@@ -284,6 +285,10 @@ pub fn endCommands(id: CommandBuffer) !void {
 
 /// Queue submission, frame transitions and resource lifetime changes are main-thread operations.
 pub fn submit(queue: Queue, commands: []const CommandBuffer, waits: []const SubmitWait) !u64 {
+    return submitWithBinarySignal(queue, commands, waits, .none);
+}
+
+pub fn submitWithBinarySignal(queue: Queue, commands: []const CommandBuffer, waits: []const SubmitWait, binary: objects.Semaphore) !u64 {
     const ctx = try get();
     if (!ctx.frame_open) return error.NoOpenFrame;
     const q = @intFromEnum(queue);
@@ -305,6 +310,7 @@ pub fn submit(queue: Queue, commands: []const CommandBuffer, waits: []const Subm
     var native_waits: [max_submit_waits]vk.VkSemaphoreSubmitInfo = undefined;
     for (waits, 0..) |wait, index| {
         const semaphore = ctx.objects.semaphore.get(wait.semaphore) orelse return error.InvalidSemaphore;
+        if (!semaphore.timeline and wait.value != 0) return error.InvalidBinarySemaphoreValue;
         native_waits[index] = .{
             .sType = vk.VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
             .semaphore = semaphore.handle,
@@ -314,20 +320,32 @@ pub fn submit(queue: Queue, commands: []const CommandBuffer, waits: []const Subm
     }
 
     const value = std.math.add(u64, state.submitted, 1) catch return error.TimelineExhausted;
-    const signal: vk.VkSemaphoreSubmitInfo = .{
+    var signals: [2]vk.VkSemaphoreSubmitInfo = undefined;
+    signals[0] = .{
         .sType = vk.VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
         .semaphore = state.timeline,
         .value = value,
         .stageMask = Stage.all_commands,
     };
+    var signal_count: u32 = 1;
+    if (binary.bits != objects.Semaphore.none.bits) {
+        const semaphore = ctx.objects.semaphore.get(binary) orelse return error.InvalidSemaphore;
+        if (semaphore.timeline) return error.ExpectedBinarySemaphore;
+        signals[1] = .{
+            .sType = vk.VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+            .semaphore = semaphore.handle,
+            .stageMask = Stage.all_commands,
+        };
+        signal_count += 1;
+    }
     const info: vk.VkSubmitInfo2 = .{
         .sType = vk.VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
         .waitSemaphoreInfoCount = @intCast(waits.len),
         .pWaitSemaphoreInfos = &native_waits,
         .commandBufferInfoCount = @intCast(commands.len),
         .pCommandBufferInfos = &native_commands,
-        .signalSemaphoreInfoCount = 1,
-        .pSignalSemaphoreInfos = &signal,
+        .signalSemaphoreInfoCount = signal_count,
+        .pSignalSemaphoreInfos = &signals,
     };
     try check(ctx.device.dispatch.vkQueueSubmit2(state.handle, 1, &info, null), "vkQueueSubmit2");
     state.submitted = value;

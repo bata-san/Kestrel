@@ -21,6 +21,7 @@ pub const Access = struct {
 
 pub const Layout = enum(u32) {
     undefined = vk.VK_IMAGE_LAYOUT_UNDEFINED,
+    present = vk.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
     general = vk.VK_IMAGE_LAYOUT_GENERAL,
     color_attachment = vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
     depth_attachment = vk.VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,

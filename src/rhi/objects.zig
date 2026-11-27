@@ -5,6 +5,11 @@ const check = @import("vk/loader.zig").check;
 const Device = @import("device.zig").Device;
 const context = @import("context.zig");
 const Pool = core.memory.TaggedHandlePool;
+const swapchain = @import("swapchain.zig");
+
+pub const Pipeline = PipelinePool.Id;
+const PipelinePool = Pool(PipelineObject, opaque {});
+pub const PipelineObject = extern struct { handle: vk.VkPipeline, layout: vk.VkPipelineLayout };
 
 const BufferPool = Pool(BufferObject, opaque {});
 pub const Buffer = BufferPool.Id;
@@ -12,7 +17,7 @@ const TexturePool = Pool(TextureObject, opaque {});
 pub const Texture = TexturePool.Id;
 const TextureViewPool = Pool(ViewObject, opaque {});
 pub const TextureView = TextureViewPool.Id;
-const SemaphorePool = Pool(Timeline, opaque {});
+const SemaphorePool = Pool(SemaphoreObject, opaque {});
 pub const Semaphore = SemaphorePool.Id;
 
 pub const BufferUsage = packed struct(u32) {
@@ -138,13 +143,15 @@ const ViewObject = extern struct {
     kind: ViewType,
     mip_count: u32,
 };
-const Timeline = extern struct { handle: vk.VkSemaphore };
+const SemaphoreObject = extern struct { handle: vk.VkSemaphore, timeline: bool };
 
 pub const Retired = union(enum) {
     buffer: BufferObject,
     texture: TextureObject,
     view: ViewObject,
-    semaphore: Timeline,
+    semaphore: SemaphoreObject,
+    pipeline: PipelineObject,
+    swapchain: *swapchain.Generation,
 
     pub fn destroy(self: Retired, device: *const Device) void {
         const d = &device.dispatch;
@@ -154,11 +161,18 @@ pub const Retired = union(enum) {
                 d.vkFreeMemory(device.handle, object.memory.handle, null);
             },
             .texture => |object| {
-                d.vkDestroyImage(device.handle, object.handle, null);
-                d.vkFreeMemory(device.handle, object.memory.handle, null);
+                if (object.memory.handle != null) {
+                    d.vkDestroyImage(device.handle, object.handle, null);
+                    d.vkFreeMemory(device.handle, object.memory.handle, null);
+                }
             },
             .view => |object| d.vkDestroyImageView(device.handle, object.handle, null),
             .semaphore => |object| d.vkDestroySemaphore(device.handle, object.handle, null),
+            .pipeline => |object| {
+                d.vkDestroyPipeline(device.handle, object.handle, null);
+                d.vkDestroyPipelineLayout(device.handle, object.layout, null);
+            },
+            .swapchain => |generation| generation.destroy(device),
         }
     }
 };
@@ -168,6 +182,7 @@ pub const Storage = struct {
     texture: TexturePool,
     view: TextureViewPool,
     semaphore: SemaphorePool,
+    pipeline: PipelinePool,
 
     pub fn init(arena: *core.memory.Arena) !Storage {
         return .{
@@ -175,11 +190,12 @@ pub const Storage = struct {
             .texture = try .init(arena, 4096),
             .view = try .init(arena, 4096),
             .semaphore = try .init(arena, 256),
+            .pipeline = try .init(arena, 256),
         };
     }
 
     pub fn destroy(self: *Storage, device: *const Device) void {
-        inline for (.{ .view, .texture, .buffer, .semaphore }) |kind| {
+        inline for (.{ .view, .texture, .buffer, .semaphore, .pipeline }) |kind| {
             const pool = &@field(self, @tagName(kind));
             for (0..pool.capacity) |index| {
                 if (pool.liveAt(@intCast(index))) |entry|
@@ -329,6 +345,27 @@ pub fn createTextureView(desc: TextureViewDesc) !TextureView {
     return view;
 }
 
+pub fn borrowSwapchainTexture(handle: vk.VkImage, desc: TextureDesc) !Texture {
+    const ctx = try context.get();
+    try ctx.device.setDebugName(vk.VK_OBJECT_TYPE_IMAGE, @intFromPtr(handle), desc.name);
+    return ctx.objects.texture.add(.{
+        .handle = handle,
+        .memory = .{ .handle = null, .coherent = false },
+        .format = desc.format,
+        .usage = desc.usage,
+        .width = desc.width,
+        .height = desc.height,
+        .mip_count = 1,
+        .layers = 1,
+        .kind = .image_2d,
+        .cube_compatible = false,
+    });
+}
+
+pub fn createBinarySemaphore(name: [*:0]const u8) !Semaphore {
+    return addSemaphore(name, null);
+}
+
 pub fn validRange(texture: *const TextureObject, range: Subresources) bool {
     const aspect: u32 = @bitCast(range.aspect);
     const supported: u32 = if (texture.format == .d32_float) vk.VK_IMAGE_ASPECT_DEPTH_BIT else vk.VK_IMAGE_ASPECT_COLOR_BIT;
@@ -338,15 +375,19 @@ pub fn validRange(texture: *const TextureObject, range: Subresources) bool {
 }
 
 pub fn createTimeline(device: *const Device, name: [*:0]const u8, initial: u64) !vk.VkSemaphore {
-    try requireName(name);
     const timeline: vk.VkSemaphoreTypeCreateInfo = .{
         .sType = vk.VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
         .semaphoreType = vk.VK_SEMAPHORE_TYPE_TIMELINE,
         .initialValue = initial,
     };
+    return createNativeSemaphore(device, name, &timeline);
+}
+
+fn createNativeSemaphore(device: *const Device, name: [*:0]const u8, next: ?*const anyopaque) !vk.VkSemaphore {
+    try requireName(name);
     const info: vk.VkSemaphoreCreateInfo = .{
         .sType = vk.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
-        .pNext = &timeline,
+        .pNext = next,
     };
     var handle: vk.VkSemaphore = null;
     try check(device.dispatch.vkCreateSemaphore(device.handle, &info, null, &handle), "vkCreateSemaphore");
@@ -356,15 +397,20 @@ pub fn createTimeline(device: *const Device, name: [*:0]const u8, initial: u64) 
 }
 
 pub fn createSemaphore(name: [*:0]const u8, initial: u64) !Semaphore {
+    return addSemaphore(name, initial);
+}
+
+fn addSemaphore(name: [*:0]const u8, initial: ?u64) !Semaphore {
     const ctx = try context.get();
-    const handle = try createTimeline(&ctx.device, name, initial);
+    const handle = if (initial) |value| try createTimeline(&ctx.device, name, value) else try createNativeSemaphore(&ctx.device, name, null);
     errdefer ctx.device.dispatch.vkDestroySemaphore(ctx.device.handle, handle, null);
-    return ctx.objects.semaphore.add(.{ .handle = handle });
+    return ctx.objects.semaphore.add(.{ .handle = handle, .timeline = initial != null });
 }
 
 pub fn signalSemaphore(semaphore: Semaphore, value: u64) !void {
     const ctx = try context.get();
     const object = ctx.objects.semaphore.get(semaphore) orelse return error.InvalidSemaphore;
+    if (!object.timeline) return error.ExpectedTimelineSemaphore;
     const info: vk.VkSemaphoreSignalInfo = .{
         .sType = vk.VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO,
         .semaphore = object.handle,
@@ -380,6 +426,7 @@ pub fn destroyBuffer(id: Buffer) !void {
 pub fn destroyTexture(id: Texture) !void {
     const ctx = try context.get();
     const texture = ctx.objects.texture.get(id) orelse return error.InvalidTexture;
+    if (texture.memory.handle == null) return error.BorrowedTexture;
     if (texture.views != 0) return error.TextureHasLiveViews;
     try retire(.texture, id);
 }
@@ -396,7 +443,7 @@ pub fn destroySemaphore(id: Semaphore) !void {
     try retire(.semaphore, id);
 }
 
-fn retire(comptime kind: std.meta.Tag(Retired), id: anytype) !void {
+pub fn retire(comptime kind: std.meta.Tag(Retired), id: anytype) !void {
     const ctx = try context.get();
     // All uses must have been submitted before the retirement values are captured.
     if (ctx.frame_open) return error.FrameStillOpen;

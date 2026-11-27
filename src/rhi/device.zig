@@ -12,7 +12,7 @@ pub const Device = struct {
     transfer: vk.VkQueue,
     memory: vk.VkPhysicalDeviceMemoryProperties,
 
-    pub fn create(instance: Instance, physical: caps.PhysicalDevice) !Device {
+    pub fn create(instance: Instance, physical: caps.PhysicalDevice, windowed: bool) !Device {
         const priority: f32 = 1.0;
         const families = physical.caps.queues;
         var queues: [3]vk.VkDeviceQueueCreateInfo = undefined;
@@ -38,18 +38,27 @@ pub const Device = struct {
         };
         inline for (caps.required_12) |field| @field(features_12, field[0]) = vk.VK_TRUE;
 
+        // Slang implements SV_VertexID as VertexIndex minus BaseVertex.
+        const draw_parameters: vk.VkPhysicalDeviceShaderDrawParametersFeatures = .{
+            .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES,
+            .pNext = &features_12,
+            .shaderDrawParameters = vk.VK_TRUE,
+        };
+        const extensions = [_][*:0]const u8{vk.VK_KHR_SWAPCHAIN_EXTENSION_NAME};
         const info: vk.VkDeviceCreateInfo = .{
             .sType = vk.VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-            .pNext = &features_12,
+            .pNext = &draw_parameters,
             .queueCreateInfoCount = count,
             .pQueueCreateInfos = &queues,
+            .enabledExtensionCount = if (windowed) extensions.len else 0,
+            .ppEnabledExtensionNames = if (windowed) &extensions else null,
         };
         var handle: vk.VkDevice = null;
         try loader.check(instance.dispatch.vkCreateDevice(physical.handle, &info, null, &handle), "vkCreateDevice");
         const resolve = instance.dispatch.vkGetDeviceProcAddr;
         const destroy_device = try loader.require("vkDestroyDevice", resolve, handle);
         errdefer destroy_device(handle, null);
-        const dispatch = try loader.Device.load(resolve, handle, instance.debug_utils);
+        const dispatch = try loader.Device.load(resolve, handle, instance.debug_utils, windowed);
 
         var memory: vk.VkPhysicalDeviceMemoryProperties = undefined;
         instance.dispatch.vkGetPhysicalDeviceMemoryProperties(physical.handle, &memory);

@@ -9,6 +9,7 @@ pub const api_version = vk.VK_API_VERSION_1_3;
 const Function = struct {
     name: [:0]const u8,
     debug: bool = false,
+    wsi: bool = false,
 };
 
 pub const Global = Dispatch(&.{
@@ -20,6 +21,12 @@ pub const Global = Dispatch(&.{
 
 pub const Instance = Dispatch(&.{
     .{ .name = "vkDestroyInstance" },
+    .{ .name = "vkCreateWin32SurfaceKHR", .wsi = true },
+    .{ .name = "vkDestroySurfaceKHR", .wsi = true },
+    .{ .name = "vkGetPhysicalDeviceSurfaceSupportKHR", .wsi = true },
+    .{ .name = "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", .wsi = true },
+    .{ .name = "vkGetPhysicalDeviceSurfaceFormatsKHR", .wsi = true },
+    .{ .name = "vkGetPhysicalDeviceSurfacePresentModesKHR", .wsi = true },
     .{ .name = "vkEnumeratePhysicalDevices" },
     .{ .name = "vkGetPhysicalDeviceProperties2" },
     .{ .name = "vkGetPhysicalDeviceFeatures2" },
@@ -34,6 +41,21 @@ pub const Instance = Dispatch(&.{
 
 pub const Device = Dispatch(&.{
     .{ .name = "vkDestroyDevice" },
+    .{ .name = "vkCreateSwapchainKHR", .wsi = true },
+    .{ .name = "vkDestroySwapchainKHR", .wsi = true },
+    .{ .name = "vkGetSwapchainImagesKHR", .wsi = true },
+    .{ .name = "vkAcquireNextImageKHR", .wsi = true },
+    .{ .name = "vkQueuePresentKHR", .wsi = true },
+    .{ .name = "vkCreateShaderModule" },
+    .{ .name = "vkDestroyShaderModule" },
+    .{ .name = "vkCreatePipelineLayout" },
+    .{ .name = "vkDestroyPipelineLayout" },
+    .{ .name = "vkCreateGraphicsPipelines" },
+    .{ .name = "vkDestroyPipeline" },
+    .{ .name = "vkCmdBindPipeline" },
+    .{ .name = "vkCmdSetViewport" },
+    .{ .name = "vkCmdSetScissor" },
+    .{ .name = "vkCmdDraw" },
     .{ .name = "vkGetDeviceQueue" },
     .{ .name = "vkDeviceWaitIdle" },
     .{ .name = "vkCreateSemaphore" },
@@ -84,14 +106,14 @@ fn Dispatch(comptime functions: []const Function) type {
     for (functions, 0..) |function, index| {
         names[index] = function.name;
         const P = Pfn(function.name);
-        types[index] = if (function.debug) P else @typeInfo(P).optional.child;
+        types[index] = if (function.debug or function.wsi) P else @typeInfo(P).optional.child;
     }
     const Table = @Struct(.auto, null, &names, &types, &attrs);
     return struct {
-        pub fn load(resolve: anytype, handle: anytype, debug: bool) !Table {
+        pub fn load(resolve: anytype, handle: anytype, debug: bool, wsi: bool) !Table {
             var table: Table = undefined;
             inline for (functions) |function| {
-                @field(table, function.name) = if (function.debug and !debug)
+                @field(table, function.name) = if ((function.debug and !debug) or (function.wsi and !wsi))
                     null
                 else
                     try require(function.name, resolve, handle);
@@ -123,7 +145,7 @@ pub const Loader = struct {
         return .{
             .library = library,
             .resolve = resolve,
-            .global = try Global.load(resolve, @as(vk.VkInstance, null), false),
+            .global = try Global.load(resolve, @as(vk.VkInstance, null), false, false),
         };
     }
 };

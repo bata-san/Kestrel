@@ -1,4 +1,6 @@
 const std = @import("std");
+const platform = @import("platform");
+const vk = @import("vulkan_c");
 const core = @import("core");
 const build_options = @import("build_options");
 const caps = @import("caps.zig");
@@ -9,6 +11,23 @@ const Loader = @import("vk/loader.zig").Loader;
 const context = @import("context.zig");
 const objects = @import("objects.zig");
 const commands = @import("commands.zig");
+const pipeline = @import("pipeline.zig");
+const swapchain = @import("swapchain.zig");
+
+pub const PresentMode = swapchain.PresentMode;
+pub const Presentation = swapchain.Presentation;
+pub const swapchainFormat = swapchain.colorFormat;
+pub const configureSwapchain = swapchain.configure;
+pub const acquireSwapchainImage = swapchain.acquire;
+pub const submitAndPresent = swapchain.submitAndPresent;
+
+pub const Pipeline = objects.Pipeline;
+pub const GraphicsPipelineDesc = pipeline.GraphicsPipelineDesc;
+pub const createGraphicsPipeline = pipeline.createGraphicsPipeline;
+pub const destroyPipeline = pipeline.destroyPipeline;
+pub const bindGraphicsPipeline = pipeline.bindGraphicsPipeline;
+pub const setViewportAndScissor = pipeline.setViewportAndScissor;
+pub const draw = pipeline.draw;
 
 pub const Caps = caps.Caps;
 pub const Tier = caps.Tier;
@@ -81,6 +100,7 @@ pub const GpuInfo = struct {
 const State = struct {
     dll: Loader,
     instance: instance.Instance,
+    surface: vk.VkSurfaceKHR,
 };
 
 var state: ?State = null;
@@ -88,7 +108,7 @@ var state: ?State = null;
 var validation: instance.Validation = .{};
 
 /// Startup and shutdown are owned by the main thread.
-pub fn init(windowed: bool) !GpuInfo {
+pub fn init(native: ?platform.window.NativeHandle) !GpuInfo {
     if (state != null) return error.VulkanAlreadyInitialized;
     validation = .{};
     var scratch = try core.memory.Arena.init(null);
@@ -97,13 +117,20 @@ pub fn init(windowed: bool) !GpuInfo {
     };
     const dll = try Loader.open();
     errdefer dll.library.close();
-    const vk_instance = try instance.Instance.create(dll, &scratch, windowed, if (build_options.vk_validation) &validation else null);
+    const vk_instance = try instance.Instance.create(dll, &scratch, native != null, if (build_options.vk_validation) &validation else null);
     errdefer vk_instance.destroy();
-    const physical = try caps.select(vk_instance.dispatch, vk_instance.handle, &scratch);
-    const device = try Device.create(vk_instance, physical);
+    const surface = if (native) |window| try swapchain.createSurface(vk_instance, window) else null;
+    errdefer if (surface != null) vk_instance.dispatch.vkDestroySurfaceKHR.?(vk_instance.handle, surface, null);
+    const physical = try caps.select(vk_instance.dispatch, vk_instance.handle, surface, &scratch);
+    const device = try Device.create(vk_instance, physical, surface != null);
     errdefer device.destroy();
     context.current = try context.Context.init(device, physical.caps.queues);
-    state = .{ .dll = dll, .instance = vk_instance };
+    errdefer {
+        context.current.?.deinit();
+        context.current = null;
+    }
+    if (surface != null) try swapchain.init(vk_instance, physical.handle, surface, &scratch);
+    state = .{ .dll = dll, .instance = vk_instance, .surface = surface };
 
     const tier = caps.tier(physical.caps);
     core.log.write(.info, .vulkan, .{
@@ -122,9 +149,14 @@ pub fn deinit() void {
     ctx.deinit();
     ctx.device.destroy();
     context.current = null;
+    if (current.surface != null) current.instance.dispatch.vkDestroySurfaceKHR.?(current.instance.handle, current.surface, null);
     current.instance.destroy();
     current.dll.library.close();
     state = null;
+}
+
+pub fn synchronizationValidationEnabled() bool {
+    return if (state) |active| active.instance.sync_validation else false;
 }
 
 pub fn validationCounts() ValidationCounts {
