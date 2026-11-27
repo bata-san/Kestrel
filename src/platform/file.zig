@@ -21,16 +21,7 @@ pub const Directory = struct {
 
     /// Open or create an output directory, including missing parents.
     pub fn init(self: *Directory, path: []const u8) !void {
-        if (path.len == 0 or std.mem.indexOfScalar(u8, path, 0) != null) return error.InvalidPath;
-        var wide: [path_capacity]u16 = undefined;
-        const len = try std.unicode.calcWtf16LeLen(path);
-        if (len >= wide.len) return error.PathTooLong;
-        _ = try std.unicode.wtf8ToWtf16Le(wide[0..len], path);
-        wide[len] = 0;
-        const full_len = GetFullPathNameW(wide[0..len :0], self.path.len, &self.path, null);
-        if (full_len == 0) return error.InvalidPath;
-        if (full_len >= self.path.len) return error.PathTooLong;
-        self.len = full_len;
+        self.len = (try resolvePath(path, &self.path)).len;
         while (self.len > 3 and self.path[self.len - 1] == '\\') self.len -= 1;
         if (self.len + 1 >= self.path.len) return error.PathTooLong;
 
@@ -48,14 +39,22 @@ pub const Directory = struct {
         @memcpy(self.path[self.len..end], name);
         self.path[end] = 0;
 
-        const generic_write = 0x4000_0000;
-        const create_always = 2;
-        const normal_attribute = 0x80;
-        const handle = CreateFileW(self.path[0..end :0], generic_write, 0, null, create_always, normal_attribute, null);
-        if (@intFromPtr(handle) == invalid_handle) return error.FileCreateFailed;
-        return .{ .handle = handle };
+        return File.createWide(self.path[0..end :0]);
     }
 };
+
+fn resolvePath(path: []const u8, buffer: *[path_capacity]u16) ![:0]u16 {
+    if (path.len == 0 or std.mem.indexOfScalar(u8, path, 0) != null) return error.InvalidPath;
+    var wide: [path_capacity]u16 = undefined;
+    const len = try std.unicode.calcWtf16LeLen(path);
+    if (len >= wide.len) return error.PathTooLong;
+    _ = try std.unicode.wtf8ToWtf16Le(wide[0..len], path);
+    wide[len] = 0;
+    const full_len = GetFullPathNameW(wide[0..len :0], buffer.len, buffer, null);
+    if (full_len == 0) return error.InvalidPath;
+    if (full_len >= buffer.len) return error.PathTooLong;
+    return buffer[0..full_len :0];
+}
 
 fn ensureDirectory(path: [:0]u16) error{DirectoryCreateFailed}!void {
     var end = path.len;
@@ -89,6 +88,30 @@ fn makeDirectory(path: [:0]const u16) error{DirectoryCreateFailed}!bool {
 
 pub const File = struct {
     handle: Handle,
+
+    /// Create or truncate a file, including missing parent directories.
+    pub fn create(path: []const u8) !File {
+        var buffer: [path_capacity]u16 = undefined;
+        const full = try resolvePath(path, &buffer);
+        const separator = std.mem.lastIndexOfScalar(u16, full, '\\') orelse return error.InvalidPath;
+        if (separator + 1 == full.len) return error.InvalidPath;
+        // A drive root already exists. For other parents, reuse the directory creation path.
+        if (separator != 2 or full[1] != ':') {
+            full[separator] = 0;
+            try ensureDirectory(full[0..separator :0]);
+            full[separator] = '\\';
+        }
+        return createWide(full);
+    }
+
+    fn createWide(path: [:0]const u16) !File {
+        const generic_write = 0x4000_0000;
+        const create_always = 2;
+        const normal_attribute = 0x80;
+        const handle = CreateFileW(path, generic_write, 0, null, create_always, normal_attribute, null);
+        if (@intFromPtr(handle) == invalid_handle) return error.FileCreateFailed;
+        return .{ .handle = handle };
+    }
 
     pub fn close(self: File) void {
         _ = CloseHandle(self.handle);

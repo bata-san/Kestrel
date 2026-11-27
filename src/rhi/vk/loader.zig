@@ -1,0 +1,123 @@
+const std = @import("std");
+const platform = @import("platform");
+const log = @import("core").log;
+const vk = @import("vulkan_c");
+const Arena = @import("core").memory.Arena;
+
+pub const api_version = vk.VK_API_VERSION_1_3;
+
+const Function = struct {
+    name: [:0]const u8,
+    debug: bool = false,
+};
+
+pub const Global = Dispatch(&.{
+    .{ .name = "vkEnumerateInstanceVersion" },
+    .{ .name = "vkEnumerateInstanceLayerProperties" },
+    .{ .name = "vkEnumerateInstanceExtensionProperties" },
+    .{ .name = "vkCreateInstance" },
+});
+
+pub const Instance = Dispatch(&.{
+    .{ .name = "vkDestroyInstance" },
+    .{ .name = "vkEnumeratePhysicalDevices" },
+    .{ .name = "vkGetPhysicalDeviceProperties2" },
+    .{ .name = "vkGetPhysicalDeviceFeatures2" },
+    .{ .name = "vkGetPhysicalDeviceQueueFamilyProperties" },
+    .{ .name = "vkEnumerateDeviceExtensionProperties" },
+    .{ .name = "vkCreateDevice" },
+    .{ .name = "vkGetDeviceProcAddr" },
+    .{ .name = "vkCreateDebugUtilsMessengerEXT", .debug = true },
+    .{ .name = "vkDestroyDebugUtilsMessengerEXT", .debug = true },
+});
+
+pub const Device = Dispatch(&.{
+    .{ .name = "vkDestroyDevice" },
+    .{ .name = "vkGetDeviceQueue" },
+    .{ .name = "vkSetDebugUtilsObjectNameEXT", .debug = true },
+});
+
+fn Pfn(comptime name: [:0]const u8) type {
+    return @field(vk, "PFN_" ++ name);
+}
+
+fn Dispatch(comptime functions: []const Function) type {
+    var names: [functions.len][]const u8 = undefined;
+    var types: [functions.len]type = undefined;
+    var attrs: [functions.len]std.builtin.Type.StructField.Attributes = @splat(.{});
+    for (functions, 0..) |function, index| {
+        names[index] = function.name;
+        const P = Pfn(function.name);
+        types[index] = if (function.debug) P else @typeInfo(P).optional.child;
+    }
+    const Table = @Struct(.auto, null, &names, &types, &attrs);
+    return struct {
+        pub fn load(resolve: anytype, handle: anytype, debug: bool) !Table {
+            var table: Table = undefined;
+            inline for (functions) |function| {
+                @field(table, function.name) = if (function.debug and !debug)
+                    null
+                else
+                    try require(function.name, resolve, handle);
+            }
+            return table;
+        }
+
+        pub const Type = Table;
+    };
+}
+
+pub fn require(comptime name: [:0]const u8, resolve: anytype, handle: anytype) !@typeInfo(Pfn(name)).optional.child {
+    const address = resolve(handle, name) orelse {
+        log.write(.err, .vulkan, .{ .event = .missing_function, .name = name });
+        return error.VulkanFunctionUnavailable;
+    };
+    return @ptrCast(address);
+}
+
+pub const Loader = struct {
+    library: platform.library.Library,
+    resolve: @typeInfo(vk.PFN_vkGetInstanceProcAddr).optional.child,
+    global: Global.Type,
+
+    pub fn open() !Loader {
+        const library = try platform.library.Library.openSystem("vulkan-1.dll");
+        errdefer library.close();
+        const resolve = try require("vkGetInstanceProcAddr", platform.library.Library.symbol, library);
+        return .{
+            .library = library,
+            .resolve = resolve,
+            .global = try Global.load(resolve, @as(vk.VkInstance, null), false),
+        };
+    }
+};
+
+pub fn check(result: vk.VkResult, comptime operation: []const u8) !void {
+    if (result == vk.VK_SUCCESS) return;
+    log.write(.err, .vulkan, .{ .event = .call_failed, .operation = operation, .result = result });
+    return error.VulkanCallFailed;
+}
+
+/// Enumerations returning VK_INCOMPLETE can grow between the count and data calls.
+pub fn enumerate(
+    comptime T: type,
+    arena: *Arena,
+    comptime operation: [:0]const u8,
+    function: anytype,
+    args: anytype,
+) ![]T {
+    const mark = arena.mark();
+    errdefer arena.resetTo(mark);
+    while (true) {
+        var count: u32 = 0;
+        try check(@call(.auto, function, args ++ .{ &count, @as([*c]T, null) }), operation);
+        if (count == 0) return &.{};
+        const values = try arena.allocSlice(T, count);
+        const result = @call(.auto, function, args ++ .{ &count, values.ptr });
+        if (result != vk.VK_INCOMPLETE) {
+            try check(result, operation);
+            return values[0..count];
+        }
+        arena.resetTo(mark);
+    }
+}

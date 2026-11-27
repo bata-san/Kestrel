@@ -13,6 +13,7 @@ const std = @import("std");
 const modules = [_]struct { name: []const u8, path: []const u8 }{
     .{ .name = "platform", .path = "src/platform/root.zig" },
     .{ .name = "core", .path = "src/core/root.zig" },
+    .{ .name = "rhi", .path = "src/rhi/root.zig" },
     .{ .name = "app", .path = "src/app/main.zig" },
 };
 
@@ -26,6 +27,22 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run all module unit tests");
     const build_options = b.addOptions();
     build_options.addOption(bool, "tracy", b.option(bool, "tracy", "Reserve the Tracy backend switch") orelse false);
+    const vulkan_options = b.addOptions();
+    vulkan_options.addOption(bool, "vk_validation", b.option(bool, "vk-validation", "Enable Vulkan validation") orelse (optimize == .Debug));
+
+    const headers = "src/platform/third_party/vulkan-headers";
+    const translate_vulkan = b.addTranslateC(.{
+        .root_source_file = b.path(headers ++ "/vulkan/vulkan.h"),
+        .target = target,
+        // Optimized MinGW headers expose CRT inline wrappers that Zig 0.16 cannot translate.
+        .optimize = .Debug,
+    });
+    translate_vulkan.addIncludePath(b.path(headers));
+    translate_vulkan.defineCMacro("WIN32_LEAN_AND_MEAN", null);
+    translate_vulkan.defineCMacro("VK_USE_PLATFORM_WIN32_KHR", null);
+    translate_vulkan.defineCMacro("VK_NO_PROTOTYPES", null);
+    const vulkan_c = translate_vulkan.createModule();
+    vulkan_c.link_libc = false; // The declarations only need libc headers during translation.
 
     // Order modules from lowest to highest. Each module can import only earlier
     // entries. Insert new layers in dependency order before the app entry.
@@ -40,6 +57,10 @@ pub fn build(b: *std.Build) void {
             module.addImport(lower.name, lower_module);
         }
         if (std.mem.eql(u8, entry.name, "core")) module.addOptions("build_options", build_options);
+        if (std.mem.eql(u8, entry.name, "rhi")) {
+            module.addImport("vulkan_c", vulkan_c);
+            module.addOptions("build_options", vulkan_options);
+        }
         built_modules[index] = module;
 
         const unit_tests = b.addTest(.{ .name = entry.name, .root_module = module });
@@ -61,4 +82,9 @@ pub fn build(b: *std.Build) void {
     const smoke = b.addRunArtifact(executable);
     smoke.addArgs(&.{ "--headless", "--frames", "600", "--check-zero-alloc", "--metrics-out", "zig-out/metrics" });
     smoke_step.dependOn(&smoke.step);
+
+    const gpu_test = b.addRunArtifact(executable);
+    gpu_test.addArgs(&.{ "--headless", "--frames", "1" });
+    gpu_test.setEnvironmentVariable("VK_LAYER_GPUAV_ENABLE", "true");
+    b.step("gpu-test", "Exercise Vulkan device startup and shutdown on a GPU").dependOn(&gpu_test.step);
 }

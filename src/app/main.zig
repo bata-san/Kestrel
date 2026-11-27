@@ -1,6 +1,7 @@
 const std = @import("std");
 const platform = @import("platform");
 const core = @import("core");
+const rhi = @import("rhi");
 const log = core.log;
 const profiler = core.profiler;
 const ns_per_second: u64 = 1_000_000_000;
@@ -10,6 +11,7 @@ const Options = struct {
     headless: bool = false,
     frames: ?u64 = null,
     metrics_out: ?[]const u8 = null,
+    gpu_info: ?[]const u8 = null,
     check_zero_alloc: bool = false,
     sim_hz: u32 = 120,
     fps_cap: ?u32 = null,
@@ -36,6 +38,10 @@ fn parseOptions(iter: *std.process.Args.Iterator) !Options {
             const value = iter.next() orelse return error.MissingMetricsDirectory;
             if (value.len == 0 or std.mem.startsWith(u8, value, "--")) return error.MissingMetricsDirectory;
             opts.metrics_out = value;
+        } else if (std.mem.eql(u8, arg, "--gpu-info")) {
+            const value = iter.next() orelse return error.MissingGpuInfoPath;
+            if (value.len == 0 or std.mem.startsWith(u8, value, "--")) return error.MissingGpuInfoPath;
+            opts.gpu_info = value;
         } else if (std.mem.eql(u8, arg, "--check-zero-alloc")) {
             opts.check_zero_alloc = true;
         } else if (std.mem.eql(u8, arg, "--sim-hz")) {
@@ -65,11 +71,36 @@ fn run(args: std.process.Args) !u8 {
         log.write(.err, .app, .{
             .event = .invalid_arguments,
             .reason = err,
-            .usage = "kestrel [--headless] [--frames N] [--metrics-out DIR] [--check-zero-alloc] [--sim-hz N] [--fps-cap N]",
+            .usage = "kestrel [--gpu-info PATH] [--headless] [--frames N] [--metrics-out DIR] [--check-zero-alloc] [--sim-hz N] [--fps-cap N]",
         });
         return 1;
     };
 
+    const gpu = try rhi.init(!opts.headless and opts.gpu_info == null);
+    const run_result = result: {
+        defer rhi.deinit();
+        if (opts.gpu_info) |path| break :result writeGpuInfo(path, gpu);
+        break :result runFrames(opts, &counting);
+    };
+    const counts = rhi.validationCounts();
+    log.write(.info, .vulkan, .{ .event = .validation_summary, .errors = counts.errors, .warnings = counts.warnings });
+    const status = try run_result;
+    return if (counts.errors == 0) status else 1;
+}
+
+fn writeGpuInfo(path: []const u8, gpu: rhi.GpuInfo) !u8 {
+    var buffer: [8192]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buffer);
+    try std.json.Stringify.value(gpu, .{ .whitespace = .indent_2 }, &writer);
+    try writer.writeByte('\n');
+    const file = try platform.file.File.create(path);
+    defer file.close();
+    try file.writeAll(writer.buffered());
+    return 0;
+}
+
+fn runFrames(opts: Options, counting: *core.memory.CountingAllocator) !u8 {
+    const allocator = counting.allocator();
     var frame_arena = try core.memory.Arena.init(null);
     defer frame_arena.deinit() catch |err| {
         log.write(.err, .app, .{ .event = .arena_release_failed, .arena = .frame, .reason = err });
