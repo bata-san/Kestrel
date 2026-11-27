@@ -146,15 +146,35 @@ pub fn build(b: *std.Build) void {
     helmet_test.setEnvironmentVariable("VK_LAYER_GPUAV_ENABLE", "true");
     helmet_test.step.dependOn(&spheres_test.step);
     const gpu_test_step = b.step("gpu-test", "Verify golden images, graph barriers, deferred destruction, and shader reload on a GPU");
+    var last_test = &helmet_test.step;
+    // Aim at the bright gradients above the sun, keeping the sun disk out of view.
+    const sky_views = [_]struct { elevation: []const u8, azimuth: []const u8, target: []const u8 }{
+        .{ .elevation = "45", .azimuth = "80", .target = "1,4.03553,0" },
+        .{ .elevation = "5", .azimuth = "82", .target = "1,3.27959,0" },
+    };
+    for (sky_views) |shot| {
+        const sky = b.addRunArtifact(executable);
+        sky.setCwd(b.path("."));
+        sky.setEnvironmentVariable("VK_LAYER_GPUAV_ENABLE", "true");
+        sky.addArgs(&.{ "--headless", "--scene", "spheres", "--gpu-test-sky", "--frames", "5", "--width", "768", "--height", "512" });
+        sky.addArgs(&.{ "--camera-eye", "0,3,0", "--camera-target", shot.target, "--camera-fov", "8", "--sun-elevation", shot.elevation, "--sun-azimuth", shot.azimuth });
+        sky.addArgs(&.{ "--exposure", "manual", "--ev100", "13", "--check-zero-alloc", "--check-no-sync-pipeline" });
+        sky.addArgs(&.{ "--screenshot", b.fmt("zig-out/sky-{s}.png", .{shot.elevation}) });
+        sky.step.dependOn(last_test);
+        last_test = &sky.step;
+    }
+    const sponza_dir = b.option([]const u8, "sponza-dir", "Intel New Sponza FBX and texture directory for gpu-test");
+    const sponza_cache = b.option([]const u8, "sponza-cache", "New Sponza KTX2 cache directory (defaults to cache next to sponza-dir)");
+    if (sponza_dir) |dir| last_test = addSponzaTests(b, executable, dir, sponza_cache, last_test);
     if (shader_reload) {
         const reload_test = b.addRunArtifact(shader_tool);
         reload_test.addArg("reload-test");
         reload_test.addArtifactArg(executable);
         reload_test.setCwd(b.path("."));
-        reload_test.step.dependOn(&helmet_test.step);
+        reload_test.step.dependOn(last_test);
         gpu_test_step.dependOn(&reload_test.step);
     } else {
-        gpu_test_step.dependOn(&helmet_test.step);
+        gpu_test_step.dependOn(last_test);
     }
 
     // Verification runs headless so it never opens windows on the developer's desktop.
@@ -261,6 +281,43 @@ const ufbx_config = "\"kestrel_ufbx_config.h\"";
 /// stb_image, MikkTSpace and ufbx, compiled against Kestrel's libc shim (no C runtime is linked).
 /// Built as a static library so modules that import `asset` without using it
 /// do not pull in the objects (and their references to the Zig-side allocator).
+fn addSponzaTests(b: *std.Build, executable: *std.Build.Step.Compile, dir: []const u8, cache_dir: ?[]const u8, previous: *std.Build.Step) *std.Build.Step {
+    const handle = b.build_root.handle.openDir(b.graph.io, dir, .{}) catch |err| switch (err) {
+        error.FileNotFound => {
+            std.log.info("Skipping optional Intel New Sponza GPU test: directory '{s}' is missing", .{dir});
+            return previous;
+        },
+        else => @panic(b.fmt("Cannot open sponza-dir '{s}': {s}", .{ dir, @errorName(err) })),
+    };
+    handle.close(b.graph.io);
+    const Shot = struct { name: []const u8, eye: []const u8, target: []const u8, fov: []const u8 };
+    const shots = [_]Shot{
+        .{ .name = "courtyard", .eye = "-11,1.7,0", .target = "4,3,0", .fov = "58" },
+        .{ .name = "gallery", .eye = "-9,1.6,-4", .target = "10,2,-4", .fov = "56" },
+        .{ .name = "curtains", .eye = "-3,3.2,-2", .target = "0,3,-4", .fov = "57" },
+        .{ .name = "overhead", .eye = "-4,10,0", .target = "4,0,0", .fov = "65" },
+    };
+    const body = b.pathJoin(&.{ dir, "New_Sponza_001_fbx", "New_Sponza_001.fbx" });
+    const curtains = b.pathJoin(&.{ dir, "NewSponza_Curtains_FBX", "NewSponza_Curtains_FBX.fbx" });
+    const cache = cache_dir orelse b.pathJoin(&.{ dir, "..", "cache" });
+    var last = previous;
+    for (shots, 0..) |shot, index| {
+        const run = b.addRunArtifact(executable);
+        run.setCwd(b.path("."));
+        run.setEnvironmentVariable("VK_LAYER_GPUAV_ENABLE", "true");
+        run.addArgs(&.{ "--headless", "--smoke-gpu", "--scene", "model", "--frames", "8", "--width", "960", "--height", "540", "--check-zero-alloc", "--check-no-sync-pipeline" });
+        run.addArgs(&.{ "--model", body, "--model", curtains, "--two-sided", "--compress", "bc", "--asset-cache", cache });
+        for ([_][]const u8{ "textures_01", "textures_02", "textures_03", "curtain_textures" }) |folder|
+            run.addArgs(&.{ "--texture-dir", b.pathJoin(&.{ dir, folder }) });
+        run.addArgs(&.{ "--camera-eye", shot.eye, "--camera-target", shot.target, "--camera-fov", shot.fov, "--shadow-distance", "44" });
+        run.addArgs(&.{ "--sun-elevation", "65", "--sun-azimuth", "105", "--screenshot", b.fmt("zig-out/sponza-{s}.png", .{shot.name}) });
+        if (index == 0) run.addArgs(&.{ "--metrics-out", "zig-out/metrics-sponza-gpu-test" });
+        run.step.dependOn(last);
+        last = &run.step;
+    }
+    return last;
+}
+
 fn addAssetCSources(b: *std.Build, asset: *std.Build.Module) void {
     const third_party = "src/platform/third_party";
     const c_module = b.createModule(.{

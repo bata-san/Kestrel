@@ -34,6 +34,32 @@ float4 sampleTable(float4* table, uint2 size, float2 uv)
         lerp(table[j.y * size.x + i.x], table[j.y * size.x + j.x], frac(p.x)), frac(p.y));
 }
 
+float3 skyTangent(float3 left, float3 right)
+{
+    // Harmonic mean of same-sign slopes preserves monotonicity.
+    return select(left * right > 0,
+        sign(left) * 2 * abs(left * right) / max(abs(left) + abs(right), 1e-12), float3(0));
+}
+
+float3 sampleSky(float4* table, float2 uv)
+{
+    float2 p = clamp(uv * skySize - 0.5, 0, float2(skySize - 1));
+    uint2 i = uint2(p);
+    uint x1 = min(i.x + 1, skySize.x - 1);
+    float3 samples[4];
+    [unroll] for (int j = 0; j < 4; ++j)
+    {
+        uint row = uint(clamp(int(i.y) + j - 1, 0, int(skySize.y) - 1)) * skySize.x;
+        samples[j] = lerp(table[row + i.x].rgb, table[row + x1].rgb, frac(p.x));
+    }
+    // C1 interpolation in elevation avoids contour bands at LUT row boundaries.
+    float3 delta = samples[2] - samples[1];
+    float3 m0 = skyTangent(samples[1] - samples[0], delta);
+    float3 m1 = skyTangent(delta, samples[3] - samples[2]);
+    float t = frac(p.y);
+    return samples[1] + t * (m0 + t * (3 * delta - 2 * m0 - m1 + t * (m0 + m1 - 2 * delta)));
+}
+
 // The sky-view parameterization concentrates samples near the horizon.
 float2 skyCoordinate(float3 direction, float3 sun)
 {

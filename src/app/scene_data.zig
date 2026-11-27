@@ -138,6 +138,73 @@ pub fn extract(arena: *Arena, source: asset.Scene) !render.Data {
     };
 }
 
+/// Concatenate scene streams; index entries are relative to each draw's vertex base.
+pub fn merge(arena: *Arena, parts: []const render.Data) !render.Data {
+    if (parts.len == 1) return parts[0];
+    var result: render.Data = undefined;
+    result.bounds = parts[0].bounds;
+    const fields = @typeInfo(render.Data).@"struct".fields;
+    inline for (fields) |field| {
+        if (field.type == math.Aabb) continue;
+        var count: usize = 0;
+        for (parts) |part| count = try std.math.add(usize, count, @field(part, field.name).len);
+        @field(result, field.name) = try arena.allocSlice(std.meta.Elem(field.type), count);
+    }
+    var starts = [_]usize{0} ** fields.len;
+    var vertices: u32 = 0;
+    var indices: u32 = 0;
+    var placements: u32 = 0;
+    var surfaces: u32 = 0;
+    var images: u32 = 0;
+    var draws: u32 = 0;
+    var pixels: u64 = 0;
+    for (parts) |part| {
+        result.bounds.min = result.bounds.min.min(part.bounds.min);
+        result.bounds.max = result.bounds.max.max(part.bounds.max);
+        inline for (fields, &starts) |field, *start| {
+            if (field.type == math.Aabb) continue;
+            const source = @field(part, field.name);
+            const dest = @constCast(@field(result, field.name)[start.*..][0..source.len]);
+            @memcpy(dest, source);
+            if (field.type == []const render.Surface) {
+                for (dest) |*surface| {
+                    inline for (.{ &surface.base_map, &surface.mr_map, &surface.normal_map, &surface.ao_map, &surface.emission_map }) |ref| {
+                        if (ref.image != asset.none) ref.image += images;
+                    }
+                }
+            } else if (field.type == []const render.Draw) {
+                for (dest) |*draw| {
+                    draw.first += indices;
+                    draw.base += vertices;
+                    draw.placement += placements;
+                    draw.material += surfaces;
+                }
+            } else if (field.type == []const render.Transparent) {
+                for (dest) |*item| {
+                    item.draw += draws;
+                    item.placement += placements;
+                }
+            } else if (field.type == []const render.Image) {
+                for (dest) |*img| {
+                    const mips = try arena.allocator().dupe(render.Mip, img.mips);
+                    for (mips) |*mip| mip.offset += pixels;
+                    img.mips = mips;
+                }
+            }
+            start.* += source.len;
+        }
+        vertices = try std.math.add(u32, vertices, @intCast(part.positions.len));
+        indices = try std.math.add(u32, indices, @intCast(part.indices.len));
+        placements = try std.math.add(u32, placements, @intCast(part.placements.len));
+        surfaces = try std.math.add(u32, surfaces, @intCast(part.surfaces.len));
+        images = try std.math.add(u32, images, @intCast(part.images.len));
+        draws = try std.math.add(u32, draws, @intCast(part.draws.len));
+        pixels += part.pixels.len;
+    }
+    result.lines = try debugLines(arena, result.bounds, result.lights);
+    return result;
+}
+
 fn imageFormat(format: asset.ImageFormat, space: asset.ColorSpace) rhi.Format {
     return switch (format) {
         .rgba8 => if (space == .srgb) .rgba8_srgb else .rgba8_unorm,

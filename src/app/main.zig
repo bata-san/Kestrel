@@ -4,6 +4,7 @@ const core = @import("core");
 const rhi = @import("rhi");
 const rg = @import("rendergraph");
 const renderer = @import("renderer");
+const asset = @import("asset");
 const app_options = @import("app_options");
 const windowed = @import("windowed.zig");
 const headless = @import("headless.zig");
@@ -16,10 +17,13 @@ const profiler = core.profiler;
 const ns_per_second: u64 = 1_000_000_000;
 const max_sim_steps: u32 = 8;
 
+const Model = struct { path: []const u8, two_sided: bool = false };
+
 const Options = struct {
     headless: bool = false,
     scene: renderer.SceneKind = .triangle,
-    model: ?[]const u8 = null,
+    models: []const Model = &.{},
+    assets: asset.SceneOptions = .{},
     camera: viewer.Options = .{},
     debug_view: renderer.render_scene.DebugView = .shaded,
     tone_map: renderer.render_scene.ToneMap = .agx,
@@ -32,10 +36,12 @@ const Options = struct {
     exposure_compensation: f32 = 0,
     sun_elevation: f32 = 45,
     sun_azimuth: f32 = -35,
+    shadow_distance: f32 = 80,
     metrics_out: ?[]const u8 = null,
     gpu_info: ?[]const u8 = null,
     screenshot: ?[]const u8 = null,
     gpu_test: bool = false,
+    gpu_test_sky: bool = false,
     rg_paranoid: bool = false,
     rg_dump: ?[]const u8 = null,
     smoke_gpu: bool = false,
@@ -56,10 +62,12 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     };
 }
 
-fn parseOptions(iter: *std.process.Args.Iterator) !Options {
+fn parseOptions(iter: *std.process.Args.Iterator, allocator: std.mem.Allocator) !Options {
     _ = iter.skip();
 
     var opts: Options = .{};
+    var models: std.ArrayList(Model) = .empty;
+    var texture_dirs: std.ArrayList([]const u8) = .empty;
     while (iter.next()) |arg| {
         if (std.mem.eql(u8, arg, "--headless")) {
             opts.headless = true;
@@ -69,7 +77,23 @@ fn parseOptions(iter: *std.process.Args.Iterator) !Options {
         } else if (std.mem.eql(u8, arg, "--model")) {
             const value = iter.next() orelse return error.MissingModelPath;
             if (value.len == 0 or std.mem.startsWith(u8, value, "--")) return error.MissingModelPath;
-            opts.model = value;
+            try models.append(allocator, .{ .path = value });
+        } else if (std.mem.eql(u8, arg, "--two-sided")) {
+            if (models.items.len == 0) return error.TwoSidedRequiresModelPath;
+            models.items[models.items.len - 1].two_sided = true;
+        } else if (std.mem.eql(u8, arg, "--texture-dir")) {
+            const value = iter.next() orelse return error.MissingTextureDirectory;
+            if (value.len == 0 or std.mem.startsWith(u8, value, "--")) return error.MissingTextureDirectory;
+            try texture_dirs.append(allocator, value);
+        } else if (std.mem.eql(u8, arg, "--asset-cache")) {
+            const value = iter.next() orelse return error.MissingAssetCacheDirectory;
+            if (value.len == 0 or std.mem.startsWith(u8, value, "--")) return error.MissingAssetCacheDirectory;
+            opts.assets.cache_dir = value;
+        } else if (std.mem.eql(u8, arg, "--compress")) {
+            const value = iter.next() orelse return error.MissingCompression;
+            opts.assets.compress = std.meta.stringToEnum(asset.texture.Compression, value) orelse return error.InvalidCompression;
+        } else if (std.mem.eql(u8, arg, "--texture-max-size")) {
+            opts.assets.max_texture_size = try std.fmt.parseUnsigned(u32, iter.next() orelse return error.MissingTextureMaxSize, 10);
         } else if (std.mem.eql(u8, arg, "--camera-index")) {
             opts.camera.index = try std.fmt.parseUnsigned(usize, iter.next() orelse return error.MissingCameraIndex, 10);
         } else if (std.mem.eql(u8, arg, "--camera-eye")) {
@@ -85,6 +109,9 @@ fn parseOptions(iter: *std.process.Args.Iterator) !Options {
             if (@abs(opts.sun_elevation) > 90) return error.InvalidSunElevation;
         } else if (std.mem.eql(u8, arg, "--sun-azimuth")) {
             opts.sun_azimuth = @mod(try viewer.parseFinite(iter.next() orelse return error.MissingSunAzimuth), 360);
+        } else if (std.mem.eql(u8, arg, "--shadow-distance")) {
+            opts.shadow_distance = try viewer.parseFinite(iter.next() orelse return error.MissingShadowDistance);
+            if (opts.shadow_distance <= 0) return error.InvalidShadowDistance;
         } else if (std.mem.eql(u8, arg, "--exposure")) {
             opts.exposure = std.meta.stringToEnum(renderer.render_scene.Exposure, iter.next() orelse return error.MissingExposure) orelse return error.InvalidExposure;
         } else if (std.mem.eql(u8, arg, "--exposure-compensation")) {
@@ -129,6 +156,8 @@ fn parseOptions(iter: *std.process.Args.Iterator) !Options {
             opts.rg_dump = value;
         } else if (std.mem.eql(u8, arg, "--gpu-test")) {
             opts.gpu_test = true;
+        } else if (std.mem.eql(u8, arg, "--gpu-test-sky")) {
+            opts.gpu_test_sky = true;
         } else if (std.mem.eql(u8, arg, "--smoke-gpu")) {
             opts.smoke_gpu = true;
         } else if (std.mem.eql(u8, arg, "--present-mode")) {
@@ -159,20 +188,24 @@ fn parseOptions(iter: *std.process.Args.Iterator) !Options {
             return error.UnknownArgument;
         }
     }
+    opts.models = models.items;
+    opts.assets.texture_search_dirs = texture_dirs.items;
     if (opts.gpu_test_shader_reload and (!opts.headless or opts.scene != .triangle or
         opts.shader_dir == null or opts.gpu_info != null or opts.frames == 0))
         return error.ShaderReloadTestRequiresHeadlessTriangleAndShaderDirectory;
     if (opts.extent.width == 0 or opts.extent.height == 0) return error.InvalidExtent;
     if (opts.gpu_test and (opts.extent.width != headless.extent.width or opts.extent.height != headless.extent.height))
         return error.GpuTestRequiresGoldenExtent;
-    if (opts.scene == .model and opts.model == null and !opts.gpu_test) return error.MissingModelPath;
-    if (opts.model != null and opts.scene != .model) return error.ModelSceneRequired;
+    if (opts.scene == .model and opts.models.len == 0 and !opts.gpu_test) return error.MissingModelPath;
+    if (opts.models.len != 0 and opts.scene != .model) return error.ModelSceneRequired;
     if (opts.gpu_test and !opts.headless) return error.HeadlessRenderingRequired;
-    if (opts.screenshot != null or opts.gpu_test or opts.smoke_gpu or opts.rg_dump != null) {
+    if (opts.gpu_test_sky and (!opts.headless or opts.scene != .spheres or opts.gpu_test))
+        return error.SkyTestRequiresHeadlessSpheres;
+    if (opts.screenshot != null or opts.gpu_test or opts.gpu_test_sky or opts.smoke_gpu or opts.rg_dump != null) {
         if (opts.gpu_info != null) return error.RenderingRequired;
         if (opts.frames == 0) return error.NoScreenshotFrame;
     }
-    if ((opts.gpu_test or opts.gpu_test_shader_reload or opts.smoke_gpu) and !rhi.validation_enabled) return error.GpuTestRequiresValidation;
+    if ((opts.gpu_test or opts.gpu_test_sky or opts.gpu_test_shader_reload or opts.smoke_gpu) and !rhi.validation_enabled) return error.GpuTestRequiresValidation;
     if (opts.smoke_gpu and opts.frames == null) return error.MissingFrameCount;
     return opts;
 }
@@ -186,18 +219,18 @@ fn run(args: std.process.Args) !u8 {
     const allocator = counting.allocator();
     var iter = try std.process.Args.Iterator.initAllocator(args, allocator);
     defer iter.deinit();
-    const opts = parseOptions(&iter) catch |err| {
+    const opts = parseOptions(&iter, allocator) catch |err| {
         log.write(.err, .app, .{
             .event = .invalid_arguments,
             .reason = err,
-            .usage = "kestrel [--gpu-info PATH] [--headless] [--scene triangle|cubes|graph10|spheres|model] [--model PATH] [--camera-index N] [--camera-eye X,Y,Z] [--camera-target X,Y,Z] [--camera-fov DEG] [--exposure auto|manual] [--exposure-compensation EV] [--ev100 EV] [--sun-elevation DEG --sun-azimuth DEG] [--tone-map agx|aces] [--debug-view NAME] [--debug-lines] [--width W --height H] [--rg-paranoid] [--rg-dump PATH] [--frames N] [--metrics-out DIR] [--screenshot PATH] [--present-mode mailbox|immediate|fifo] [--check-zero-alloc] [--check-no-sync-pipeline] [--shader-dir DIR] [--shader-debug-printf] [--sim-hz N] [--fps-cap N]",
+            .usage = "kestrel [--gpu-info PATH] [--headless] [--scene triangle|cubes|graph10|spheres|model] [--model PATH [--two-sided]]... [--texture-dir DIR]... [--asset-cache DIR] [--compress bc|none] [--texture-max-size N] [--camera-index N] [--camera-eye X,Y,Z] [--camera-target X,Y,Z] [--camera-fov DEG] [--exposure auto|manual] [--exposure-compensation EV] [--ev100 EV] [--sun-elevation DEG --sun-azimuth DEG] [--shadow-distance METERS] [--tone-map agx|aces] [--debug-view NAME] [--debug-lines] [--width W --height H] [--rg-paranoid] [--rg-dump PATH] [--frames N] [--metrics-out DIR] [--screenshot PATH] [--present-mode mailbox|immediate|fifo] [--check-zero-alloc] [--check-no-sync-pipeline] [--shader-dir DIR] [--shader-debug-printf] [--sim-hz N] [--fps-cap N]",
         });
         return 1;
     };
 
-    if (opts.gpu_test and opts.scene == .model) {
-        const fixture = platform.file.File.openRead(opts.model orelse flight_helmet) catch |err| {
-            if (err != error.FileNotFound or opts.model != null) return err;
+    if (opts.gpu_test and opts.scene == .model and opts.models.len == 0) {
+        const fixture = platform.file.File.openRead(flight_helmet) catch |err| {
+            if (err != error.FileNotFound) return err;
             log.write(.info, .app, .{ .event = .flight_helmet_skipped, .path = flight_helmet });
             return 0;
         };
@@ -213,14 +246,14 @@ fn run(args: std.process.Args) !u8 {
     const run_result = result: {
         defer rhi.deinit();
         if (opts.gpu_info) |path| break :result writeGpuInfo(path, gpu);
-        if ((opts.gpu_test or opts.gpu_test_shader_reload or opts.smoke_gpu) and !rhi.synchronizationValidationEnabled())
+        if ((opts.gpu_test or opts.gpu_test_sky or opts.gpu_test_shader_reload or opts.smoke_gpu) and !rhi.synchronizationValidationEnabled())
             break :result error.SynchronizationValidationUnavailable;
         break :result runFrames(opts, window, &persistent_arena, &counting, &golden_update);
     };
     const counts = rhi.validationCounts();
     log.write(.info, .vulkan, .{ .event = .validation_summary, .errors = counts.errors, .warnings = counts.warnings, .info = counts.info });
     const status = try run_result;
-    if (counts.errors != 0 or ((opts.gpu_test or opts.gpu_test_shader_reload or opts.smoke_gpu) and counts.warnings != 0)) return 1;
+    if (counts.errors != 0 or ((opts.gpu_test or opts.gpu_test_sky or opts.gpu_test_shader_reload or opts.smoke_gpu) and counts.warnings != 0)) return 1;
     if (opts.gpu_test and status == 0) {
         if (golden_update) |hash| {
             const file = try platform.file.File.create(switch (opts.scene) {
@@ -294,6 +327,19 @@ fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.m
             try on_screen.prepare(&pass, &graph, extent, format);
     } else if (offscreen) |*target| {
         try target.prepare(&pass, &graph);
+    }
+    if (opts.scene == .model) {
+        const memory = try rhi.memoryStats();
+        for (memory.heaps[0..memory.heap_count], 0..) |heap, index| {
+            if (heap.occupied_bytes == 0) continue;
+            log.write(.info, .vulkan, .{
+                .event = .model_gpu_memory,
+                .heap = index,
+                .device_local = heap.device_local,
+                .buffer_bytes = heap.buffer_bytes,
+                .image_bytes = heap.image_bytes,
+            });
+        }
     }
     const fps_cap = opts.fps_cap orelse if (opts.headless) @as(u32, 0) else 250;
     const frame_budget_ns = if (fps_cap == 0) 0 else (ns_per_second + fps_cap - 1) / fps_cap;
@@ -402,11 +448,12 @@ fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.m
     );
     var timing_summaries: [rg.max_passes]rg.GpuTimings.Summary = undefined;
     const gpu_passes = if (gpu_timings) |*timings| try timings.summarize(&timing_summaries) else &.{};
+    const gpu_frame = if (gpu_timings) |*timings| timings.summarizeFrames() else null;
     graph.graph.timings = null;
     const graph_stats = graph.stats();
     const gpu_memory = if (opts.metrics_out != null) try rhi.memoryStats() else null;
     if (offscreen) |*target| {
-        if (opts.screenshot != null or opts.gpu_test) {
+        if (opts.screenshot != null or opts.gpu_test or opts.gpu_test_sky) {
             const pixels = try allocator.alloc(u8, @as(usize, opts.extent.width) * opts.extent.height * headless.pixel_size);
             defer allocator.free(pixels);
             try target.readback(pixels, opts.rg_paranoid);
@@ -430,7 +477,7 @@ fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.m
                 if (!varied) return error.UniformGraphImage;
                 const hash = headless.pixelHash(pixels);
                 log.write(.info, .app, .{ .event = .paranoid_images_match, .sha256 = &hash });
-            } else if (opts.gpu_test and opts.scene == .model) {
+            } else if ((opts.gpu_test or opts.smoke_gpu) and opts.scene == .model) {
                 _ = try verifyScenePixels(pixels);
             } else if (opts.gpu_test) {
                 const hash = switch (opts.scene) {
@@ -455,6 +502,12 @@ fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.m
                 }
             }
             if (opts.screenshot) |path| try png.write(path, opts.extent.width, opts.extent.height, pixels);
+            if (opts.gpu_test_sky) {
+                const image_check = headless.verifySkyPixels(pixels, opts.extent);
+                const lut_check = pass.verifyAtmosphere();
+                try image_check;
+                try lut_check;
+            }
         }
         try target.retire();
         if (opts.gpu_test) switch (opts.scene) {
@@ -476,6 +529,7 @@ fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.m
         .gpu_memory_heaps = gpu_memory.?,
         .rendergraph_compile = graph_stats,
         .pipelines = pipeline_stats,
+        .gpu_frame = gpu_frame,
         .gpu_passes = gpu_passes,
     });
     log.write(.info, .vulkan, .{
@@ -489,10 +543,12 @@ fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.m
 }
 
 fn loadRenderScene(opts: Options, persistent: *core.memory.Arena, pipelines: renderer.ShaderPipelines.Handles, format: rhi.Format, fly: *viewer.Fly, view: *renderer.render_scene.View) !renderer.Scene {
-    var scratch = try core.memory.Arena.init(null);
+    var scratch = try core.memory.Arena.init(if (opts.scene == .model) 32 << 30 else null);
     defer scratch.deinit() catch {};
-    const source = if (opts.scene == .spheres) try scene_data.spheres(&scratch) else try @import("asset").gltf.loadFile(&scratch, opts.model orelse flight_helmet, .{});
-    const extracted = try scene_data.extract(&scratch, source);
+    const extracted = if (opts.scene == .spheres)
+        try scene_data.extract(&scratch, try scene_data.spheres(&scratch))
+    else
+        try loadModels(&scratch, opts);
     fly.* = try viewer.Fly.init(extracted, opts.scene == .spheres, opts.camera);
     view.* = .{
         .camera = fly.camera,
@@ -500,12 +556,54 @@ fn loadRenderScene(opts: Options, persistent: *core.memory.Arena, pipelines: ren
         .exposure_compensation = opts.exposure_compensation,
         .sun_elevation = opts.sun_elevation,
         .sun_azimuth = opts.sun_azimuth,
+        .shadow_distance = opts.shadow_distance,
         .ev100 = opts.ev100,
         .debug_view = opts.debug_view,
         .tone_map = opts.tone_map,
         .draw_lines = opts.debug_lines,
     };
-    return renderer.Scene.initRenderScene(opts.scene, persistent, &scratch, extracted, view.*, pipelines, format);
+    const upload_start = platform.time.now();
+    const pass = try renderer.Scene.initRenderScene(opts.scene, persistent, &scratch, extracted, view.*, pipelines, format);
+    errdefer pass.retire() catch {};
+    if (opts.scene == .model) {
+        try rhi.waitIdle();
+        log.write(.info, .app, .{
+            .event = .model_upload,
+            .elapsed_ns = platform.time.ticksToNs(platform.time.now() - upload_start),
+            .draws = extracted.draws.len,
+        });
+    }
+    return pass;
+}
+
+fn loadModels(scratch: *core.memory.Arena, opts: Options) !renderer.render_scene.Data {
+    const models: []const Model = if (opts.models.len != 0) opts.models else &.{.{ .path = flight_helmet }};
+    var options = opts.assets;
+    const scheduler = try core.jobs.Scheduler.init(scratch, .{});
+    defer scheduler.deinit();
+    options.scheduler = scheduler;
+    const parts = try scratch.allocSlice(renderer.render_scene.Data, models.len);
+    for (models, parts) |model, *part| {
+        const source = try asset.loadScene(scratch, model.path, options);
+        if (model.two_sided) {
+            for (source.materials) |*material| material.double_sided = 1;
+        }
+        const timing = source.stats.timings;
+        log.write(.info, .app, .{
+            .event = .model_loaded,
+            .path = model.path,
+            .two_sided = model.two_sided,
+            .parse_ns = if (asset.sceneFormat(model.path) == .fbx) timing.parse_ns else timing.json_ns,
+            .geometry_ns = timing.meshes_ns,
+            .texture_ns = timing.image_read_ns + timing.image_process_ns,
+            .total_ns = timing.total_ns,
+            .cache_hits = source.stats.cache_hits,
+            .missing_textures = source.stats.missing_textures.len,
+            .triangles = source.triangleCount(),
+        });
+        part.* = try scene_data.extract(scratch, source);
+    }
+    return scene_data.merge(scratch, parts);
 }
 
 fn updateViewer(view: *renderer.render_scene.View, input: *const platform.input.InputState) void {

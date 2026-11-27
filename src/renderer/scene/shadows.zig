@@ -13,9 +13,9 @@ pub const Cascade = extern struct {
 };
 
 // Temporary R0 cascades. M5a replaces them with virtual shadow maps.
-pub fn cascades(camera: Camera, aspect: f32, sun: math.Vec3) [count]Cascade {
+pub fn cascades(camera: Camera, aspect: f32, sun: math.Vec3, distance: f32) [count]Cascade {
     const near = camera.near;
-    const far = @min(camera.far, @max(80, near * 1.01));
+    const far = @min(camera.far, @max(distance, near * 1.01));
     const ratio = if (camera.aspect > 0) camera.aspect else aspect;
     const tan_y = @tan(camera.fov * 0.5);
     const light_up: math.Vec3 = if (@abs(sun.y) < 0.95) .unit_y else .unit_z;
@@ -48,10 +48,10 @@ pub fn cascades(camera: Camera, aspect: f32, sun: math.Vec3) [count]Cascade {
 
 test "cascade splits cover the range and sub-texel motion preserves the matrix" {
     const view: Camera = .{ .eye = .zero, .direction = .forward, .near = 0.1, .far = 80 };
-    const a = cascades(view, 16.0 / 9.0, .unit_y);
+    const a = cascades(view, 16.0 / 9.0, .unit_y, 80);
     var moved = view;
     moved.eye.x = a[0].texel / 8;
-    const b = cascades(moved, 16.0 / 9.0, .unit_y);
+    const b = cascades(moved, 16.0 / 9.0, .unit_y, 80);
     try std.testing.expectEqual(a[0].matrix.m, b[0].matrix.m);
     var previous = view.near;
     for (a) |cascade| {

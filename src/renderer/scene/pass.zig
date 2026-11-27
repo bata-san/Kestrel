@@ -333,7 +333,8 @@ pub const Pass = struct {
         const extent: rhi.Extent2D = .{ .width = shadows.size, .height = shadows.size };
         try rhi.beginRenderingWithDepth(ctx.cmd, extent, null, .{ .view = ctx.image(.depth, 0).view, .store = true });
         if (sun.y > 0) {
-            const split = shadows.cascades(draw.frame.pass.view.camera, draw.frame.aspect(), sun);
+            const view = draw.frame.pass.view;
+            const split = shadows.cascades(view.camera, draw.frame.aspect(), sun, view.shadow_distance);
             var push = try makePush(draw.frame, ctx.buffer(.scene, 0));
             push.vp = .from(split[draw.cascade].matrix.m);
             try drawGeometry(ctx.cmd, .{ .pass = draw.frame.pass, .extent = extent }, ctx.buffer(.indices, 0), push, draw.frame.pass.pipelines.get("pbr_depth"), false);

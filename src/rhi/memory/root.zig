@@ -33,6 +33,8 @@ pub const Heap = struct {
     block_count: u32 = 0,
     allocated_bytes: u64 = 0,
     occupied_bytes: u64 = 0,
+    buffer_bytes: u64 = 0,
+    image_bytes: u64 = 0,
     budget_bytes: ?u64 = null,
     driver_usage_bytes: ?u64 = null,
 };
@@ -205,7 +207,13 @@ pub const Allocator = struct {
             const heap = &result.heaps[device.memory.memoryTypes[block.type_index].heapIndex];
             heap.block_count += 1;
             heap.allocated_bytes += block.size;
-            heap.occupied_bytes += if (block.dedicated) block.size else block.ranges.used_bytes;
+            const occupied = if (block.dedicated) block.size else block.ranges.used_bytes;
+            heap.occupied_bytes += occupied;
+            if (block.optimal) {
+                heap.image_bytes += occupied;
+            } else {
+                heap.buffer_bytes += occupied;
+            }
         }
         return result;
     }

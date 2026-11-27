@@ -41,6 +41,7 @@ pub const View = struct {
     delta_seconds: f32 = 1.0 / 60.0,
     sun_elevation: f32 = 45,
     sun_azimuth: f32 = -35,
+    shadow_distance: f32 = 80,
     draw_lines: bool = false,
 };
 

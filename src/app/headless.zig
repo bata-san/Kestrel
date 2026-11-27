@@ -9,6 +9,39 @@ pub const extent: rhi.Extent2D = .{ .width = 256, .height = 256 };
 pub const pixel_count = extent.width * extent.height;
 pub const pixel_size = 4;
 
+pub fn verifySkyPixels(pixels: []const u8, size: rhi.Extent2D) !void {
+    // Average horizontal strips and blocks of rows to suppress the output dither.
+    // The change between adjacent slopes is measured in 8-bit luma per pixel.
+    const rows = 16;
+    const columns = 8;
+    if (size.height < rows * 8 or size.width < columns * 8) return error.SkyTestExtentTooSmall;
+    const width = size.width / columns;
+    var worst: f64 = 0;
+    for (0..columns) |column| {
+        var first: f64 = 0;
+        var previous: f64 = 0;
+        var slope: f64 = 0;
+        for (1..size.height / rows - 1) |block| {
+            var sum: u64 = 0;
+            for (block * rows..(block + 1) * rows) |y| {
+                for (column * width..(column + 1) * width) |x| {
+                    const p = pixels[(y * size.width + x) * pixel_size ..][0..pixel_size];
+                    sum += @as(u32, p[0]) * 2126 + @as(u32, p[1]) * 7152 + @as(u32, p[2]) * 722;
+                }
+            }
+            const mean = @as(f64, @floatFromInt(sum)) / (10000 * rows * @as(f64, @floatFromInt(width)));
+            if (block == 1) first = mean;
+            const next_slope = (mean - previous) / rows;
+            if (block > 2) worst = @max(worst, @abs(next_slope - slope));
+            slope = next_slope;
+            previous = mean;
+        }
+        if (previous - first < 4) return error.SkyImageMissingGradient;
+    }
+    log.write(.info, .app, .{ .event = .sky_image_slope, .max_jump = worst });
+    if (!(worst < 0.0055)) return error.SkyImageSlopeDiscontinuity;
+}
+
 const Target = extern struct {
     texture: rhi.Texture,
     view: rhi.TextureView,

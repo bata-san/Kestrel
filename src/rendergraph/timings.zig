@@ -15,6 +15,7 @@ pub fn Timings(comptime pass_limit: usize) type {
             times: []u64,
             count: u64 = 0,
         };
+        pub const FrameSummary = struct { sample_count: usize, p50_ms: f64, p99_ms: f64 };
         pub const Summary = struct { name: []const u8, sample_count: usize, p50_ms: f64, p99_ms: f64 };
 
         pool: rhi.TimestampPool,
@@ -25,11 +26,12 @@ pub fn Timings(comptime pass_limit: usize) type {
         capacity: usize,
         passes: [pass_limit]Samples = undefined,
         pass_count: usize = 0,
+        frame_count: u64 = 0,
 
         pub fn init(allocator: std.mem.Allocator, capacity: u32) !Self {
             const pool = try rhi.TimestampPool.init(queries_per_slot * rhi.frames_in_flight);
             errdefer pool.deinit();
-            return .{ .pool = pool, .storage = try allocator.alloc(u64, pass_limit * capacity), .capacity = capacity };
+            return .{ .pool = pool, .storage = try allocator.alloc(u64, (pass_limit + 1) * capacity), .capacity = capacity };
         }
 
         pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
@@ -60,6 +62,9 @@ pub fn Timings(comptime pass_limit: usize) type {
             if (slot.count == 0) return;
             var values: [queries_per_slot]u64 = undefined;
             try self.pool.read(index * queries_per_slot, values[0 .. slot.count * 2]);
+            const frame_elapsed = self.pool.elapsedNs(values[0], values[slot.count * 2 - 1]);
+            self.storage[pass_limit * self.capacity + self.frame_count % self.capacity] = frame_elapsed;
+            self.frame_count += 1;
             for (slot.names[0..slot.count], 0..) |name, i| {
                 const samples = try self.samplesFor(name);
                 const elapsed = self.pool.elapsedNs(values[2 * i], values[2 * i + 1]);
@@ -98,6 +103,14 @@ pub fn Timings(comptime pass_limit: usize) type {
                 };
             }
             return output[0..self.pass_count];
+        }
+
+        /// Call after summarize has collected the remaining submitted frames.
+        pub fn summarizeFrames(self: *Self) ?FrameSummary {
+            const sorted = self.storage[pass_limit * self.capacity ..][0..@min(self.frame_count, self.capacity)];
+            if (sorted.len == 0) return null;
+            std.mem.sortUnstable(u64, sorted, {}, std.sort.asc(u64));
+            return .{ .sample_count = sorted.len, .p50_ms = percentile(sorted, 50), .p99_ms = percentile(sorted, 99) };
         }
 
         fn older(self: *const Self, a: u32, b: u32) bool {

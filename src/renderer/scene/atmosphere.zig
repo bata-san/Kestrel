@@ -218,7 +218,7 @@ const FrameBindings = struct {
 
 fn recordFrame(ctx: rg.Context(FrameBindings), p: Params) anyerror!void {
     const camera = p.view.camera;
-    const split = shadows.cascades(camera, p.aspect(), p.sun);
+    const split = shadows.cascades(camera, p.aspect(), p.sun, p.view.shadow_distance);
     const constants: gpu.LightingFrame = .{
         .environment = .{ .value = try rhi.bufferDeviceAddress(p.state.buffers[@intFromEnum(Table.environment)]) },
         .aerial = .{ .value = try rhi.bufferDeviceAddress(p.state.buffers[@intFromEnum(Table.aerial)]) },
@@ -279,13 +279,14 @@ fn recordSky(ctx: rg.Context(SkyBindings), draw: SkyDraw) anyerror!void {
 
 const ProbeBindings = struct {
     lut: rg.Ref(.compute_storage_read),
+    sky: rg.Ref(.compute_storage_read),
     readback: rg.Ref(.compute_storage_write),
 };
 const ReadBindings = struct { readback: rg.Ref(.host_read) };
 
 pub fn verify(self: *const State, pipeline: rhi.Pipeline) !void {
     const sample_desc: rhi.BufferDesc = .{
-        .size = @sizeOf([4][4]f32),
+        .size = @sizeOf([5][4]f32),
         .memory = .readback,
         .usage = .{ .storage = true },
         .device_address = true,
@@ -295,9 +296,11 @@ pub fn verify(self: *const State, pipeline: rhi.Pipeline) !void {
     defer rhi.destroyBuffer(readback) catch {};
     var graph: rg.Graph = .{};
     const lut = try graph.builder.import(.{ .buffer = desc(.transmittance) }, .{ .buffer = self.buffers[@intFromEnum(Table.transmittance)] }, .after(.compute_storage_write));
+    const sky = try graph.builder.import(.{ .buffer = desc(.sky_view) }, .{ .buffer = self.buffers[@intFromEnum(Table.sky_view)] }, .after(.compute_storage_write));
     const samples = try graph.builder.import(.{ .buffer = sample_desc }, .{ .buffer = readback }, .{});
     try graph.builder.addPass("Probe atmosphere LUT", ProbeBindings{
         .lut = lut.bind(.compute_storage_read),
+        .sky = sky.bind(.compute_storage_read),
         .readback = samples.bind(.compute_storage_write),
     }, pipeline, recordProbe);
     try graph.builder.addPass("Read atmosphere LUT probe", ReadBindings{ .readback = samples.bind(.host_read) }, {}, readProbe);
@@ -311,19 +314,29 @@ pub fn verify(self: *const State, pipeline: rhi.Pipeline) !void {
     const value = try rhi.submit(.graphics, &.{cmd}, &.{});
     graph.submitted();
     try rhi.waitValue(.graphics, value);
-    var colors: [4][4]f32 = undefined;
+    var colors: [5][4]f32 = undefined;
     try rhi.readBuffer(readback, std.mem.asBytes(&colors));
     for (colors[0][0..3], colors[1][0..3], colors[2][0..3]) |zenith, horizon, night|
         if (!(zenith > horizon and horizon >= 0 and zenith <= 1 and night < 0.01 and night >= 0))
             return error.InvalidAtmosphereTransmittance;
     const lux = colors[3][0] * 0.2126 + colors[3][1] * 0.7152 + colors[3][2] * 0.0722;
     if (!(lux > 85_000 and lux < 125_000)) return error.InvalidAtmosphereSunIlluminance;
+    const sky_probe = colors[4];
+    @import("core").log.write(.info, .app, .{
+        .event = .sky_lut_slope,
+        .relative_jump = sky_probe[0],
+        .x = sky_probe[1],
+        .y = sky_probe[2],
+        .luminance = sky_probe[3],
+    });
+    if (!(sky_probe[0] < 0.005)) return error.SkyLutSlopeDiscontinuity;
     @import("core").log.write(.info, .app, .{ .event = .atmosphere_lut_test_passed, .zenith_lux = lux });
 }
 
 fn recordProbe(ctx: rg.Context(ProbeBindings), pipeline: rhi.Pipeline) anyerror!void {
     const push: gpu.AtmospherePush = .{
         .transmittance = .{ .value = try rhi.bufferDeviceAddress(ctx.buffer(.lut, 0)) },
+        .sky = .{ .value = try rhi.bufferDeviceAddress(ctx.buffer(.sky, 0)) },
         .environment = .{ .value = try rhi.bufferDeviceAddress(ctx.buffer(.readback, 0)) },
     };
     try rhi.bindComputePipeline(ctx.cmd, pipeline);

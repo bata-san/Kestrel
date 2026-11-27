@@ -183,7 +183,7 @@ void generateSkyCube(uint3 id : SV_DispatchThreadID)
 {
     float3 direction = cubeDirection(id.z, (id.xy + 0.5) / cubeSize);
     atmosphere.cube[(id.z * cubeSize + id.y) * cubeSize + id.x] =
-        sampleTable(atmosphere.sky, skySize, skyCoordinate(direction, atmosphere.sun));
+        float4(sampleSky(atmosphere.sky, skyCoordinate(direction, atmosphere.sun)), 1);
 }
 
 groupshared float3 diffusePartial[32];
@@ -292,7 +292,7 @@ float4 drawSky(float4 pixel : SV_Position) : SV_Target
         return float4(0, 0, 0, 1);
     float2 uv = pixel.xy / float2(atmosphere.frame->viewport.width, atmosphere.frame->viewport.height);
     float3 ray = viewRay(atmosphere.frame, uv);
-    float3 color = sampleTable(atmosphere.sky, skySize, skyCoordinate(ray, atmosphere.sun)).rgb;
+    float3 color = sampleSky(atmosphere.sky, skyCoordinate(ray, atmosphere.sun));
     if (dot(ray, atmosphere.sun) >= sunDiskCos)
         color += towardSun(groundRadius + atmosphere.altitude, ray.y) * sunLux / (sunSolidAngle * hdrUnit);
     return float4(min(color, 65504), 1);
@@ -309,4 +309,23 @@ void probeAtmosphere()
     atmosphere.environment[1] = float4(towardSun(r, 0), 0);
     atmosphere.environment[2] = float4(towardSun(r, -0.1) * sunLux, 0);
     atmosphere.environment[3] = float4(towardSun(r, 1) * sunLux, 0);
+    // Compare the one-sided radiance slopes at each sky-side texel center.
+    // The finite difference stays inside one cell and bypasses HDR and post.
+    const float3 luma = float3(0.2126, 0.7152, 0.0722);
+    const float epsilon = 1.0 / 64;
+    float4 result = 0;
+    for (uint x = 0; x < skySize.x; x += 24)
+    {
+        for (uint y = skySize.y / 2 + 2; y < skySize.y - 2; ++y)
+        {
+            float2 uv = (float2(x, y) + 0.5) / skySize;
+            float2 dy = float2(0, epsilon / skySize.y);
+            float a = dot(sampleSky(atmosphere.sky, uv - dy), luma);
+            float b = dot(sampleSky(atmosphere.sky, uv), luma);
+            float c = dot(sampleSky(atmosphere.sky, uv + dy), luma);
+            float jump = abs((c - b) - (b - a)) / (epsilon * max(0.0001, b));
+            if (jump > result.x) result = float4(jump, x, y, b);
+        }
+    }
+    atmosphere.environment[4] = result;
 }

@@ -118,7 +118,7 @@ float4 toneFragment(float4 pixel : SV_Position) : SV_Target
     }
     else if (tone.debug_view == 12)
     {
-        color = sampleTable(tone.sky, skySize, float2(uv.x, 1 - uv.y)).rgb;
+        color = sampleSky(tone.sky, float2(uv.x, 1 - uv.y));
         color = agx(color * hdrUnit * exp2(-tone.ev100 + tone.compensation) / 1.2);
     }
     else if (tone.debug_view == 0 || tone.debug_view == 7)
