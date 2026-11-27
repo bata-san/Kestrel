@@ -40,5 +40,5 @@
 
 ## 進め方と納品
 
-- 作業はこの worktree のブランチで行い、**区切りごとにコミットしてよい**(プッシュはしない。統合はオーケストレーターが行う)。コミットメッセージの末尾に `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` を付ける。
+- 作業はこの worktree のブランチで行い、**区切りごとにコミットしてよい**(プッシュはしない。統合はオーケストレーターが行う)。コミットメッセージに `Co-Authored-By` 行は付けない。
 - 完了時に `zig build`、`zig build test`、`zig build bench-ecs -Doptimize=ReleaseFast` を通し、報告を `tasks/claude/C1-report.md` に保存してコミットする。報告には、変更ファイル一覧、テスト結果、ベンチの表、座標規約の要約、設計から外れた判断を書く。

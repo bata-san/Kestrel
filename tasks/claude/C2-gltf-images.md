@@ -39,5 +39,5 @@ R0 で Codex が Sponza 級の glTF シーンを GPU に載せて描くための
 
 ## 進め方と納品
 
-- 作業はこの worktree のブランチで行い、**区切りごとにコミットしてよい**(プッシュはしない。統合はオーケストレーターが行う)。コミットメッセージの末尾に `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` を付ける。
+- 作業はこの worktree のブランチで行い、**区切りごとにコミットしてよい**(プッシュはしない。統合はオーケストレーターが行う)。コミットメッセージに `Co-Authored-By` 行は付けない。
 - 完了時に `zig build`、`zig build test`、`zig fmt --check src build.zig` を通し、報告を `tasks/claude/C2-report.md` に保存してコミットする。報告には、変更ファイル一覧、テスト結果、`gltf-info` の出力(Sponza・DamagedHelmet)、取り込んだ C コードとライセンス、アセットのライセンス表、設計から外れた判断、R0 後半(GPU 側)への申し送り(データ形式、色空間、座標規約、インスタンスの持ち方)を書く。
