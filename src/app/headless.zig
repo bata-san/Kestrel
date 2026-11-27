@@ -1,14 +1,11 @@
 const std = @import("std");
 const rhi = @import("rhi");
+const renderer = @import("renderer");
+const log = @import("core").log;
 
 pub const extent: rhi.Extent2D = .{ .width = 256, .height = 256 };
 pub const pixel_count = extent.width * extent.height;
 pub const pixel_size = 4;
-const clear = [4]f32{ 1, 128.0 / 255.0, 0, 1 };
-const color_write: rhi.Scope = .{ .stages = rhi.Stage.color_output, .access = rhi.Access.color_write };
-const copy_read: rhi.Scope = .{ .stages = rhi.Stage.copy, .access = rhi.Access.transfer_read };
-const copy_write: rhi.Scope = .{ .stages = rhi.Stage.copy, .access = rhi.Access.transfer_write };
-const host_read: rhi.Scope = .{ .stages = rhi.Stage.host, .access = rhi.Access.host_read };
 
 const Target = extern struct {
     texture: rhi.Texture,
@@ -33,21 +30,18 @@ const Target = extern struct {
         try rhi.destroyTexture(self.texture);
     }
 
-    fn draw(self: *Target, waits: []const rhi.SubmitWait) !u64 {
+    fn draw(self: *Target, pass: renderer.TrianglePass, waits: []const rhi.SubmitWait) !u64 {
         try rhi.beginFrame();
         defer rhi.endFrame();
         const cmd = try rhi.beginCommands(.graphics, 0);
-        try rhi.beginLabel(cmd, "Offscreen clear");
-        try rhi.pipelineBarrier(cmd, &.{}, &.{}, &.{.{
-            .texture = self.texture,
-            .src = if (self.rendered) color_write else .{},
-            .dst = color_write,
-            .old_layout = if (self.rendered) .color_attachment else .undefined,
-            .new_layout = .color_attachment,
-        }});
-        try rhi.beginRendering(cmd, extent, .{ .view = self.view, .layout = .color_attachment, .clear = clear });
-        try rhi.endRendering(cmd);
-        try rhi.endLabel(cmd);
+        try pass.record(
+            cmd,
+            extent,
+            self.texture,
+            self.view,
+            if (self.rendered) .color_attachment else .undefined,
+            if (self.rendered) renderer.color_write else .{},
+        );
         try rhi.endCommands(cmd);
         const value = try rhi.submit(.graphics, &.{cmd}, waits);
         self.rendered = true;
@@ -58,33 +52,19 @@ const Target = extern struct {
         try rhi.beginFrame();
         defer rhi.endFrame();
         const cmd = try rhi.beginCommands(.graphics, 0);
-        try rhi.beginLabel(cmd, "Offscreen readback");
-        try rhi.pipelineBarrier(cmd, &.{}, &.{}, &.{.{
-            .texture = self.texture,
-            .src = color_write,
-            .dst = copy_read,
-            .old_layout = .color_attachment,
-            .new_layout = .transfer_src,
-        }});
-        try rhi.copyTextureToBuffer(cmd, self.texture, .transfer_src, staging, extent);
-        try rhi.pipelineBarrier(cmd, &.{}, &.{.{
-            .buffer = staging,
-            .src = copy_write,
-            .dst = host_read,
-        }}, &.{});
-        try rhi.endLabel(cmd);
+        try renderer.recordReadback(cmd, self.texture, staging, extent, false);
         try rhi.endCommands(cmd);
         return rhi.submit(.graphics, &.{cmd}, &.{});
     }
 };
 
-pub const ClearPass = struct {
+pub const Offscreen = struct {
     targets: [rhi.frames_in_flight]Target,
     next: u32 = 0,
     last: ?u32 = null,
 
-    pub fn init() !ClearPass {
-        var pass: ClearPass = undefined;
+    pub fn init() !Offscreen {
+        var pass: Offscreen = undefined;
         pass.next = 0;
         pass.last = null;
         var initialized: usize = 0;
@@ -97,14 +77,14 @@ pub const ClearPass = struct {
         return pass;
     }
 
-    pub fn draw(self: *ClearPass) !void {
-        _ = try self.targets[self.next].draw(&.{});
+    pub fn draw(self: *Offscreen, pass: renderer.TrianglePass) !void {
+        _ = try self.targets[self.next].draw(pass, &.{});
         self.last = self.next;
         self.next = (self.next + 1) % rhi.frames_in_flight;
     }
 
     /// Capture once after drawing is finished, leaving the last target in transfer layout.
-    pub fn readback(self: *const ClearPass, pixels: []u8) !void {
+    pub fn readback(self: *const Offscreen, pixels: []u8) !void {
         if (pixels.len != pixel_count * pixel_size) return error.InvalidReadbackSize;
         const target = self.targets[self.last orelse return error.NoScreenshotFrame];
         const staging = try rhi.createBuffer(.{
@@ -120,30 +100,30 @@ pub const ClearPass = struct {
         try rhi.destroyBuffer(staging);
     }
 
-    pub fn retire(self: ClearPass) !void {
+    pub fn retire(self: Offscreen) !void {
         for (self.targets) |target| try target.retire();
     }
 };
 
-pub fn verifyPixels(pixels: []const u8) !void {
-    for (0..pixel_count) |index| {
-        const pixel = pixels[index * pixel_size ..][0..pixel_size];
-        if (!std.mem.eql(u8, pixel, &.{ 255, 128, 0, 255 })) {
-            @import("core").log.write(.err, .app, .{
-                .event = .unexpected_clear_pixel,
-                .x = index % extent.width,
-                .y = index / extent.width,
-                .red = pixel[0],
-                .green = pixel[1],
-                .blue = pixel[2],
-                .alpha = pixel[3],
-            });
-            return error.UnexpectedClearPixel;
+pub fn verifyPixels(pixels: []const u8) ![64]u8 {
+    const Point = struct { x: u32, y: u32, rgba: [4]u8 };
+    for ([_]Point{
+        .{ .x = 128, .y = 128, .rgba = .{ 255, 128, 0, 255 } },
+        .{ .x = 32, .y = 32, .rgba = .{ 0, 0, 0, 255 } },
+    }) |point| {
+        const offset = (point.y * extent.width + point.x) * pixel_size;
+        const actual = pixels[offset..][0..pixel_size];
+        if (!std.mem.eql(u8, actual, &point.rgba)) {
+            log.write(.err, .app, .{ .event = .unexpected_triangle_pixel, .x = point.x, .y = point.y, .expected_rgba = std.mem.readInt(u32, &point.rgba, .big), .actual_rgba = std.mem.readInt(u32, actual, .big) });
+            return error.UnexpectedTrianglePixel;
         }
     }
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(pixels, &digest, .{});
+    return std.fmt.bytesToHex(digest, .lower);
 }
 
-pub fn verifyDeferredDestruction() !void {
+pub fn verifyDeferredDestruction(pass: renderer.TrianglePass) !void {
     try rhi.waitIdle();
     if (try rhi.collectDestructions() != 0) return error.CompletedObjectsNotDestroyed;
     const addressable = try rhi.createBuffer(.{
@@ -160,7 +140,7 @@ pub fn verifyDeferredDestruction() !void {
     // Release the queue before app teardown, including on a failed assertion.
     errdefer if (blocked) rhi.signalSemaphore(gate, 1) catch {};
     var target = try Target.init("GPU test pending color target");
-    const pending = try target.draw(&.{.{ .semaphore = gate, .value = 1 }});
+    const pending = try target.draw(pass, &.{.{ .semaphore = gate, .value = 1 }});
     blocked = true;
     try target.retire();
     if (try rhi.collectDestructions() != 2) return error.UnexpectedPendingDestructionCount;

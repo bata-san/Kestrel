@@ -14,6 +14,7 @@ const modules = [_]struct { name: []const u8, path: []const u8 }{
     .{ .name = "platform", .path = "src/platform/root.zig" },
     .{ .name = "core", .path = "src/core/root.zig" },
     .{ .name = "rhi", .path = "src/rhi/root.zig" },
+    .{ .name = "renderer", .path = "src/renderer/root.zig" },
     .{ .name = "app", .path = "src/app/main.zig" },
 };
 
@@ -27,6 +28,10 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run all module unit tests");
     const build_options = b.addOptions();
     build_options.addOption(bool, "tracy", b.option(bool, "tracy", "Reserve the Tracy backend switch") orelse false);
+    const update_golden = b.option(bool, "update-golden", "Update the triangle golden hash during gpu-test") orelse false;
+    const app_options = b.addOptions();
+    app_options.addOption(bool, "update_golden", update_golden);
+    const shader_step = b.step("shaders", "Compile and validate triangle SPIR-V");
     const vulkan_options = b.addOptions();
     vulkan_options.addOption(bool, "vk_validation", b.option(bool, "vk-validation", "Enable Vulkan validation") orelse (optimize == .Debug));
 
@@ -61,9 +66,17 @@ pub fn build(b: *std.Build) void {
             module.addImport("vulkan_c", vulkan_c);
             module.addOptions("build_options", vulkan_options);
         }
+        if (std.mem.eql(u8, entry.name, "renderer")) addShaders(b, module, shader_step);
+        if (std.mem.eql(u8, entry.name, "app")) {
+            module.addOptions("app_options", app_options);
+            if (!update_golden)
+                module.addAnonymousImport("triangle_golden", .{ .root_source_file = b.path("tests/golden/triangle_256.hash") });
+        }
         built_modules[index] = module;
 
         const unit_tests = b.addTest(.{ .name = entry.name, .root_module = module });
+        if (std.mem.eql(u8, entry.name, "renderer") or std.mem.eql(u8, entry.name, "app"))
+            unit_tests.step.dependOn(shader_step);
         test_step.dependOn(&b.addRunArtifact(unit_tests).step);
     }
 
@@ -71,6 +84,7 @@ pub fn build(b: *std.Build) void {
         .name = "kestrel",
         .root_module = built_modules[modules.len - 1],
     });
+    executable.step.dependOn(shader_step);
     b.installArtifact(executable);
 
     const run_step = b.step("run", "Run Kestrel");
@@ -85,8 +99,19 @@ pub fn build(b: *std.Build) void {
 
     const gpu_test = b.addRunArtifact(executable);
     gpu_test.addArgs(&.{ "--headless", "--frames", "5", "--gpu-test" });
+    gpu_test.setCwd(b.path("."));
     gpu_test.setEnvironmentVariable("VK_LAYER_GPUAV_ENABLE", "true");
-    b.step("gpu-test", "Verify headless rendering and deferred destruction on a GPU").dependOn(&gpu_test.step);
+    b.step("gpu-test", "Verify the triangle golden image and deferred destruction on a GPU").dependOn(&gpu_test.step);
+
+    const smoke_gpu = b.step("smoke-gpu", "Verify 300 windowed and 300 headless frames with Vulkan validation");
+    const windowed_gpu = b.addRunArtifact(executable);
+    windowed_gpu.setCwd(b.path("."));
+    windowed_gpu.addArgs(&.{ "--smoke-gpu", "--frames", "300", "--check-zero-alloc", "--metrics-out", "zig-out/metrics-gpu", "--screenshot", "zig-out/triangle.png" });
+    const headless_gpu = b.addRunArtifact(executable);
+    headless_gpu.setCwd(b.path("."));
+    headless_gpu.addArgs(&.{ "--smoke-gpu", "--headless", "--frames", "300", "--check-zero-alloc", "--metrics-out", "zig-out/metrics-gpu-headless", "--screenshot", "zig-out/triangle-headless.png" });
+    headless_gpu.step.dependOn(&windowed_gpu.step);
+    smoke_gpu.dependOn(&headless_gpu.step);
 
     const bench_jobs_module = b.createModule(.{
         .root_source_file = b.path("src/core/jobs/bench.zig"),
@@ -101,4 +126,40 @@ pub fn build(b: *std.Build) void {
     });
     const bench_jobs_step = b.step("bench-jobs", "Run job system parallelFor benchmark");
     bench_jobs_step.dependOn(&b.addRunArtifact(bench_jobs_exe).step);
+}
+
+fn sdkTool(b: *std.Build, name: []const u8) ?[]const u8 {
+    const sdk = b.graph.environ_map.get("VULKAN_SDK") orelse "";
+    if (sdk.len != 0) {
+        const path = b.pathJoin(&.{ sdk, "Bin", b.fmt("{s}.exe", .{name}) });
+        if (!std.fs.path.isAbsolute(path)) return null;
+        std.Io.Dir.accessAbsolute(b.graph.io, path, .{}) catch return null;
+        return path;
+    }
+    return b.findProgram(&.{ b.fmt("{s}.exe", .{name}), name }, &.{}) catch null;
+}
+
+fn addShaders(b: *std.Build, renderer: *std.Build.Module, step: *std.Build.Step) void {
+    const slang = sdkTool(b, "slangc") orelse {
+        step.dependOn(&b.addFail("slangc was not found. Set VULKAN_SDK to an installed Vulkan SDK or, if unset, put slangc on PATH.").step);
+        return;
+    };
+    const validator = sdkTool(b, "spirv-val") orelse {
+        step.dependOn(&b.addFail("spirv-val was not found. Set VULKAN_SDK to an installed Vulkan SDK or, if unset, put spirv-val on PATH.").step);
+        return;
+    };
+    const stages = [_]struct { stage: []const u8, entry: []const u8 }{
+        .{ .stage = "vertex", .entry = "vertexMain" },
+        .{ .stage = "fragment", .entry = "fragmentMain" },
+    };
+    for (stages) |stage| {
+        const compile = b.addSystemCommand(&.{slang});
+        compile.addFileArg(b.path("shaders/triangle.slang"));
+        compile.addArgs(&.{ "-target", "spirv", "-profile", "spirv_1_5", "-stage", stage.stage, "-entry", stage.entry, "-o" });
+        const spirv = compile.addOutputFileArg(b.fmt("triangle.{s}.spv", .{stage.stage}));
+        const validate = b.addSystemCommand(&.{ validator, "--target-env", "vulkan1.3" });
+        validate.addFileArg(spirv);
+        step.dependOn(&validate.step);
+        renderer.addAnonymousImport(stage.stage, .{ .root_source_file = spirv });
+    }
 }

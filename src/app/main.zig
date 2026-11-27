@@ -2,12 +2,16 @@ const std = @import("std");
 const platform = @import("platform");
 const core = @import("core");
 const rhi = @import("rhi");
+const renderer = @import("renderer");
+const app_options = @import("app_options");
+const windowed = @import("windowed.zig");
 const headless = @import("headless.zig");
 const png = @import("png.zig");
 const log = core.log;
 const profiler = core.profiler;
 const ns_per_second: u64 = 1_000_000_000;
 const max_sim_steps: u32 = 8;
+const golden_path = "tests/golden/triangle_256.hash";
 
 const Options = struct {
     headless: bool = false,
@@ -16,6 +20,8 @@ const Options = struct {
     gpu_info: ?[]const u8 = null,
     screenshot: ?[]const u8 = null,
     gpu_test: bool = false,
+    smoke_gpu: bool = false,
+    present_mode: rhi.PresentMode = .fifo,
     check_zero_alloc: bool = false,
     sim_hz: u32 = 120,
     fps_cap: ?u32 = null,
@@ -52,6 +58,11 @@ fn parseOptions(iter: *std.process.Args.Iterator) !Options {
             opts.screenshot = value;
         } else if (std.mem.eql(u8, arg, "--gpu-test")) {
             opts.gpu_test = true;
+        } else if (std.mem.eql(u8, arg, "--smoke-gpu")) {
+            opts.smoke_gpu = true;
+        } else if (std.mem.eql(u8, arg, "--present-mode")) {
+            const value = iter.next() orelse return error.MissingPresentMode;
+            opts.present_mode = std.meta.stringToEnum(rhi.PresentMode, value) orelse return error.InvalidPresentMode;
         } else if (std.mem.eql(u8, arg, "--check-zero-alloc")) {
             opts.check_zero_alloc = true;
         } else if (std.mem.eql(u8, arg, "--sim-hz")) {
@@ -65,11 +76,13 @@ fn parseOptions(iter: *std.process.Args.Iterator) !Options {
             return error.UnknownArgument;
         }
     }
-    if (opts.screenshot != null or opts.gpu_test) {
-        if (!opts.headless or opts.gpu_info != null) return error.HeadlessRenderingRequired;
+    if (opts.gpu_test and !opts.headless) return error.HeadlessRenderingRequired;
+    if (opts.screenshot != null or opts.gpu_test or opts.smoke_gpu) {
+        if (opts.gpu_info != null) return error.RenderingRequired;
         if (opts.frames == 0) return error.NoScreenshotFrame;
     }
-    if (opts.gpu_test and !rhi.validation_enabled) return error.GpuTestRequiresValidation;
+    if ((opts.gpu_test or opts.smoke_gpu) and !rhi.validation_enabled) return error.GpuTestRequiresValidation;
+    if (opts.smoke_gpu and opts.frames == null) return error.MissingFrameCount;
     return opts;
 }
 
@@ -86,23 +99,38 @@ fn run(args: std.process.Args) !u8 {
         log.write(.err, .app, .{
             .event = .invalid_arguments,
             .reason = err,
-            .usage = "kestrel [--gpu-info PATH] [--headless] [--frames N] [--metrics-out DIR] [--screenshot PATH] [--check-zero-alloc] [--sim-hz N] [--fps-cap N]",
+            .usage = "kestrel [--gpu-info PATH] [--headless] [--frames N] [--metrics-out DIR] [--screenshot PATH] [--present-mode mailbox|immediate|fifo] [--check-zero-alloc] [--sim-hz N] [--fps-cap N]",
         });
         return 1;
     };
 
-    const gpu = try rhi.init(!opts.headless and opts.gpu_info == null);
+    const window: ?platform.window.Window = if (opts.headless or opts.gpu_info != null) null else try platform.window.Window.create(.{
+        .title = std.unicode.utf8ToUtf16LeStringLiteral("Kestrel"),
+        .client_size = .{ .width = 1280, .height = 720 },
+    });
+    defer if (window) |win| win.destroy();
+    const gpu = try rhi.init(if (window) |win| win.nativeHandle() else null);
+    var golden_update: ?[64]u8 = null;
     const run_result = result: {
         defer rhi.deinit();
         if (opts.gpu_info) |path| break :result writeGpuInfo(path, gpu);
-        break :result runFrames(opts, &counting);
+        if ((opts.gpu_test or opts.smoke_gpu) and !rhi.synchronizationValidationEnabled())
+            break :result error.SynchronizationValidationUnavailable;
+        break :result runFrames(opts, window, &counting, &golden_update);
     };
     const counts = rhi.validationCounts();
     log.write(.info, .vulkan, .{ .event = .validation_summary, .errors = counts.errors, .warnings = counts.warnings, .info = counts.info });
     const status = try run_result;
-    if (counts.errors != 0 or (opts.gpu_test and counts.warnings != 0)) return 1;
-    if (opts.gpu_test and status == 0)
+    if (counts.errors != 0 or ((opts.gpu_test or opts.smoke_gpu) and counts.warnings != 0)) return 1;
+    if (opts.gpu_test and status == 0) {
+        if (golden_update) |hash| {
+            const file = try platform.file.File.create(golden_path);
+            defer file.close();
+            try file.writeAll(&hash);
+            try file.writeAll("\n");
+        }
         log.write(.info, .app, .{ .event = .gpu_test_passed, .pixels = headless.pixel_count });
+    }
     return status;
 }
 
@@ -117,7 +145,7 @@ fn writeGpuInfo(path: []const u8, gpu: rhi.GpuInfo) !u8 {
     return 0;
 }
 
-fn runFrames(opts: Options, counting: *core.memory.CountingAllocator) !u8 {
+fn runFrames(opts: Options, window: ?platform.window.Window, counting: *core.memory.CountingAllocator, golden_update: *?[64]u8) !u8 {
     const allocator = counting.allocator();
     var frame_arena = try core.memory.Arena.init(null);
     defer frame_arena.deinit() catch |err| {
@@ -125,13 +153,11 @@ fn runFrames(opts: Options, counting: *core.memory.CountingAllocator) !u8 {
     };
     var metrics = try core.metrics.Metrics.init(allocator, core.metrics.default_capacity);
     defer metrics.deinit(allocator);
-    const window: ?platform.window.Window = if (opts.headless) null else try platform.window.Window.create(.{
-        .title = std.unicode.utf8ToUtf16LeStringLiteral("Kestrel"),
-        .client_size = .{ .width = 1280, .height = 720 },
-    });
-    defer if (window) |win| win.destroy();
-
-    var clear_pass: ?headless.ClearPass = if (opts.headless) try .init() else null;
+    const format = if (opts.headless) .rgba8_unorm else try rhi.swapchainFormat();
+    const pass = try renderer.TrianglePass.init(format);
+    var offscreen: ?headless.Offscreen = if (opts.headless) try .init() else null;
+    var on_screen: windowed.Windowed = .{};
+    if (window) |win| _ = try on_screen.configure(win.clientSize(), opts.present_mode, opts.screenshot != null);
     const fps_cap = opts.fps_cap orelse if (opts.headless) @as(u32, 0) else 250;
     const frame_budget_ns = if (fps_cap == 0) 0 else (ns_per_second + fps_cap - 1) / fps_cap;
     if (frame_budget_ns != 0) platform.time.initSleep();
@@ -143,6 +169,7 @@ fn runFrames(opts: Options, counting: *core.memory.CountingAllocator) !u8 {
     var remainder: u64 = 0;
     var previous_start: ?platform.time.Ticks = null;
     var status: u8 = 0;
+    var drawn: u64 = 0;
     while (metrics.frame_count != frame_limit) {
         const allocations_before = counting.allocationCount();
         const start = platform.time.now();
@@ -167,7 +194,14 @@ fn runFrames(opts: Options, counting: *core.memory.CountingAllocator) !u8 {
             {
                 const render_zone = profiler.zone("Render");
                 defer render_zone.end();
-                if (clear_pass) |*pass| try pass.draw() else render(step.alpha);
+                if (offscreen) |*target| {
+                    try target.draw(pass);
+                    drawn += 1;
+                } else {
+                    if (try on_screen.configure(window.?.clientSize(), opts.present_mode, opts.screenshot != null)) |extent| {
+                        if (try on_screen.draw(pass, extent)) drawn += 1;
+                    }
+                }
             }
 
             if (frame_budget_ns != 0) {
@@ -191,17 +225,36 @@ fn runFrames(opts: Options, counting: *core.memory.CountingAllocator) !u8 {
         }
         if (closing) break;
     }
-    if (clear_pass) |*pass| {
+    if (opts.smoke_gpu and drawn != opts.frames.?) {
+        log.write(.err, .app, .{ .event = .incomplete_gpu_smoke, .expected = opts.frames.?, .rendered = drawn });
+        return error.IncompleteGpuSmoke;
+    }
+    if (offscreen) |*target| {
         if (opts.screenshot != null or opts.gpu_test) {
             const pixels = try allocator.alloc(u8, headless.pixel_count * headless.pixel_size);
             defer allocator.free(pixels);
-            try pass.readback(pixels);
-            if (opts.gpu_test) try headless.verifyPixels(pixels);
+            try target.readback(pixels);
+            if (opts.gpu_test) {
+                const hash = try headless.verifyPixels(pixels);
+                if (app_options.update_golden) {
+                    golden_update.* = hash;
+                } else {
+                    const expected = std.mem.trim(u8, @embedFile("triangle_golden"), " \t\r\n");
+                    if (!std.mem.eql(u8, &hash, expected)) {
+                        log.write(.err, .app, .{ .event = .triangle_hash_mismatch, .expected = expected, .actual = &hash });
+                        return error.TriangleHashMismatch;
+                    }
+                }
+            }
             if (opts.screenshot) |path| try png.write(path, headless.extent.width, headless.extent.height, pixels);
         }
-        try pass.retire();
-        if (opts.gpu_test) try headless.verifyDeferredDestruction();
+        try target.retire();
+        if (opts.gpu_test) try headless.verifyDeferredDestruction(pass);
+    } else {
+        if (opts.screenshot) |path| try on_screen.writeScreenshot(allocator, path, format);
+        try on_screen.retire();
     }
+    try pass.retire();
     if (opts.metrics_out) |dir| try metrics.writeOutput(dir, opts.headless);
     log.write(.info, .app, .{ .event = .shutdown, .frames = metrics.frame_count });
     return status;
@@ -226,7 +279,6 @@ fn advanceSimulation(remainder: u64, elapsed_ns: u64, hz: u32) SimulationStep {
 }
 
 fn simulate(_: f64) void {}
-fn render(_: f64) void {}
 
 test "fixed step carries fractions and discards excess whole steps" {
     const testing = std.testing;

@@ -1,0 +1,17 @@
+static const float2 positions[3] = {
+    float2(-0.5, 0.5),
+    float2(0.5, 0.5),
+    float2(0.0, -0.5),
+};
+
+[shader("vertex")]
+float4 vertexMain(uint vertex : SV_VertexID) : SV_Position
+{
+    return float4(positions[vertex], 0.0, 1.0);
+}
+
+[shader("fragment")]
+float4 fragmentMain() : SV_Target
+{
+    return float4(1.0, 128.0 / 255.0, 0.0, 1.0);
+}

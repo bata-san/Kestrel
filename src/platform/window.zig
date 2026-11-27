@@ -43,6 +43,7 @@ extern "user32" fn ShowWindow(window: Hwnd, command: i32) callconv(.winapi) i32;
 extern "user32" fn GetDpiForWindow(window: Hwnd) callconv(.winapi) u32;
 extern "user32" fn AdjustWindowRectExForDpi(rect: *Rect, style: u32, has_menu: i32, ex_style: u32, dpi: u32) callconv(.winapi) i32;
 extern "user32" fn SetWindowPos(window: Hwnd, after: ?Hwnd, x: i32, y: i32, width: i32, height: i32, flags: u32) callconv(.winapi) i32;
+extern "user32" fn IsIconic(window: Hwnd) callconv(.winapi) i32;
 extern "user32" fn GetClientRect(window: Hwnd, rect: *Rect) callconv(.winapi) i32;
 extern "user32" fn GetWindowLongPtrW(window: Hwnd, index: i32) callconv(.winapi) isize;
 extern "user32" fn SetWindowLongPtrW(window: Hwnd, index: i32, value: isize) callconv(.winapi) isize;
@@ -154,7 +155,7 @@ pub const Window = struct {
 
     pub fn clientSize(self: Window) ClientSize {
         var rect: Rect = undefined;
-        if (GetClientRect(self.hwnd, &rect) == 0) return .{ .width = 0, .height = 0 };
+        if (IsIconic(self.hwnd) != 0 or GetClientRect(self.hwnd, &rect) == 0) return .{ .width = 0, .height = 0 };
         return .{ .width = @intCast(rect.right), .height = @intCast(rect.bottom) };
     }
 

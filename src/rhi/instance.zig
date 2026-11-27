@@ -34,6 +34,7 @@ pub const Instance = struct {
     dispatch: loader.Instance.Type,
     messenger: vk.VkDebugUtilsMessengerEXT = null,
     debug_utils: bool,
+    sync_validation: bool,
 
     pub fn create(
         dll: loader.Loader,
@@ -76,6 +77,13 @@ pub const Instance = struct {
             .settingCount = 1,
             .pSettings = &setting,
         };
+        const sync_feature: vk.VkValidationFeatureEnableEXT = vk.VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT;
+        var features: vk.VkValidationFeaturesEXT = .{
+            .sType = vk.VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT,
+            .enabledValidationFeatureCount = 1,
+            .pEnabledValidationFeatures = &sync_feature,
+        };
+        var sync_validation = false;
         var next: ?*const anyopaque = null;
         const layers = [_][*:0]const u8{validation_layer};
         if (validation) |counters| {
@@ -104,9 +112,18 @@ pub const Instance = struct {
                 count += 1;
                 settings.pNext = next;
                 next = &settings;
+                sync_validation = true;
+            } else if (hasExtension(layer_extensions, vk.VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME)) {
+                enabled[count] = vk.VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME;
+                count += 1;
+                features.pNext = next;
+                next = &features;
+                sync_validation = true;
+            }
+            if (sync_validation) {
                 log.write(.info, .vulkan, .{ .event = .synchronization_validation_enabled });
             } else {
-                log.write(.warn, .vulkan, .{ .event = .synchronization_validation_unavailable, .reason = "The validation layer does not expose VK_EXT_layer_settings" });
+                log.write(.warn, .vulkan, .{ .event = .synchronization_validation_unavailable });
             }
         }
 
@@ -133,9 +150,9 @@ pub const Instance = struct {
         try loader.check(dll.global.vkCreateInstance(&info, null, &handle), "vkCreateInstance");
         const destroy_instance = try loader.require("vkDestroyInstance", dll.resolve, handle);
         errdefer destroy_instance(handle, null);
-        const dispatch = try loader.Instance.load(dll.resolve, handle, validation != null);
+        const dispatch = try loader.Instance.load(dll.resolve, handle, validation != null, windowed);
 
-        var instance: Instance = .{ .handle = handle, .dispatch = dispatch, .debug_utils = debug_utils };
+        var instance: Instance = .{ .handle = handle, .dispatch = dispatch, .debug_utils = debug_utils, .sync_validation = sync_validation };
         if (validation != null) {
             const create_messenger = dispatch.vkCreateDebugUtilsMessengerEXT orelse return error.VulkanFunctionUnavailable;
             if (dispatch.vkDestroyDebugUtilsMessengerEXT == null) return error.VulkanFunctionUnavailable;
