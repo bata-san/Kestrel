@@ -1,0 +1,25 @@
+name: T17 runner probe
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+permissions: {}
+jobs:
+  probe:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/m4a-wide-bvh'
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 3
+    steps:
+      - name: Check runner and Zig
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Host "Runner OS: $env:RUNNER_OS"
+          Write-Host "Runner architecture: $env:RUNNER_ARCH"
+          $zig = Get-Command zig -ErrorAction SilentlyContinue
+          if (-not $zig) { throw 'Zig is not on the runner PATH; 0.16.0 is required.' }
+          $version = (& zig version).Trim()
+          Write-Host "Zig version: $version"
+          if ($LASTEXITCODE -ne 0 -or $version -ne '0.16.0') { throw 'Zig 0.16.0 is required.' }
+          Write-Host "slangc on PATH: $([bool](Get-Command slangc -ErrorAction SilentlyContinue))"
+          Write-Host "spirv-val on PATH: $([bool](Get-Command spirv-val -ErrorAction SilentlyContinue))"
