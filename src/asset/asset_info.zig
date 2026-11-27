@@ -7,6 +7,7 @@
 //!   --search-dir <dir>   FBX texture search directory (repeatable)
 //!   --max-size <n>       largest texture side (default 2048, 0 = no limit)
 //!   --no-images, --no-mips, --single-thread
+//!   --bc-quality         compress each mip 0 on one thread and report PSNR and speed
 //!   --materials          list every material's texture slots and factors
 //!   --dump-fbx           print the raw ufbx view of an FBX file instead of loading it
 
@@ -41,7 +42,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
 
 const usage_text =
     \\usage: asset-info <scene.fbx|.gltf|.glb>... [--compress bc|none] [--cache-dir <dir>]
-    \\       [--search-dir <dir>]... [--max-size <n>] [--no-images] [--no-mips] [--single-thread] [--materials] [--dump-fbx]
+    \\       [--search-dir <dir>]... [--max-size <n>] [--no-images] [--no-mips] [--single-thread] [--materials] [--bc-quality] [--dump-fbx]
     \\
 ;
 
@@ -56,11 +57,14 @@ fn run(args: std.process.Args) !u8 {
     var options: asset.SceneOptions = .{};
     var dump_fbx = false;
     var list_materials = false;
+    var bc_quality = false;
     var single_thread = false;
     const a = arena.allocator();
     while (iter.next()) |arg| {
         if (std.mem.eql(u8, arg, "--dump-fbx")) {
             dump_fbx = true;
+        } else if (std.mem.eql(u8, arg, "--bc-quality")) {
+            bc_quality = true;
         } else if (std.mem.eql(u8, arg, "--materials")) {
             list_materials = true;
         } else if (std.mem.eql(u8, arg, "--no-images")) {
@@ -90,6 +94,8 @@ fn run(args: std.process.Args) !u8 {
     }
     if (paths.items.len == 0) return usage();
     options.texture_search_dirs = search_dirs.items;
+    // The quality check compresses the RGBA8 mip 0 itself.
+    if (bc_quality) options.compress = .none;
 
     if (dump_fbx) {
         for (paths.items) |file| {
@@ -117,6 +123,7 @@ fn run(args: std.process.Args) !u8 {
         total_ns += scene.stats.timings.total_ns;
         report(file, &scene, out_bytes, threads);
         if (list_materials) printMaterials(&scene);
+        if (bc_quality) try bcQuality(&arena, &scene);
         total.add(&scene);
     }
     if (paths.items.len > 1) {
@@ -221,6 +228,57 @@ fn printMaterials(scene: *const gltf.Scene) void {
             if (m.double_sided != 0) " double-sided" else "",
         });
     }
+}
+
+/// Compress every image's mip 0 on one thread (BC7, BC5 for normal maps), decode
+/// it back and report PSNR and encoder speed per image kind.
+fn bcQuality(arena: *Arena, scene: *const gltf.Scene) !void {
+    const bc = asset.image.bc;
+    const Acc = struct { images: u32 = 0, texels: u64 = 0, ns: u64 = 0, sq: f64 = 0, samples: f64 = 0, min_psnr: f64 = std.math.inf(f64) };
+    var acc = [_]Acc{ .{}, .{}, .{} };
+    for (scene.images) |img| {
+        const mip = scene.mips[img.first_mip];
+        const rgba = scene.pixels[@intCast(mip.offset)..][0..@intCast(mip.size)];
+        const format: bc.Format = if (img.kind == .normal) .bc5 else .bc7;
+        const channels: []const usize = if (img.kind == .normal) &.{ 0, 1 } else &.{ 0, 1, 2, 3 };
+        const mark = arena.mark();
+        defer arena.resetTo(mark);
+        const blocks = try arena.allocSlice(u8, @intCast(bc.levelBytes(mip.width, mip.height)));
+        const decoded = try arena.allocSlice(u8, rgba.len);
+        const start = platform.time.now();
+        bc.compressLevel(format, rgba, mip.width, mip.height, blocks, .{});
+        const ns = platform.time.ticksToNs(platform.time.now() - start);
+        try bc.decompressLevel(format, blocks, mip.width, mip.height, decoded);
+        var sq: f64 = 0;
+        var i: usize = 0;
+        while (i < rgba.len) : (i += 4) {
+            for (channels) |ch| {
+                const d = @as(f64, @floatFromInt(rgba[i + ch])) - @as(f64, @floatFromInt(decoded[i + ch]));
+                sq += d * d;
+            }
+        }
+        const samples: f64 = @floatFromInt(rgba.len / 4 * channels.len);
+        const a = &acc[@intFromEnum(img.kind)];
+        a.images += 1;
+        a.texels += @as(u64, mip.width) * mip.height;
+        a.ns += ns;
+        a.sq += sq;
+        a.samples += samples;
+        a.min_psnr = @min(a.min_psnr, psnrOf(sq / samples));
+    }
+    const names = [_][]const u8{ "sRGB color (BC7, RGBA)", "linear (BC7, RGBA)", "normal (BC5, RG)" };
+    for (acc, names) |a, name| {
+        if (a.images == 0) continue;
+        const seconds = @as(f64, @floatFromInt(a.ns)) / 1e9;
+        print("bc quality    {s}: {d} images, mip 0 PSNR {d:.2} dB (worst image {d:.2} dB), {d:.1} Mtexel/s on one thread\n", .{
+            name, a.images, psnrOf(a.sq / a.samples), a.min_psnr, @as(f64, @floatFromInt(a.texels)) / 1e6 / seconds,
+        });
+    }
+}
+
+fn psnrOf(mse: f64) f64 {
+    if (mse == 0) return std.math.inf(f64);
+    return 10.0 * std.math.log10(255.0 * 255.0 / mse);
 }
 
 fn usage() u8 {
