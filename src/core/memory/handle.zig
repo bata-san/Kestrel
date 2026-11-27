@@ -35,6 +35,11 @@ pub fn Handle(comptime Tag: type) type {
 /// The arena must keep the pool's storage live. Pass handles to their issuing
 /// pool, and keep pointers returned by get only while the corresponding slot is live.
 pub fn HandlePool(comptime T: type) type {
+    return TaggedHandlePool(T, T);
+}
+
+/// Use a separate tag when callers should see the identity without the payload type.
+pub fn TaggedHandlePool(comptime T: type, comptime Tag: type) type {
     return extern struct {
         values: [*]T,
         slots: [*]Slot,
@@ -42,7 +47,7 @@ pub fn HandlePool(comptime T: type) type {
         free_head: u32,
 
         const Self = @This();
-        pub const Id = Handle(T);
+        pub const Id = Handle(Tag);
 
         const max_capacity = @as(usize, 1) << index_bits;
         const no_slot = std.math.maxInt(u32);
@@ -100,6 +105,12 @@ pub fn HandlePool(comptime T: type) type {
                 self.free_head = id.index();
             }
             return true;
+        }
+
+        /// Visit occupied slots during teardown without reconstructing their handles.
+        pub fn liveAt(self: *Self, index: u32) ?*T {
+            if (index >= self.capacity or self.slots[index].next_free != occupied) return null;
+            return &self.values[index];
         }
 
         pub fn isValid(self: *const Self, id: Id) bool {

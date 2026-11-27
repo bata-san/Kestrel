@@ -10,6 +10,7 @@ pub const Device = struct {
     graphics: vk.VkQueue,
     compute: vk.VkQueue,
     transfer: vk.VkQueue,
+    memory: vk.VkPhysicalDeviceMemoryProperties,
 
     pub fn create(instance: Instance, physical: caps.PhysicalDevice) !Device {
         const priority: f32 = 1.0;
@@ -48,9 +49,12 @@ pub const Device = struct {
         const resolve = instance.dispatch.vkGetDeviceProcAddr;
         const destroy_device = try loader.require("vkDestroyDevice", resolve, handle);
         errdefer destroy_device(handle, null);
-        const dispatch = try loader.Device.load(resolve, handle, instance.messenger != null);
+        const dispatch = try loader.Device.load(resolve, handle, instance.debug_utils);
 
+        var memory: vk.VkPhysicalDeviceMemoryProperties = undefined;
+        instance.dispatch.vkGetPhysicalDeviceMemoryProperties(physical.handle, &memory);
         const device: Device = .{
+            .memory = memory,
             .handle = handle,
             .dispatch = dispatch,
             .graphics = try getQueue(dispatch, handle, families.graphics),

@@ -6,9 +6,72 @@ const Device = @import("device.zig").Device;
 const instance = @import("instance.zig");
 const Loader = @import("vk/loader.zig").Loader;
 
+const context = @import("context.zig");
+const objects = @import("objects.zig");
+const commands = @import("commands.zig");
+
 pub const Caps = caps.Caps;
 pub const Tier = caps.Tier;
 pub const ValidationCounts = instance.ValidationCounts;
+
+pub const Queue = context.Queue;
+pub const CommandBuffer = context.CommandBuffer;
+pub const SubmitWait = context.SubmitWait;
+pub const frames_in_flight = context.frames_in_flight;
+pub const recording_threads = context.recording_threads;
+pub const beginFrame = context.beginFrame;
+pub const endFrame = context.endFrame;
+pub const beginCommands = context.beginCommands;
+pub const endCommands = context.endCommands;
+pub const submit = context.submit;
+pub const waitIdle = context.waitIdle;
+pub const waitValue = context.waitValue;
+pub const collectDestructions = context.collectDestructions;
+
+pub const Buffer = objects.Buffer;
+pub const Texture = objects.Texture;
+pub const TextureView = objects.TextureView;
+pub const Semaphore = objects.Semaphore;
+pub const BufferDesc = objects.BufferDesc;
+pub const TextureDesc = objects.TextureDesc;
+pub const TextureViewDesc = objects.TextureViewDesc;
+pub const BufferUsage = objects.BufferUsage;
+pub const TextureUsage = objects.TextureUsage;
+pub const Format = objects.Format;
+pub const Memory = objects.Memory;
+pub const Aspect = objects.Aspect;
+pub const Subresources = objects.Subresources;
+pub const TextureType = objects.TextureType;
+pub const ViewType = objects.ViewType;
+pub const createBuffer = objects.createBuffer;
+pub const createTexture = objects.createTexture;
+pub const createTextureView = objects.createTextureView;
+pub const createSemaphore = objects.createSemaphore;
+pub const destroyBuffer = objects.destroyBuffer;
+pub const destroyTexture = objects.destroyTexture;
+pub const destroyTextureView = objects.destroyTextureView;
+pub const destroySemaphore = objects.destroySemaphore;
+pub const signalSemaphore = objects.signalSemaphore;
+pub const bufferDeviceAddress = objects.bufferDeviceAddress;
+pub const readBuffer = objects.readBuffer;
+
+pub const Stage = commands.Stage;
+pub const Access = commands.Access;
+pub const Layout = commands.Layout;
+pub const Scope = commands.Scope;
+pub const MemoryBarrier = commands.MemoryBarrier;
+pub const BufferBarrier = commands.BufferBarrier;
+pub const TextureBarrier = commands.TextureBarrier;
+pub const Extent2D = commands.Extent2D;
+pub const ColorTarget = commands.ColorTarget;
+pub const pipelineBarrier = commands.pipelineBarrier;
+pub const beginLabel = commands.beginLabel;
+pub const endLabel = commands.endLabel;
+pub const beginRendering = commands.beginRendering;
+pub const endRendering = commands.endRendering;
+pub const copyTextureToBuffer = commands.copyTextureToBuffer;
+
+pub const validation_enabled = build_options.vk_validation;
 
 pub const GpuInfo = struct {
     caps: Caps,
@@ -18,7 +81,6 @@ pub const GpuInfo = struct {
 const State = struct {
     dll: Loader,
     instance: instance.Instance,
-    device: Device,
 };
 
 var state: ?State = null;
@@ -39,7 +101,9 @@ pub fn init(windowed: bool) !GpuInfo {
     errdefer vk_instance.destroy();
     const physical = try caps.select(vk_instance.dispatch, vk_instance.handle, &scratch);
     const device = try Device.create(vk_instance, physical);
-    state = .{ .dll = dll, .instance = vk_instance, .device = device };
+    errdefer device.destroy();
+    context.current = try context.Context.init(device, physical.caps.queues);
+    state = .{ .dll = dll, .instance = vk_instance };
 
     const tier = caps.tier(physical.caps);
     core.log.write(.info, .vulkan, .{
@@ -54,7 +118,10 @@ pub fn init(windowed: bool) !GpuInfo {
 
 pub fn deinit() void {
     const current = state orelse return;
-    current.device.destroy();
+    const ctx = &context.current.?;
+    ctx.deinit();
+    ctx.device.destroy();
+    context.current = null;
     current.instance.destroy();
     current.dll.library.close();
     state = null;

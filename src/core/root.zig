@@ -7,6 +7,7 @@ pub const memory = struct {
     pub const CountingAllocator = counting.CountingAllocator;
     pub const Handle = handle.Handle;
     pub const HandlePool = handle.HandlePool;
+    pub const TaggedHandlePool = handle.TaggedHandlePool;
 };
 
 const arena = @import("memory/arena.zig");

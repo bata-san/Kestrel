@@ -84,7 +84,7 @@ pub fn build(b: *std.Build) void {
     smoke_step.dependOn(&smoke.step);
 
     const gpu_test = b.addRunArtifact(executable);
-    gpu_test.addArgs(&.{ "--headless", "--frames", "1" });
+    gpu_test.addArgs(&.{ "--headless", "--frames", "5", "--gpu-test" });
     gpu_test.setEnvironmentVariable("VK_LAYER_GPUAV_ENABLE", "true");
-    b.step("gpu-test", "Exercise Vulkan device startup and shutdown on a GPU").dependOn(&gpu_test.step);
+    b.step("gpu-test", "Verify headless rendering and deferred destruction on a GPU").dependOn(&gpu_test.step);
 }
