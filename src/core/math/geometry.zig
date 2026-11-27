@@ -179,15 +179,17 @@ pub const Frustum = extern struct {
         const r1 = view_proj.row(1);
         const r2 = view_proj.row(2);
         const r3 = view_proj.row(3);
-        return .{ .planes = .{
-            Plane.fromCoefficients(r3 + r0),
-            Plane.fromCoefficients(r3 - r0),
-            Plane.fromCoefficients(r3 + r1),
-            Plane.fromCoefficients(r3 - r1),
-            // Reversed-Z: z <= w is the near side, z >= 0 the far side.
-            Plane.fromCoefficients(r3 - r2),
-            Plane.fromCoefficients(r2),
-        } };
+        return .{
+            .planes = .{
+                Plane.fromCoefficients(r3 + r0),
+                Plane.fromCoefficients(r3 - r0),
+                Plane.fromCoefficients(r3 + r1),
+                Plane.fromCoefficients(r3 - r1),
+                // Reversed-Z: z <= w is the near side, z >= 0 the far side.
+                Plane.fromCoefficients(r3 - r2),
+                Plane.fromCoefficients(r2),
+            },
+        };
     }
 
     pub fn containsPoint(self: Frustum, p: Vec3) bool {
