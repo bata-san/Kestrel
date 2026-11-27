@@ -18,6 +18,21 @@ pub const Summary = struct {
     headless: bool,
 };
 
+/// Render graph transient memory. Without aliasing every transient owns its memory.
+pub const TransientMemory = struct {
+    aliasing: bool,
+    resources: u32,
+    aliased_resources: u32,
+    heaps: u32,
+    unaliased_bytes: u64,
+    aliased_bytes: u64,
+    allocated_bytes: u64,
+    reduction_percent: f64,
+};
+
+/// Latest report from the render graph. Written by the main thread outside frames and read at shutdown.
+pub var transient_memory: ?TransientMemory = null;
+
 pub const Metrics = extern struct {
     samples: [*]u64,
     scratch: [*]u64,
@@ -94,6 +109,10 @@ pub const Metrics = extern struct {
         inline for (@typeInfo(@TypeOf(extra)).@"struct".fields) |field| {
             try json.objectField(field.name);
             try json.write(@field(extra, field.name));
+        }
+        if (transient_memory) |memory| {
+            try json.objectField("rendergraph_memory");
+            try json.write(memory);
         }
         try json.endObject();
         try writer.writeByte('\n');

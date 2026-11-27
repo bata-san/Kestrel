@@ -20,6 +20,9 @@ const TextureViewPool = Pool(ViewObject, opaque {});
 pub const TextureView = TextureViewPool.Id;
 const SemaphorePool = Pool(SemaphoreObject, opaque {});
 pub const Semaphore = SemaphorePool.Id;
+const HeapPool = Pool(HeapObject, opaque {});
+/// Device memory shared by placed resources whose lifetimes the caller keeps disjoint.
+pub const AliasHeap = HeapPool.Id;
 
 pub const BufferUsage = packed struct(u32) {
     transfer_src: bool = false,
@@ -152,6 +155,21 @@ const ViewObject = extern struct {
     bindings: u32 = 0,
 };
 const SemaphoreObject = extern struct { handle: vk.VkSemaphore, timeline: bool };
+const HeapObject = extern struct { memory: Allocation, size: u64, type_index: u32 };
+
+pub const MemoryRequirements = extern struct {
+    size: u64,
+    alignment: u64,
+    type_bits: u32,
+    /// The driver requires a dedicated allocation, so the resource cannot be placed in a heap.
+    dedicated: bool,
+};
+
+pub const AliasHeapDesc = extern struct {
+    size: u64,
+    type_bits: u32,
+    name: [*:0]const u8,
+};
 
 pub const Retired = union(enum) {
     buffer: BufferObject,
@@ -161,6 +179,7 @@ pub const Retired = union(enum) {
     pipeline: PipelineObject,
     swapchain: *swapchain.Generation,
     binding: @import("binding/root.zig").Slot,
+    heap: HeapObject,
 
     pub fn destroy(self: Retired, ctx: *context.Context) void {
         const device = &ctx.device;
@@ -183,6 +202,7 @@ pub const Retired = union(enum) {
                 if (object.layout != null) d.vkDestroyPipelineLayout(device.handle, object.layout, null);
             },
             .binding => |slot| ctx.bindings.recycle(slot),
+            .heap => |object| ctx.memory.release(device, object.memory),
             .swapchain => |generation| generation.destroy(device),
         }
     }
@@ -194,6 +214,7 @@ pub const Storage = struct {
     view: TextureViewPool,
     semaphore: SemaphorePool,
     pipeline: PipelinePool,
+    heap: HeapPool,
 
     pub fn init(arena: *core.memory.Arena) !Storage {
         return .{
@@ -202,11 +223,12 @@ pub const Storage = struct {
             .view = try .init(arena, 4096),
             .semaphore = try .init(arena, 256),
             .pipeline = try .init(arena, 256),
+            .heap = try .init(arena, 64),
         };
     }
 
     pub fn destroy(self: *Storage, ctx: *context.Context) void {
-        inline for (.{ .view, .texture, .buffer, .semaphore, .pipeline }) |kind| {
+        inline for (.{ .view, .texture, .buffer, .semaphore, .pipeline, .heap }) |kind| {
             const pool = &@field(self, @tagName(kind));
             for (0..pool.capacity) |index| {
                 if (pool.liveAt(@intCast(index))) |entry|
@@ -216,12 +238,9 @@ pub const Storage = struct {
     }
 };
 
-pub fn createBuffer(desc: BufferDesc) !Buffer {
+fn bufferInfo(desc: BufferDesc) !vk.VkBufferCreateInfo {
     try requireName(desc.name);
     if (desc.size == 0) return error.InvalidBufferSize;
-    const ctx = try context.get();
-    const d = &ctx.device.dispatch;
-    const device = ctx.device.handle;
     const usage: u32 = @bitCast(desc.usage);
     const info: vk.VkBufferCreateInfo = .{
         .sType = vk.VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
@@ -230,6 +249,14 @@ pub fn createBuffer(desc: BufferDesc) !Buffer {
         .sharingMode = vk.VK_SHARING_MODE_EXCLUSIVE,
     };
     if (info.usage == 0 or desc.usage.reserved != 0) return error.InvalidBufferUsage;
+    return info;
+}
+
+pub fn createBuffer(desc: BufferDesc) !Buffer {
+    const info = try bufferInfo(desc);
+    const ctx = try context.get();
+    const d = &ctx.device.dispatch;
+    const device = ctx.device.handle;
 
     var handle: vk.VkBuffer = null;
     var memory: ?Allocation = null;
@@ -258,7 +285,7 @@ pub fn createBuffer(desc: BufferDesc) !Buffer {
     });
 }
 
-pub fn createTexture(desc: TextureDesc) !Texture {
+fn textureInfo(ctx: *const context.Context, desc: TextureDesc) !vk.VkImageCreateInfo {
     try requireName(desc.name);
     if (desc.width == 0 or desc.height == 0 or desc.depth == 0 or desc.layers == 0)
         return error.InvalidTextureDimensions;
@@ -271,12 +298,9 @@ pub fn createTexture(desc: TextureDesc) !Texture {
     if (@as(u32, @bitCast(desc.usage)) == 0 or desc.usage.reserved != 0) return error.InvalidTextureUsage;
     if (if (desc.format == .d32_float) desc.usage.color_attachment else desc.usage.depth_stencil_attachment)
         return error.InvalidTextureUsage;
-    const ctx = try context.get();
     if ((desc.format == .bc7_srgb or desc.format == .bc7_unorm or desc.format == .bc5_unorm) and
         !ctx.device.caps.texture_compression_bc) return error.TextureCompressionBCUnavailable;
-    const d = &ctx.device.dispatch;
-    const device = ctx.device.handle;
-    const info: vk.VkImageCreateInfo = .{
+    return .{
         .sType = vk.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         .flags = if (desc.cube_compatible) vk.VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT else 0,
         .imageType = @intFromEnum(desc.kind),
@@ -290,6 +314,13 @@ pub fn createTexture(desc: TextureDesc) !Texture {
         .sharingMode = vk.VK_SHARING_MODE_EXCLUSIVE,
         .initialLayout = vk.VK_IMAGE_LAYOUT_UNDEFINED,
     };
+}
+
+pub fn createTexture(desc: TextureDesc) !Texture {
+    const ctx = try context.get();
+    const info = try textureInfo(ctx, desc);
+    const d = &ctx.device.dispatch;
+    const device = ctx.device.handle;
 
     var handle: vk.VkImage = null;
     var memory: ?Allocation = null;
@@ -308,9 +339,13 @@ pub fn createTexture(desc: TextureDesc) !Texture {
     memory = try ctx.memory.allocate(&ctx.device, requirements.memoryRequirements, dedicated, .device, null, handle, false, desc.name);
     try check(d.vkBindImageMemory(device, handle, memory.?.handle, memory.?.offset), "vkBindImageMemory");
     try ctx.device.setDebugName(vk.VK_OBJECT_TYPE_IMAGE, @intFromPtr(handle), desc.name);
+    return addTexture(ctx, desc, handle, memory.?);
+}
+
+fn addTexture(ctx: *context.Context, desc: TextureDesc, handle: vk.VkImage, memory: Allocation) !Texture {
     return ctx.objects.texture.add(.{
         .handle = handle,
-        .memory = memory.?,
+        .memory = memory,
         .format = desc.format,
         .usage = desc.usage,
         .width = desc.width,
@@ -359,6 +394,116 @@ pub fn createTextureView(desc: TextureViewDesc) !TextureView {
     });
     texture.views += 1;
     return view;
+}
+
+fn requirementsOf(requirements: vk.VkMemoryRequirements2, dedicated: vk.VkMemoryDedicatedRequirements) MemoryRequirements {
+    return .{
+        .size = requirements.memoryRequirements.size,
+        .alignment = requirements.memoryRequirements.alignment,
+        .type_bits = requirements.memoryRequirements.memoryTypeBits,
+        .dedicated = dedicated.requiresDedicatedAllocation != 0,
+    };
+}
+
+/// Query placement requirements without creating the resource. Valid outside frames and during them.
+pub fn textureRequirements(desc: TextureDesc) !MemoryRequirements {
+    const ctx = try context.get();
+    const info = try textureInfo(ctx, desc);
+    const query: vk.VkDeviceImageMemoryRequirements = .{
+        .sType = vk.VK_STRUCTURE_TYPE_DEVICE_IMAGE_MEMORY_REQUIREMENTS,
+        .pCreateInfo = &info,
+    };
+    var dedicated: vk.VkMemoryDedicatedRequirements = .{ .sType = vk.VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS };
+    var requirements: vk.VkMemoryRequirements2 = .{ .sType = vk.VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, .pNext = &dedicated };
+    ctx.device.dispatch.vkGetDeviceImageMemoryRequirements(ctx.device.handle, &query, &requirements);
+    return requirementsOf(requirements, dedicated);
+}
+
+pub fn bufferRequirements(desc: BufferDesc) !MemoryRequirements {
+    const info = try bufferInfo(desc);
+    const ctx = try context.get();
+    const query: vk.VkDeviceBufferMemoryRequirements = .{
+        .sType = vk.VK_STRUCTURE_TYPE_DEVICE_BUFFER_MEMORY_REQUIREMENTS,
+        .pCreateInfo = &info,
+    };
+    var dedicated: vk.VkMemoryDedicatedRequirements = .{ .sType = vk.VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS };
+    var requirements: vk.VkMemoryRequirements2 = .{ .sType = vk.VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, .pNext = &dedicated };
+    ctx.device.dispatch.vkGetDeviceBufferMemoryRequirements(ctx.device.handle, &query, &requirements);
+    return requirementsOf(requirements, dedicated);
+}
+
+/// Allocate device-local memory for placed resources. Create heaps outside frame recording.
+pub fn createAliasHeap(desc: AliasHeapDesc) !AliasHeap {
+    try requireName(desc.name);
+    const ctx = try context.get();
+    const memory = try ctx.memory.allocateHeap(&ctx.device, desc.size, desc.type_bits, desc.name);
+    errdefer ctx.memory.release(&ctx.device, memory);
+    return ctx.objects.heap.add(.{ .memory = memory, .size = desc.size, .type_index = ctx.memory.typeIndex(memory) });
+}
+
+/// Retire placed resources before their heap. Destruction is deferred in retirement order.
+pub fn destroyAliasHeap(id: AliasHeap) !void {
+    try retire(.heap, id);
+}
+
+fn placedMemory(ctx: *context.Context, heap: AliasHeap, offset: u64, requirements: vk.VkMemoryRequirements) !Allocation {
+    const object = ctx.objects.heap.get(heap) orelse return error.InvalidAliasHeap;
+    if (requirements.memoryTypeBits & (@as(u32, 1) << @intCast(object.type_index)) == 0) return error.IncompatibleAliasHeap;
+    if (offset % requirements.alignment != 0) return error.MisalignedPlacement;
+    if (offset > object.size or requirements.size > object.size - offset) return error.PlacementOutOfBounds;
+    return .{ .handle = object.memory.handle, .offset = offset, .block = gpu_memory.placed_block };
+}
+
+/// Bind a new buffer at an offset of an alias heap. Only device memory without device addresses can be placed.
+pub fn createPlacedBuffer(desc: BufferDesc, heap: AliasHeap, offset: u64) !Buffer {
+    if (desc.memory != .device or desc.device_address) return error.UnplaceableBuffer;
+    const info = try bufferInfo(desc);
+    const ctx = try context.get();
+    const d = &ctx.device.dispatch;
+    const device = ctx.device.handle;
+    var handle: vk.VkBuffer = null;
+    try check(d.vkCreateBuffer(device, &info, null, &handle), "vkCreateBuffer");
+    errdefer d.vkDestroyBuffer(device, handle, null);
+    const query: vk.VkBufferMemoryRequirementsInfo2 = .{
+        .sType = vk.VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2,
+        .buffer = handle,
+    };
+    var requirements: vk.VkMemoryRequirements2 = .{ .sType = vk.VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2 };
+    d.vkGetBufferMemoryRequirements2(device, &query, &requirements);
+    const memory = try placedMemory(ctx, heap, offset, requirements.memoryRequirements);
+    try check(d.vkBindBufferMemory(device, handle, memory.handle, memory.offset), "vkBindBufferMemory");
+    try ctx.device.setDebugName(vk.VK_OBJECT_TYPE_BUFFER, @intFromPtr(handle), desc.name);
+    return ctx.objects.buffer.add(.{
+        .handle = handle,
+        .memory = memory,
+        .size = desc.size,
+        .usage = desc.usage,
+        .placement = desc.memory,
+        .addressable = false,
+    });
+}
+
+/// Bind a new texture at an offset of an alias heap. Its contents start undefined.
+pub fn createPlacedTexture(desc: TextureDesc, heap: AliasHeap, offset: u64) !Texture {
+    const ctx = try context.get();
+    const info = try textureInfo(ctx, desc);
+    const d = &ctx.device.dispatch;
+    const device = ctx.device.handle;
+    var handle: vk.VkImage = null;
+    try check(d.vkCreateImage(device, &info, null, &handle), "vkCreateImage");
+    errdefer d.vkDestroyImage(device, handle, null);
+    const query: vk.VkImageMemoryRequirementsInfo2 = .{
+        .sType = vk.VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2,
+        .image = handle,
+    };
+    var dedicated: vk.VkMemoryDedicatedRequirements = .{ .sType = vk.VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS };
+    var requirements: vk.VkMemoryRequirements2 = .{ .sType = vk.VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, .pNext = &dedicated };
+    d.vkGetImageMemoryRequirements2(device, &query, &requirements);
+    if (dedicated.requiresDedicatedAllocation != 0) return error.UnplaceableTexture;
+    const memory = try placedMemory(ctx, heap, offset, requirements.memoryRequirements);
+    try check(d.vkBindImageMemory(device, handle, memory.handle, memory.offset), "vkBindImageMemory");
+    try ctx.device.setDebugName(vk.VK_OBJECT_TYPE_IMAGE, @intFromPtr(handle), desc.name);
+    return addTexture(ctx, desc, handle, memory);
 }
 
 pub fn borrowSwapchainTexture(handle: vk.VkImage, desc: TextureDesc) !Texture {

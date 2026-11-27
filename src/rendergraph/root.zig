@@ -3,6 +3,8 @@ const rhi = @import("rhi");
 
 pub const max_passes = 32;
 pub const max_resources = 32;
+pub const max_histories = 8;
+const max_alias_heaps = 4;
 pub const GpuTimings = @import("timings.zig").Timings(max_passes);
 const max_uses = 24;
 const PassMask = u32;
@@ -175,11 +177,39 @@ const Pass = struct {
     payload: Payload = undefined,
 };
 
+const Role = enum(u8) { transient, imported, history_previous, history_current };
+
 const Binding = struct {
     desc: Desc,
     imported: ?Physical,
     initial: State = .{},
     output: bool = false,
+    role: Role = .transient,
+    history: Index = unused,
+
+    /// Contents exist before the first pass, so the first access may read.
+    fn preinitialized(self: Binding) bool {
+        return self.imported != null or self.role == .history_previous;
+    }
+};
+
+/// Two handles to one persistent resource pair. The physical images swap after each submitted frame.
+pub const History = struct {
+    /// The contents written through `current` by the previous submitted frame. Read-only.
+    previous: Resource,
+    /// This frame's write target. Every frame that declares the history must write it.
+    current: Resource,
+    /// False on the first frame, after a descriptor change (for example a resize), and when the
+    /// previous build was not submitted. `previous` then has undefined contents, and readers must
+    /// select a fallback without using its values, since they can be NaN.
+    valid: bool,
+};
+
+const HistoryTrack = struct {
+    key: [8]u64 = @splat(0),
+    parity: u1 = 0,
+    /// Builder generation of the last submitted frame, which wrote the slot `previous` resolves to.
+    submitted: ?u16 = null,
 };
 
 fn element(comptime T: type) type {
@@ -222,14 +252,20 @@ pub const Builder = struct {
     pass_count: Index = 0,
     generation: u16 = 0,
     revision: u64 = 0,
+    history_count: Index = 0,
+    // Persists across reset. The k-th history declaration of a frame continues the k-th track.
+    tracks: [max_histories]HistoryTrack = @splat(.{}),
 
     pub fn reset(self: *Builder) void {
         self.resource_count = 0;
         self.pass_count = 0;
+        self.history_count = 0;
         self.generation +%= 1;
         self.revision +%= 1;
     }
 
+    /// A transient lives within one frame. Its first access must write, and it may share memory
+    /// with other transients whose lifetimes do not overlap.
     pub fn create(self: *Builder, desc: Desc) !Resource {
         return self.addResource(.{ .desc = desc, .imported = null });
     }
@@ -237,7 +273,7 @@ pub const Builder = struct {
     pub fn import(self: *Builder, desc: Desc, physical: Physical, initial: State) !Resource {
         if (std.meta.activeTag(desc) != std.meta.activeTag(physical)) return error.ResourceKindMismatch;
         try self.checkImportIdentity(physical, null);
-        return self.addResource(.{ .desc = desc, .imported = physical, .initial = initial });
+        return self.addResource(.{ .desc = desc, .imported = physical, .initial = initial, .role = .imported });
     }
 
     fn checkImportIdentity(self: *const Builder, physical: Physical, except: ?usize) !void {
@@ -262,8 +298,20 @@ pub const Builder = struct {
         binding.imported = physical;
     }
 
-    pub fn history(_: *Builder, _: Desc) error{NotImplemented}!Resource {
-        return error.NotImplemented;
+    /// Declare a resource that carries contents into the next frame. Histories are never aliased.
+    /// Declare them in the same order every frame; the k-th call continues the k-th history.
+    pub fn history(self: *Builder, desc: Desc) !History {
+        if (self.history_count == max_histories) return error.TooManyHistories;
+        if (self.resource_count + 2 > max_resources) return error.TooManyResources;
+        const h = self.history_count;
+        const track = &self.tracks[h];
+        const key = desc.key();
+        if (!std.mem.eql(u64, &track.key, &key)) track.* = .{ .key = key };
+        const valid = if (track.submitted) |generation| generation +% 1 == self.generation else false;
+        const previous = try self.addResource(.{ .desc = desc, .imported = null, .role = .history_previous, .history = h });
+        const current = try self.addResource(.{ .desc = desc, .imported = null, .role = .history_current, .history = h, .output = true });
+        self.history_count += 1;
+        return .{ .previous = previous, .current = current, .valid = valid };
     }
 
     pub fn exportResource(self: *Builder, resource: Resource) !void {
@@ -322,6 +370,7 @@ pub const Builder = struct {
         if (!access.supports(std.meta.activeTag(binding.desc))) return error.ResourceKindMismatch;
         if (!binding.desc.allows(access)) return error.IncompatibleGraphUsage;
         if (access == .present and binding.imported == null) return error.PresentRequiresImport;
+        if (binding.role == .history_previous and access.state().writes) return error.HistoryPreviousIsReadOnly;
         const use: Use = .{ .resource = @intCast(ref.resource.index), .access = access };
         for (pass.uses[0..pass.count]) |earlier| {
             if (earlier.resource != use.resource) continue;
@@ -382,7 +431,7 @@ const Plan = struct {
         }
         for (builder.resources[0..builder.resource_count], 0..) |resource, id| {
             if (!resource.output) continue;
-            if (resource.imported == null and last_writer[id] == 0) return error.UninitializedGraphResource;
+            if (!resource.preinitialized() and last_writer[id] == 0) return error.UninitializedGraphResource;
             live |= last_writer[id];
         }
         // Edges bind to the version visible at declaration time.
@@ -417,7 +466,8 @@ const Plan = struct {
                 const before = states[id];
                 const after = use.access.state();
                 if (first) {
-                    if (after.reads and binding.imported == null) return error.UninitializedGraphResource;
+                    // Aliased memory holds another resource's data, so a transient is written first.
+                    if (after.reads and !binding.preinitialized()) return error.UninitializedGraphResource;
                     life.first = @intCast(position);
                 }
                 life.last = @intCast(position);
@@ -496,13 +546,153 @@ fn needsBarrier(before: State, after: State, image: bool) bool {
         (before.scope.stages != 0 and (before.writes or after.writes));
 }
 
-fn resolveBarrier(candidate: Transition, initial: State, image: bool) !?Transition {
+/// `discard` permits reading undefined contents, which only an invalid history does.
+fn resolveBarrier(candidate: Transition, initial: State, image: bool, discard: bool) !?Transition {
     if (!candidate.initial) return candidate;
-    if (image and initial.layout == .undefined and candidate.after.reads) return error.UninitializedGraphResource;
+    if (image and initial.layout == .undefined and candidate.after.reads and !discard) return error.UninitializedGraphResource;
     if (!needsBarrier(initial, candidate.after, image)) return null;
     var barrier = candidate;
     barrier.before = initial;
     return barrier;
+}
+
+const Placed = struct { heap: rhi.AliasHeap, offset: u64 };
+
+fn livesOverlap(a: Lifetime, b: Lifetime) bool {
+    return a.first <= b.last and b.first <= a.last;
+}
+
+fn rangesOverlap(a_offset: u64, a_size: u64, b_offset: u64, b_size: u64) bool {
+    return a_offset < b_offset + b_size and b_offset < a_offset + a_size;
+}
+
+/// Memory layout of the transients, derived from the plan and cached with it.
+const Placement = struct {
+    /// Alias heap per resource, or `unused` when the resource owns its memory.
+    heap: [max_resources]Index = @splat(unused),
+    offset: [max_resources]u64 = @splat(0),
+    /// Required size of every live transient, placed or not.
+    size: [max_resources]u64 = @splat(0),
+    /// Source state of the first barrier of a placed resource: every access to overlapping memory.
+    before: [max_resources]State = @splat(.{}),
+    heap_size: [max_alias_heaps]u64 = @splat(0),
+    heap_bits: [max_alias_heaps]u32 = @splat(0),
+    heap_kind: [max_alias_heaps]Kind = @splat(.image),
+    heap_count: Index = 0,
+    memory: rhi.TransientMemory = .{
+        .aliasing = false,
+        .resources = 0,
+        .aliased_resources = 0,
+        .heaps = 0,
+        .unaliased_bytes = 0,
+        .aliased_bytes = 0,
+        .allocated_bytes = 0,
+        .reduction_percent = 0,
+    },
+
+    fn eligible(binding: Binding, requirements: rhi.MemoryRequirements) bool {
+        if (binding.role != .transient or binding.output or requirements.dedicated) return false;
+        return switch (binding.desc) {
+            .image => true,
+            .buffer => |d| d.memory == .device and !d.device_address,
+        };
+    }
+
+    /// Greedy interval colouring: largest first, each at the lowest aligned offset that does not
+    /// overlap a resource with an overlapping lifetime. Images and buffers use separate heaps, so
+    /// linear and optimal resources never share memory and bufferImageGranularity cannot apply.
+    fn compute(builder: *const Builder, plan: *const Plan, requirements: *const [max_resources]?rhi.MemoryRequirements) Placement {
+        var self: Placement = .{};
+        var order: [max_resources]Index = undefined;
+        var count: usize = 0;
+        var unaliased: u64 = 0;
+        var resources: u32 = 0;
+        for (builder.resources[0..builder.resource_count], 0..) |binding, id| {
+            const req = requirements[id] orelse continue;
+            self.size[id] = req.size;
+            unaliased += req.size;
+            resources += 1;
+            if (!eligible(binding, req)) continue;
+            // Insertion sort by size, then by first use, keeps the layout deterministic.
+            var at = count;
+            while (at > 0) : (at -= 1) {
+                const other = order[at - 1];
+                const other_size = self.size[other];
+                if (other_size > req.size or (other_size == req.size and plan.lifetimes[other].first <= plan.lifetimes[id].first)) break;
+                order[at] = other;
+            }
+            order[at] = @intCast(id);
+            count += 1;
+        }
+        var placed: [max_resources]Index = undefined;
+        var placed_count: usize = 0;
+        for (order[0..count]) |id| {
+            const req = requirements[id].?;
+            const kind = std.meta.activeTag(builder.resources[id].desc);
+            const g = for (0..self.heap_count) |existing| {
+                if (self.heap_kind[existing] == kind and self.heap_bits[existing] & req.type_bits != 0) break existing;
+            } else if (self.heap_count < max_alias_heaps) new: {
+                const fresh = self.heap_count;
+                self.heap_count += 1;
+                self.heap_kind[fresh] = kind;
+                self.heap_bits[fresh] = req.type_bits;
+                break :new fresh;
+            } else continue;
+            self.heap_bits[g] &= req.type_bits;
+            const life = plan.lifetimes[id];
+            var offset: u64 = 0;
+            search: while (true) {
+                offset = std.mem.alignForward(u64, offset, req.alignment);
+                for (placed[0..placed_count]) |other| {
+                    if (self.heap[other] != g or !livesOverlap(life, plan.lifetimes[other])) continue;
+                    if (!rangesOverlap(offset, req.size, self.offset[other], self.size[other])) continue;
+                    offset = self.offset[other] + self.size[other];
+                    continue :search;
+                }
+                break;
+            }
+            self.heap[id] = @intCast(g);
+            self.offset[id] = offset;
+            self.heap_size[g] = @max(self.heap_size[g], offset + req.size);
+            placed[placed_count] = id;
+            placed_count += 1;
+        }
+        // Accesses from earlier in this frame and, through the same queue, from the previous frame.
+        for (placed[0..placed_count]) |id| {
+            var scope: rhi.Scope = .{};
+            for (placed[0..placed_count]) |other| {
+                if (self.heap[other] != self.heap[id]) continue;
+                if (!rangesOverlap(self.offset[id], self.size[id], self.offset[other], self.size[other])) continue;
+                scope = merge(scope, plan.final[other].scope);
+            }
+            self.before[id] = .{ .scope = scope, .layout = .undefined, .writes = true };
+        }
+        var aliased = unaliased;
+        for (placed[0..placed_count]) |id| aliased -= self.size[id];
+        for (self.heap_size[0..self.heap_count]) |size| aliased += size;
+        self.memory = .{
+            .aliasing = false,
+            .resources = resources,
+            .aliased_resources = @intCast(placed_count),
+            .heaps = self.heap_count,
+            .unaliased_bytes = unaliased,
+            .aliased_bytes = aliased,
+            .allocated_bytes = unaliased,
+            .reduction_percent = if (unaliased == 0) 0 else 100 * (1 - @as(f64, @floatFromInt(aliased)) / @as(f64, @floatFromInt(unaliased))),
+        };
+        return self;
+    }
+
+    fn isPlaced(self: *const Placement, id: usize) bool {
+        return self.heap[id] != unused;
+    }
+};
+
+fn queryRequirements(desc: Desc) anyerror!rhi.MemoryRequirements {
+    return switch (desc) {
+        .image => |d| rhi.textureRequirements(d),
+        .buffer => |d| rhi.bufferRequirements(d),
+    };
 }
 
 const PoolSlot = struct {
@@ -513,11 +703,15 @@ const PoolSlot = struct {
     state: State = .{},
     retiring: bool = false,
 
-    fn create(desc: Desc) !PoolSlot {
+    /// With `at`, bind the resource inside an alias heap instead of allocating its own memory.
+    fn create(desc: Desc, at: ?Placed) !PoolSlot {
         switch (desc) {
-            .buffer => |d| return .{ .key = desc.key(), .value = .{ .buffer = try rhi.createBuffer(d) } },
+            .buffer => |d| {
+                const buffer = if (at) |p| try rhi.createPlacedBuffer(d, p.heap, p.offset) else try rhi.createBuffer(d);
+                return .{ .key = desc.key(), .value = .{ .buffer = buffer } };
+            },
             .image => |d| {
-                const texture = try rhi.createTexture(d);
+                const texture = if (at) |p| try rhi.createPlacedTexture(d, p.heap, p.offset) else try rhi.createTexture(d);
                 errdefer rhi.destroyTexture(texture) catch {};
                 var result: PoolSlot = .{ .key = desc.key(), .value = .{ .image = .{ .texture = texture } } };
                 if (!d.usage.color_attachment and !d.usage.depth_stencil_attachment and !d.usage.sampled and !d.usage.storage)
@@ -572,7 +766,7 @@ const PoolSlot = struct {
 const ResourceSignature = struct {
     name: [:0]const u8,
     key: [8]u64,
-    imported: bool,
+    role: Role,
     output: bool,
 };
 
@@ -597,12 +791,11 @@ const Signature = struct {
         for (builder.resources[0..builder.resource_count], 0..) |resource, i| {
             const name = resource.desc.name();
             const key = resource.desc.key();
-            const imported = resource.imported != null;
-            signature.resources[i] = .{ .name = name, .key = key, .imported = imported, .output = resource.output };
+            signature.resources[i] = .{ .name = name, .key = key, .role = resource.role, .output = resource.output };
             hash.update(name);
             hash.update(&.{0});
             hash.update(std.mem.asBytes(&key));
-            hash.update(&.{ @intFromBool(imported), @intFromBool(resource.output) });
+            hash.update(&.{ @intFromEnum(resource.role), @intFromBool(resource.output) });
         }
         for (builder.passes[0..builder.pass_count], 0..) |*pass, i| {
             signature.passes[i] = .{ .name = pass.name, .record = pass.record, .uses = pass.uses, .count = pass.count };
@@ -620,7 +813,7 @@ const Signature = struct {
     fn matches(a: *const Signature, b: *const Signature) bool {
         if (a.hash != b.hash or a.resource_count != b.resource_count or a.pass_count != b.pass_count) return false;
         for (a.resources[0..a.resource_count], b.resources[0..b.resource_count]) |x, y| {
-            if (x.imported != y.imported or x.output != y.output or !std.mem.eql(u64, &x.key, &y.key) or
+            if (x.role != y.role or x.output != y.output or !std.mem.eql(u64, &x.key, &y.key) or
                 !std.mem.eql(u8, x.name, y.name)) return false;
         }
         for (a.passes[0..a.pass_count], b.passes[0..b.pass_count]) |*x, *y| {
@@ -642,8 +835,19 @@ pub const Graph = struct {
     pool: [max_resources]?PoolSlot = @splat(null),
     recorded: [max_passes]Boundary = @splat(.{}),
     paranoid: bool = false,
+    /// Share memory between transients with disjoint lifetimes. Turn it off, alone or with
+    /// `paranoid`, to bisect an image difference. Takes effect at the next provision.
+    aliasing: bool = true,
+    /// Replaced by CPU tests. The default asks the device without creating resources.
+    requirements: *const fn (Desc) anyerror!rhi.MemoryRequirements = queryRequirements,
+    placement: Placement = .{},
+    provisioned_aliasing: bool = false,
+    heaps: [max_alias_heaps]?rhi.AliasHeap = @splat(null),
+    placed: [max_resources]?PoolSlot = @splat(null),
+    histories: [max_histories][2]?PoolSlot = @splat(@splat(null)),
+    history_states: [max_histories][2]State = @splat(@splat(.{})),
 
-    /// Compile the CPU plan. Returns true on a structural cache hit.
+    /// Compile the CPU plan and the transient memory layout. Returns true on a structural cache hit.
     pub fn compile(self: *Graph) !bool {
         const signature = Signature.capture(&self.builder);
         if (self.signature) |*previous| {
@@ -652,7 +856,16 @@ pub const Graph = struct {
                 return true;
             }
         }
-        self.plan = try Plan.compile(&self.builder);
+        const plan = try Plan.compile(&self.builder);
+        var requirements: [max_resources]?rhi.MemoryRequirements = @splat(null);
+        for (self.builder.resources[0..self.builder.resource_count], 0..) |resource, id| {
+            if (resource.role == .transient and plan.lifetimes[id].first != unused)
+                requirements[id] = try self.requirements(resource.desc);
+        }
+        // The previous plan stays intact until the new one is complete.
+        self.signature = null;
+        self.plan = plan;
+        self.placement = Placement.compute(&self.builder, &self.plan, &requirements);
         self.signature = signature;
         self.compiled_revision = self.builder.revision;
         self.provisioned = false;
@@ -660,17 +873,22 @@ pub const Graph = struct {
         return false;
     }
 
-    /// Materialize transient resources outside frame recording. A provisioned cache hit is a no-op.
+    /// Materialize transient and history resources outside frame recording. A provisioned cache
+    /// hit is a no-op, so no memory is allocated in a frame unless the graph shape changes.
     pub fn provision(self: *Graph) !void {
         if (!self.isCompiled()) return error.UncompiledGraph;
-        if (self.provisioned) return;
+        if (self.provisioned and self.provisioned_aliasing == self.aliasing) return;
+        self.provisioned = false;
+        try self.retirePlaced();
         const plan = &self.plan;
+        const placement = &self.placement;
+        const aliasing = self.aliasing;
         plan.slots = @splat(unused);
         var reserved: ResourceMask = 0;
 
         // Reserve existing exact matches first so new allocations cannot evict them.
         for (self.builder.resources[0..self.builder.resource_count], 0..) |resource, id| {
-            if (resource.imported != null or plan.lifetimes[id].first == unused) continue;
+            if (!self.pooled(resource, id, aliasing)) continue;
             const key = resource.desc.key();
             for (&self.pool, 0..) |*entry, slot| {
                 if (reserved & bit(slot) != 0) continue;
@@ -683,16 +901,109 @@ pub const Graph = struct {
             }
         }
         for (self.builder.resources[0..self.builder.resource_count], 0..) |resource, id| {
-            if (resource.imported != null or plan.lifetimes[id].first == unused or plan.slots[id] != unused) continue;
+            if (!self.pooled(resource, id, aliasing) or plan.slots[id] != unused) continue;
             const slot = @ctz(~reserved);
             const entry = &self.pool[slot];
             if (entry.*) |*old| try old.retire();
             entry.* = null;
-            entry.* = try PoolSlot.create(resource.desc);
+            entry.* = try PoolSlot.create(resource.desc, null);
             plan.slots[id] = @intCast(slot);
             reserved |= bit(slot);
         }
+        // Release what this shape no longer uses, so the reported savings are real memory.
+        for (&self.pool, 0..) |*entry, slot| {
+            if (reserved & bit(slot) != 0) continue;
+            if (entry.*) |*old| try old.retire();
+            entry.* = null;
+        }
+        if (aliasing) {
+            for (0..placement.heap_count) |g| {
+                self.heaps[g] = try rhi.createAliasHeap(.{
+                    .size = placement.heap_size[g],
+                    .type_bits = placement.heap_bits[g],
+                    .name = if (placement.heap_kind[g] == .image) "Render graph image alias heap" else "Render graph buffer alias heap",
+                });
+            }
+            for (self.builder.resources[0..self.builder.resource_count], 0..) |resource, id| {
+                if (!placement.isPlaced(id)) continue;
+                self.placed[id] = try PoolSlot.create(resource.desc, .{ .heap = self.heaps[placement.heap[id]].?, .offset = placement.offset[id] });
+            }
+        }
+        try self.provisionHistories();
+        var memory = placement.memory;
+        memory.aliasing = aliasing;
+        memory.allocated_bytes = if (aliasing) memory.aliased_bytes else memory.unaliased_bytes;
+        // Helper graphs without transients (readback, clears) must not hide the frame graph's numbers.
+        if (memory.resources != 0) rhi.reportTransientMemory(memory);
+        self.provisioned_aliasing = aliasing;
         self.provisioned = true;
+    }
+
+    fn pooled(self: *const Graph, resource: Binding, id: usize, aliasing: bool) bool {
+        return resource.role == .transient and self.plan.lifetimes[id].first != unused and
+            !(aliasing and self.placement.isPlaced(id));
+    }
+
+    fn provisionHistories(self: *Graph) !void {
+        for (self.builder.resources[0..self.builder.resource_count]) |resource| {
+            if (resource.role != .history_current) continue;
+            const key = resource.desc.key();
+            for (&self.histories[resource.history], &self.history_states[resource.history]) |*entry, *state| {
+                if (entry.*) |*existing| {
+                    if (std.mem.eql(u64, &existing.key, &key)) continue;
+                    try existing.retire();
+                    entry.* = null;
+                }
+                entry.* = try PoolSlot.create(resource.desc, null);
+                state.* = .{};
+            }
+        }
+    }
+
+    fn retirePlaced(self: *Graph) !void {
+        // Placed resources go first. Deferred destruction runs in retirement order.
+        for (&self.placed) |*entry| {
+            if (entry.*) |*slot| try slot.retire();
+            entry.* = null;
+        }
+        for (&self.heaps) |*entry| {
+            if (entry.*) |heap| try rhi.destroyAliasHeap(heap);
+            entry.* = null;
+        }
+    }
+
+    fn historySlot(self: *const Graph, resource: Binding) u1 {
+        const parity = self.builder.tracks[resource.history].parity;
+        return if (resource.role == .history_current) parity else parity ^ 1;
+    }
+
+    fn physicalOf(self: *const Graph, id: usize) ?Physical {
+        const resource = self.builder.resources[id];
+        return switch (resource.role) {
+            .imported => resource.imported.?,
+            .transient => if (self.provisioned_aliasing and self.placement.isPlaced(id))
+                self.placed[id].?.value
+            else if (self.plan.slots[id] != unused)
+                self.pool[self.plan.slots[id]].?.value
+            else
+                null,
+            .history_previous, .history_current => self.histories[resource.history][self.historySlot(resource)].?.value,
+        };
+    }
+
+    /// State before the first pass of this frame, given what earlier submissions left behind.
+    fn initialState(self: *const Graph, id: usize) State {
+        const resource = self.builder.resources[id];
+        return switch (resource.role) {
+            .imported => resource.initial,
+            .transient => if (self.provisioned_aliasing and self.placement.isPlaced(id))
+                self.placement.before[id]
+            else if (self.plan.slots[id] != unused)
+                self.pool[self.plan.slots[id]].?.state
+            else
+                .{},
+            .history_previous, .history_current => self.history_states[resource.history][self.historySlot(resource)],
+        };
     }
 
     fn isCompiled(self: *const Graph) bool {
@@ -704,12 +1015,8 @@ pub const Graph = struct {
         if (!self.provisioned) return error.UnprovisionedGraph;
         self.recorded_paranoid = null;
         var physical: [max_resources]Physical = undefined;
-        for (self.builder.resources[0..self.builder.resource_count], 0..) |resource, id| {
-            if (resource.imported) |imported| {
-                physical[id] = imported;
-            } else if (self.plan.slots[id] != unused) {
-                physical[id] = self.pool[self.plan.slots[id]].?.value;
-            }
+        for (0..self.builder.resource_count) |id| {
+            if (self.physicalOf(id)) |value| physical[id] = value;
         }
         if (self.timings) |timings| try timings.begin(cmd, self.plan.count);
         for (self.plan.order[0..self.plan.count], 0..) |p, position| {
@@ -724,11 +1031,8 @@ pub const Graph = struct {
             for (self.plan.boundaries[p].items()) |candidate| {
                 const id = candidate.resource;
                 const binding = self.builder.resources[id];
-                const initial = if (!candidate.initial) State{} else if (binding.imported != null)
-                    binding.initial
-                else
-                    self.pool[self.plan.slots[id]].?.state;
-                const barrier = (try resolveBarrier(candidate, initial, binding.desc == .image)) orelse continue;
+                const initial = if (candidate.initial) self.initialState(id) else State{};
+                const barrier = (try resolveBarrier(candidate, initial, binding.desc == .image, binding.role == .history_previous)) orelse continue;
                 actual.append(barrier);
                 switch (physical[id]) {
                     .buffer => |buffer| {
@@ -763,17 +1067,42 @@ pub const Graph = struct {
     /// Only advance persistent pool state after the caller successfully submits the commands.
     pub fn submitted(self: *Graph) void {
         std.debug.assert(self.isCompiled() and self.recorded_paranoid != null);
-        for (self.plan.slots[0..self.builder.resource_count], 0..) |slot, id| {
+        self.advance();
+    }
+
+    /// Carry final states into the next frame and swap the history pairs.
+    fn advance(self: *Graph) void {
+        const builder = &self.builder;
+        for (self.plan.slots[0..builder.resource_count], 0..) |slot, id| {
             if (slot != unused) self.pool[slot].?.state = self.plan.final[id];
+        }
+        for (builder.resources[0..builder.resource_count], 0..) |resource, id| {
+            if (resource.role != .history_previous and resource.role != .history_current) continue;
+            if (self.plan.lifetimes[id].first == unused) continue;
+            self.history_states[resource.history][self.historySlot(resource)] = self.plan.final[id];
+        }
+        for (builder.tracks[0..builder.history_count]) |*track| {
+            track.parity ^= 1;
+            track.submitted = builder.generation;
         }
     }
 
     pub fn retire(self: *Graph) !void {
         self.signature = null;
+        self.provisioned = false;
         for (&self.pool) |*entry| {
             if (entry.*) |*slot| try slot.retire();
             entry.* = null;
         }
+        try self.retirePlaced();
+        for (&self.histories) |*pair| {
+            for (pair) |*entry| {
+                if (entry.*) |*slot| try slot.retire();
+                entry.* = null;
+            }
+        }
+        self.history_states = @splat(@splat(.{}));
+        self.builder.tracks = @splat(.{});
     }
 
     pub fn writeJson(self: *const Graph, writer: *std.Io.Writer) !void {
@@ -816,12 +1145,31 @@ pub const Graph = struct {
                     .memory = resource.desc.buffer.memory,
                 } else null,
                 .imported = resource.imported != null,
+                .role = resource.role,
                 .output = resource.output,
                 .first = if (life.first == unused) null else @as(?Index, life.first),
                 .last = if (life.last == unused) null else @as(?Index, life.last),
+                .alias = if (self.provisioned_aliasing and self.placement.isPlaced(id)) .{
+                    .heap = self.placement.heap[id],
+                    .offset = self.placement.offset[id],
+                    .size = self.placement.size[id],
+                } else null,
             });
         }
         try json.endArray();
+        try json.objectField("alias_heaps");
+        try json.beginArray();
+        if (self.provisioned_aliasing) {
+            for (0..self.placement.heap_count) |g| {
+                try json.write(.{ .id = g, .kind = self.placement.heap_kind[g], .size = self.placement.heap_size[g] });
+            }
+        }
+        try json.endArray();
+        try json.objectField("memory");
+        var memory = self.placement.memory;
+        memory.aliasing = self.provisioned_aliasing;
+        memory.allocated_bytes = if (memory.aliasing) memory.aliased_bytes else memory.unaliased_bytes;
+        try json.write(memory);
         try json.objectField("dependencies");
         try json.beginArray();
         for (self.plan.dependencies[0..self.builder.pass_count], 0..) |mask, p| {
@@ -854,13 +1202,22 @@ const MockRhi = struct {
     };
 
     fn check(builder: *const Builder, plan: *const Plan) !usize {
+        var initial: [max_resources]State = undefined;
+        for (builder.resources[0..builder.resource_count], initial[0..builder.resource_count]) |resource, *state| state.* = resource.initial;
+        return checkWith(builder, plan, &initial, null);
+    }
+
+    /// `initial` is the state each resource enters the frame with. With a placement, the first
+    /// use of a placed resource must also wait for every earlier access to overlapping memory.
+    fn checkWith(builder: *const Builder, plan: *const Plan, initial: *const [max_resources]State, placement: ?*const Placement) !usize {
         var resources: [max_resources]ResourceState = undefined;
-        for (builder.resources[0..builder.resource_count], 0..) |resource, id| {
-            resources[id] = .{ .layout = resource.initial.layout };
-            if (resource.initial.writes) {
-                resources[id].writer = resource.initial.scope;
+        var seen: ResourceMask = 0;
+        for (initial[0..builder.resource_count], 0..) |state, id| {
+            resources[id] = .{ .layout = state.layout };
+            if (state.writes) {
+                resources[id].writer = state.scope;
             } else {
-                resources[id].readers = resource.initial.scope;
+                resources[id].readers = state.scope;
             }
         }
 
@@ -869,15 +1226,20 @@ const MockRhi = struct {
             const pass = &builder.passes[p];
             for (pass.uses[0..pass.count]) |use| {
                 const id = use.resource;
-                const image = builder.resources[id].desc == .image;
+                const binding = builder.resources[id];
+                const image = binding.desc == .image;
                 const previous = &resources[id];
                 const next = use.access.state();
                 var found: ?Transition = null;
                 for (plan.boundaries[p].items()) |candidate| {
                     if (candidate.resource != id) continue;
-                    found = try resolveBarrier(candidate, builder.resources[id].initial, image);
+                    found = try resolveBarrier(candidate, initial[id], image, binding.role == .history_previous);
                     break;
                 }
+                if (placement) |layout| {
+                    if (seen & bit(id) == 0 and layout.isPlaced(id)) try checkAlias(layout, plan, &resources, seen, id, found, image);
+                }
+                seen |= bit(id);
 
                 const changes_layout = image and previous.layout != next.layout;
                 if (changes_layout and found == null) return error.UnsynchronizedLayout;
@@ -911,6 +1273,19 @@ const MockRhi = struct {
             }
         }
         return total;
+    }
+
+    fn checkAlias(layout: *const Placement, plan: *const Plan, resources: *const [max_resources]ResourceState, seen: ResourceMask, id: usize, found: ?Transition, image: bool) !void {
+        for (0..max_resources) |other| {
+            if (other == id or seen & bit(other) == 0 or layout.heap[other] != layout.heap[id]) continue;
+            if (!rangesOverlap(layout.offset[id], layout.size[id], layout.offset[other], layout.size[other])) continue;
+            if (livesOverlap(plan.lifetimes[id], plan.lifetimes[other])) return error.AliasedLifetimesOverlap;
+            const earlier = resources[other];
+            const barrier = found orelse return error.AliasHazard;
+            if (image and barrier.before.layout != .undefined) return error.AliasHazard;
+            if (!covers(barrier.before.scope, earlier.writer)) return error.AliasHazard;
+            if (barrier.before.scope.stages & earlier.readers.stages != earlier.readers.stages) return error.AliasHazard;
+        }
     }
 
     fn covers(scope: rhi.Scope, other: rhi.Scope) bool {
@@ -1039,10 +1414,189 @@ test "builder rejects stale handles and transient reads with no producer" {
     const stale = try builder.create(mock_image);
     builder.reset();
     try std.testing.expectError(error.InvalidGraphResource, mockPass(&builder, "Stale", .{ .color = stale.bind(.color_output) }));
-    try std.testing.expectError(error.NotImplemented, builder.history(mock_image));
+    const history = try builder.history(mock_image);
+    try std.testing.expectError(error.HistoryPreviousIsReadOnly, mockPass(&builder, "Write previous", .{ .color = history.previous.bind(.color_output) }));
+    builder.reset();
     const image = try builder.create(mock_image);
     const buffer = try builder.create(mock_buffer);
     try mockPass(&builder, "Copy before write", .{ .image = image.bind(.transfer_src), .buffer = buffer.bind(.transfer_dst) });
     try mockPass(&builder, "Host", .{ .buffer = buffer.bind(.host_read) });
     try std.testing.expectError(error.UninitializedGraphResource, Plan.compile(&builder));
+}
+
+const MockMemory = struct {
+    var queries: usize = 0;
+
+    // Sizes are deliberately not multiples of the alignment, so packing must realign offsets.
+    fn requirements(desc: Desc) anyerror!rhi.MemoryRequirements {
+        queries += 1;
+        return switch (desc) {
+            .image => |d| .{ .size = @as(u64, d.width) * d.height * 4 + 512, .alignment = 4096, .type_bits = 0b0110, .dedicated = false },
+            .buffer => |d| .{ .size = d.size + 16, .alignment = 256, .type_bits = 0b0011, .dedicated = false },
+        };
+    }
+};
+
+const mock_device_buffer: Desc = .{ .buffer = .{
+    .size = 1000,
+    .usage = .{ .storage = true },
+    .name = "Mock device buffer",
+} };
+
+fn initialStates(graph: *const Graph) [max_resources]State {
+    var states: [max_resources]State = @splat(.{});
+    for (0..graph.builder.resource_count) |id| states[id] = graph.initialState(id);
+    return states;
+}
+
+fn expectAligned(placement: *const Placement, resources: []const Resource, alignment: u64) !void {
+    for (resources) |resource| try std.testing.expectEqual(0, placement.offset[resource.index] % alignment);
+}
+
+// Pass record functions are part of the structure, so cached builds come from one call site.
+fn buildImageChain(builder: *Builder) ![3]Resource {
+    builder.reset();
+    const chain = [3]Resource{ try builder.create(mock_image), try builder.create(mock_image), try builder.create(mock_image) };
+    const output = try builder.import(mock_image, .{ .image = .{} }, .{});
+    try mockPass(builder, "Draw first", .{ .out = chain[0].bind(.color_output) });
+    try mockPass(builder, "First to second", .{ .in = chain[0].bind(.fragment_sampled), .out = chain[1].bind(.color_output) });
+    try mockPass(builder, "Second to third", .{ .in = chain[1].bind(.fragment_sampled), .out = chain[2].bind(.color_output) });
+    try mockPass(builder, "Third to output", .{ .in = chain[2].bind(.compute_sampled), .out = output.bind(.compute_storage_write) });
+    try builder.exportResource(output);
+    return chain;
+}
+
+test "aliasing shares memory between disjoint lifetimes and separates overlapping ones" {
+    var graph: Graph = .{ .requirements = MockMemory.requirements };
+    const builder = &graph.builder;
+    const first, const second, const third = try buildImageChain(builder);
+    try std.testing.expect(!try graph.compile());
+    graph.provisioned_aliasing = true;
+
+    const placement = &graph.placement;
+    const size = placement.size[first.index];
+    try std.testing.expectEqual(1, placement.heap_count);
+    try std.testing.expectEqual(0, placement.heap[first.index]);
+    try std.testing.expectEqual(placement.offset[first.index], placement.offset[third.index]);
+    try std.testing.expect(!rangesOverlap(placement.offset[first.index], size, placement.offset[second.index], size));
+    try std.testing.expect(!rangesOverlap(placement.offset[second.index], size, placement.offset[third.index], size));
+    try expectAligned(placement, &.{ first, second, third }, 4096);
+    try std.testing.expectEqual(0b0110, placement.heap_bits[0]);
+    try std.testing.expectEqual(3 * size, placement.memory.unaliased_bytes);
+    try std.testing.expectEqual(std.mem.alignForward(u64, size, 4096) + size, placement.memory.aliased_bytes);
+    try std.testing.expectEqual(placement.heap_size[0], placement.memory.aliased_bytes);
+    const expected_percent = 100 * (1 - @as(f64, @floatFromInt(placement.memory.aliased_bytes)) / @as(f64, @floatFromInt(3 * size)));
+    try std.testing.expectEqual(expected_percent, placement.memory.reduction_percent);
+    try std.testing.expect(placement.memory.reduction_percent > 25);
+
+    // The third image enters undefined, after the first image's last read.
+    var initial = initialStates(&graph);
+    try std.testing.expectEqual(rhi.Layout.undefined, initial[third.index].layout);
+    try std.testing.expectEqual(7, try MockRhi.checkWith(builder, &graph.plan, &initial, placement));
+    const entry = for (graph.plan.boundaries[2].items()) |barrier| {
+        if (barrier.resource == third.index) break barrier;
+    } else return error.MissingAliasBarrier;
+    try std.testing.expect(entry.initial);
+    const resolved = (try resolveBarrier(entry, initial[third.index], true, false)).?;
+    try std.testing.expect(resolved.before.scope.stages & rhi.Stage.fragment != 0);
+
+    // Without the dependency on the first image, the mock reports the hazard.
+    const saved = placement.before[third.index];
+    graph.placement.before[third.index].scope = .{};
+    initial = initialStates(&graph);
+    try std.testing.expectError(error.AliasHazard, MockRhi.checkWith(builder, &graph.plan, &initial, &graph.placement));
+    graph.placement.before[third.index] = saved;
+
+    // A cache hit reuses the layout without querying the device again.
+    const queries = MockMemory.queries;
+    const offsets = graph.placement.offset;
+    _ = try buildImageChain(builder);
+    try std.testing.expect(try graph.compile());
+    try std.testing.expectEqual(queries, MockMemory.queries);
+    try std.testing.expectEqualSlices(u64, &offsets, &graph.placement.offset);
+}
+
+test "aliased buffers use their own heap and need the alias barrier" {
+    var graph: Graph = .{ .requirements = MockMemory.requirements };
+    const builder = &graph.builder;
+    builder.reset();
+    const buffers = [_]Resource{ try builder.create(mock_device_buffer), try builder.create(mock_device_buffer), try builder.create(mock_device_buffer) };
+    const image = try builder.create(mock_image);
+    const readback = try builder.create(mock_buffer);
+    const output = try builder.import(mock_buffer, .{ .buffer = .none }, .{});
+    try mockPass(builder, "Fill", .{ .out = buffers[0].bind(.compute_storage_write), .image = image.bind(.compute_storage_write) });
+    try mockPass(builder, "Step 1", .{ .in = buffers[0].bind(.compute_storage_read), .out = buffers[1].bind(.compute_storage_write) });
+    try mockPass(builder, "Step 2", .{ .in = buffers[1].bind(.compute_storage_read), .out = buffers[2].bind(.compute_storage_write) });
+    try mockPass(builder, "Copy", .{ .in = buffers[2].bind(.compute_storage_read), .image = image.bind(.compute_sampled), .out = readback.bind(.transfer_dst) });
+    try mockPass(builder, "Finish", .{ .in = readback.bind(.compute_storage_read), .out = output.bind(.compute_storage_write) });
+    try builder.exportResource(output);
+    _ = try graph.compile();
+    graph.provisioned_aliasing = true;
+    const placement = &graph.placement;
+    try std.testing.expectEqual(2, placement.heap_count);
+    try std.testing.expect(placement.heap[image.index] != placement.heap[buffers[0].index]);
+    try std.testing.expectEqual(placement.offset[buffers[0].index], placement.offset[buffers[2].index]);
+    try expectAligned(placement, &buffers, 256);
+    // Host-visible memory is never placed and still counts toward both totals.
+    try std.testing.expect(!placement.isPlaced(readback.index));
+    try std.testing.expectEqual(0b0011, placement.heap_bits[placement.heap[buffers[0].index]]);
+
+    var initial = initialStates(&graph);
+    _ = try MockRhi.checkWith(builder, &graph.plan, &initial, placement);
+    graph.placement.before[buffers[2].index].scope = .{};
+    initial = initialStates(&graph);
+    try std.testing.expectError(error.AliasHazard, MockRhi.checkWith(builder, &graph.plan, &initial, &graph.placement));
+}
+
+test "aliasing rejects a transient read before any write" {
+    var graph: Graph = .{ .requirements = MockMemory.requirements };
+    const builder = &graph.builder;
+    builder.reset();
+    const image = try builder.create(mock_image);
+    const output = try builder.import(mock_image, .{ .image = .{} }, .{});
+    try mockPass(builder, "Read garbage", .{ .in = image.bind(.fragment_sampled), .out = output.bind(.color_output) });
+    try builder.exportResource(output);
+    try std.testing.expectError(error.UninitializedGraphResource, graph.compile());
+}
+
+test "history swaps its pair, reports invalid contents, and carries hazards across frames" {
+    var graph: Graph = .{ .requirements = MockMemory.requirements };
+    const builder = &graph.builder;
+    const expected_valid = [_]bool{ false, true, true, false, false, true };
+    var last_current: ?u1 = null;
+    for (expected_valid, 0..) |expected, frame| {
+        builder.reset();
+        var desc = mock_image;
+        if (frame >= 4) desc.image.width *= 2;
+        const history = try builder.history(desc);
+        const output = try builder.import(mock_buffer, .{ .buffer = .none }, .{});
+        try mockPass(builder, "Accumulate", .{ .previous = history.previous.bind(.fragment_sampled), .current = history.current.bind(.color_output) });
+        try mockPass(builder, "Resolve", .{ .current = history.current.bind(.compute_sampled), .out = output.bind(.compute_storage_write) });
+        try builder.exportResource(output);
+        _ = try graph.compile();
+        try std.testing.expectEqual(expected, history.valid);
+
+        const previous_slot = graph.historySlot(builder.resources[history.previous.index]);
+        const current_slot = graph.historySlot(builder.resources[history.current.index]);
+        try std.testing.expect(previous_slot != current_slot);
+        if (expected) try std.testing.expectEqual(last_current.?, previous_slot);
+
+        // The first frame reads undefined contents without an error.
+        const initial = initialStates(&graph);
+        _ = try MockRhi.checkWith(builder, &graph.plan, &initial, null);
+        if (expected) {
+            // The read of last frame's write needs its barrier.
+            var broken = graph.plan;
+            broken.boundaries[0].count = 0;
+            try std.testing.expectError(error.ReadAfterWrite, MockRhi.checkWith(builder, &broken, &initial, null));
+        }
+        if (frame == 2) continue; // Built but never submitted.
+        graph.advance();
+        last_current = current_slot;
+    }
+    // Histories are outputs, so their writers survive culling, and current must be written.
+    builder.reset();
+    const unwritten = try builder.history(mock_image);
+    try mockPass(builder, "Read only current", .{ .current = unwritten.current.bind(.fragment_sampled), .previous = unwritten.previous.bind(.compute_sampled) });
+    try std.testing.expectError(error.UninitializedGraphResource, graph.compile());
 }
