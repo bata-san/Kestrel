@@ -322,6 +322,20 @@ def make_broken():
     write("broken_extension.gltf", b.gltf(doc))
 
 
+def make_texture_sources():
+    """Sources for the texture cooking tests (BC compression, mips, cache, composition)."""
+    grad = Image.new("RGBA", (64, 40))
+    grad.putdata([(x * 4, y * 6, (x * y) % 256, 255 - x * 2) for y in range(40) for x in range(64)])
+    write("gradient_64x40.png", png_bytes(grad))
+    # Separate roughness (R) and metalness (R) maps, as in FBX material exports.
+    rough = Image.new("L", (8, 4))
+    rough.putdata([x * 32 for y in range(4) for x in range(8)])
+    write("rough_8x4.png", png_bytes(rough))
+    metal = Image.new("L", (8, 4))
+    metal.putdata([y * 64 for y in range(4) for x in range(8)])
+    write("metal_8x4.png", png_bytes(metal))
+
+
 if __name__ == "__main__":
     make_images()
     make_triangle()
@@ -332,3 +346,4 @@ if __name__ == "__main__":
     make_tangents()
     make_external()
     make_broken()
+    make_texture_sources()

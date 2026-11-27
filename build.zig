@@ -235,9 +235,30 @@ pub fn build(b: *std.Build) void {
     const gltf_info_run = b.addRunArtifact(gltf_info_exe);
     if (b.args) |args| gltf_info_run.addArgs(args);
     b.step("gltf-info", "Load a glTF file and print scene statistics and load timings (-- <path>)").dependOn(&gltf_info_run.step);
+
+    const asset_info_exe = b.addExecutable(.{
+        .name = "asset-info",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/asset/asset_info.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    for (modules, built_modules) |entry, module| {
+        if (std.mem.eql(u8, entry.name, "platform") or std.mem.eql(u8, entry.name, "core") or std.mem.eql(u8, entry.name, "asset")) {
+            asset_info_exe.root_module.addImport(entry.name, module);
+        }
+    }
+    const asset_info_run = b.addRunArtifact(asset_info_exe);
+    if (b.args) |args| asset_info_run.addArgs(args);
+    b.step("asset-info", "Load an FBX or glTF scene and print statistics and load timings (-- <path> [options])").dependOn(&asset_info_run.step);
 }
 
-/// stb_image and MikkTSpace, compiled against Kestrel's libc shim (no C runtime is linked).
+/// ufbx configuration header (next to ufbx.h): no libc, no stdio, allocation only
+/// through Kestrel's callbacks, unused features compiled out.
+const ufbx_config = "\"kestrel_ufbx_config.h\"";
+
+/// stb_image, MikkTSpace and ufbx, compiled against Kestrel's libc shim (no C runtime is linked).
 /// Built as a static library so modules that import `asset` without using it
 /// do not pull in the objects (and their references to the Zig-side allocator).
 fn addAssetCSources(b: *std.Build, asset: *std.Build.Module) void {
@@ -254,7 +275,19 @@ fn addAssetCSources(b: *std.Build, asset: *std.Build.Module) void {
     const flags: []const []const u8 = &.{"-std=c99"};
     c_module.addCSourceFile(.{ .file = b.path(third_party ++ "/stb/stb_image.c"), .flags = flags });
     c_module.addCSourceFile(.{ .file = b.path(third_party ++ "/mikktspace/mikktspace.c"), .flags = flags });
+    c_module.addCSourceFile(.{ .file = b.path(third_party ++ "/ufbx/ufbx.c"), .flags = &.{ "-std=c11", "-DUFBX_CONFIG_HEADER=" ++ ufbx_config } });
     asset.linkLibrary(b.addLibrary(.{ .name = "kestrel-asset-c", .root_module = c_module }));
+
+    // Zig declarations of the ufbx API, translated with the same configuration.
+    const translate_ufbx = b.addTranslateC(.{
+        .root_source_file = b.path(third_party ++ "/ufbx/ufbx.h"),
+        .target = asset.resolved_target.?,
+        .optimize = .Debug,
+    });
+    translate_ufbx.defineCMacro("UFBX_CONFIG_HEADER", ufbx_config);
+    const ufbx_c = translate_ufbx.createModule();
+    ufbx_c.link_libc = false;
+    asset.addImport("ufbx_c", ufbx_c);
 }
 
 fn sdkTool(b: *std.Build, name: []const u8) ?[]const u8 {
