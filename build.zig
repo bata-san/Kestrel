@@ -13,6 +13,7 @@ const std = @import("std");
 const modules = [_]struct { name: []const u8, path: []const u8 }{
     .{ .name = "platform", .path = "src/platform/root.zig" },
     .{ .name = "core", .path = "src/core/root.zig" },
+    .{ .name = "engine", .path = "src/engine/root.zig" },
     .{ .name = "rhi", .path = "src/rhi/root.zig" },
     .{ .name = "app", .path = "src/app/main.zig" },
 };
