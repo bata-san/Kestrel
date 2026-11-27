@@ -33,6 +33,7 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
     const test_step = b.step("test", "Run all module unit tests");
     @import("build/bvh.zig").addTests(b, optimize);
+    @import("build/input.zig").addTests(b, optimize);
     const build_options = b.addOptions();
     build_options.addOption(bool, "tracy", b.option(bool, "tracy", "Reserve the Tracy backend switch") orelse false);
     const update_golden = b.option(bool, "update-golden", "Update golden hashes during gpu-test") orelse false;
@@ -125,6 +126,7 @@ pub fn build(b: *std.Build) void {
 
     const gpu_test = b.addRunArtifact(executable);
     gpu_test.addArgs(&.{ "--headless", "--frames", "5", "--gpu-test", "--check-zero-alloc", "--check-no-sync-pipeline" });
+    gpu_test.step.dependOn(@import("build/input.zig").addGpuTests(b, executable, built_modules[0], built_modules[1]));
     gpu_test.setCwd(b.path("."));
     gpu_test.setEnvironmentVariable("VK_LAYER_GPUAV_ENABLE", "true");
     const cubes_test = b.addRunArtifact(executable);
