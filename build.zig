@@ -24,6 +24,8 @@ pub fn build(b: *std.Build) void {
     } });
     const optimize = b.standardOptimizeOption(.{});
     const test_step = b.step("test", "Run all module unit tests");
+    const build_options = b.addOptions();
+    build_options.addOption(bool, "tracy", b.option(bool, "tracy", "Reserve the Tracy backend switch") orelse false);
 
     // Order modules from lowest to highest. Each module can import only earlier
     // entries. Insert new layers in dependency order before the app entry.
@@ -37,6 +39,7 @@ pub fn build(b: *std.Build) void {
         for (modules[0..index], built_modules[0..index]) |lower, lower_module| {
             module.addImport(lower.name, lower_module);
         }
+        if (std.mem.eql(u8, entry.name, "core")) module.addOptions("build_options", build_options);
         built_modules[index] = module;
 
         const unit_tests = b.addTest(.{ .name = entry.name, .root_module = module });
@@ -53,4 +56,9 @@ pub fn build(b: *std.Build) void {
     const run = b.addRunArtifact(executable);
     if (b.args) |args| run.addArgs(args);
     run_step.dependOn(&run.step);
+
+    const smoke_step = b.step("smoke", "Check for frame allocations over 600 headless frames");
+    const smoke = b.addRunArtifact(executable);
+    smoke.addArgs(&.{ "--headless", "--frames", "600", "--check-zero-alloc", "--metrics-out", "zig-out/metrics" });
+    smoke_step.dependOn(&smoke.step);
 }

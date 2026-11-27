@@ -1,0 +1,107 @@
+const std = @import("std");
+
+const Handle = *anyopaque;
+const invalid_handle = ~@as(usize, 0);
+const invalid_attributes = ~@as(u32, 0);
+const directory_attribute: u32 = 0x10;
+const path_not_found: u32 = 3;
+const path_capacity = 32_768;
+
+extern "kernel32" fn GetFullPathNameW(path: [*:0]const u16, capacity: u32, buffer: [*]u16, name: ?*[*]u16) callconv(.winapi) u32;
+extern "kernel32" fn CreateDirectoryW(path: [*:0]const u16, security: ?*anyopaque) callconv(.winapi) i32;
+extern "kernel32" fn GetFileAttributesW(path: [*:0]const u16) callconv(.winapi) u32;
+extern "kernel32" fn GetLastError() callconv(.winapi) u32;
+extern "kernel32" fn CreateFileW(path: [*:0]const u16, access: u32, share: u32, security: ?*anyopaque, disposition: u32, attributes: u32, template: ?Handle) callconv(.winapi) Handle;
+extern "kernel32" fn WriteFile(file: Handle, buffer: [*]const u8, size: u32, written: *u32, overlapped: ?*anyopaque) callconv(.winapi) i32;
+extern "kernel32" fn CloseHandle(file: Handle) callconv(.winapi) i32;
+
+pub const Directory = struct {
+    path: [path_capacity]u16,
+    len: usize,
+
+    /// Open or create an output directory, including missing parents.
+    pub fn init(self: *Directory, path: []const u8) !void {
+        if (path.len == 0 or std.mem.indexOfScalar(u8, path, 0) != null) return error.InvalidPath;
+        var wide: [path_capacity]u16 = undefined;
+        const len = try std.unicode.calcWtf16LeLen(path);
+        if (len >= wide.len) return error.PathTooLong;
+        _ = try std.unicode.wtf8ToWtf16Le(wide[0..len], path);
+        wide[len] = 0;
+        const full_len = GetFullPathNameW(wide[0..len :0], self.path.len, &self.path, null);
+        if (full_len == 0) return error.InvalidPath;
+        if (full_len >= self.path.len) return error.PathTooLong;
+        self.len = full_len;
+        while (self.len > 3 and self.path[self.len - 1] == '\\') self.len -= 1;
+        if (self.len + 1 >= self.path.len) return error.PathTooLong;
+
+        self.path[self.len] = 0;
+        try ensureDirectory(self.path[0..self.len :0]);
+        if (self.path[self.len - 1] == '\\') return;
+        self.path[self.len] = '\\';
+        self.len += 1;
+    }
+
+    /// Create or truncate a file under this directory. Name is a single path component.
+    pub fn createFile(self: *Directory, name: [:0]const u16) !File {
+        if (name.len >= self.path.len - self.len) return error.PathTooLong;
+        const end = self.len + name.len;
+        @memcpy(self.path[self.len..end], name);
+        self.path[end] = 0;
+
+        const generic_write = 0x4000_0000;
+        const create_always = 2;
+        const normal_attribute = 0x80;
+        const handle = CreateFileW(self.path[0..end :0], generic_write, 0, null, create_always, normal_attribute, null);
+        if (@intFromPtr(handle) == invalid_handle) return error.FileCreateFailed;
+        return .{ .handle = handle };
+    }
+};
+
+fn ensureDirectory(path: [:0]u16) error{DirectoryCreateFailed}!void {
+    var end = path.len;
+    while (!try makeDirectory(path[0..end :0])) {
+        const separator = std.mem.lastIndexOfScalar(u16, path[0..end], '\\') orelse return error.DirectoryCreateFailed;
+        if (end != path.len) path[end] = '\\';
+        end = separator;
+        if (end <= 2) return error.DirectoryCreateFailed;
+        path[end] = 0;
+    }
+    while (end < path.len) {
+        path[end] = '\\';
+        end += 1 + (std.mem.indexOfScalar(u16, path[end + 1 ..], '\\') orelse path.len - end - 1);
+        const saved = path[end];
+        path[end] = 0;
+        const ready = try makeDirectory(path[0..end :0]);
+        path[end] = saved;
+        if (!ready) return error.DirectoryCreateFailed;
+    }
+}
+
+/// False means a parent is missing.
+fn makeDirectory(path: [:0]const u16) error{DirectoryCreateFailed}!bool {
+    if (CreateDirectoryW(path, null) != 0) return true;
+    const result = GetLastError();
+    const attributes = GetFileAttributesW(path);
+    if (attributes != invalid_attributes and attributes & directory_attribute != 0) return true;
+    if (result == path_not_found) return false;
+    return error.DirectoryCreateFailed;
+}
+
+pub const File = struct {
+    handle: Handle,
+
+    pub fn close(self: File) void {
+        _ = CloseHandle(self.handle);
+    }
+
+    pub fn writeAll(self: File, bytes: []const u8) error{FileWriteFailed}!void {
+        var remaining = bytes;
+        while (remaining.len != 0) {
+            const size: u32 = @intCast(@min(remaining.len, 0xffff_ffff));
+            var written: u32 = 0;
+            if (WriteFile(self.handle, remaining.ptr, size, &written, null) == 0 or written == 0)
+                return error.FileWriteFailed;
+            remaining = remaining[written..];
+        }
+    }
+};
