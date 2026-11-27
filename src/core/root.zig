@@ -1,5 +1,6 @@
 pub const jobs = @import("jobs/root.zig");
 pub const log = @import("log.zig");
+pub const math = @import("math/root.zig");
 pub const metrics = @import("metrics.zig");
 pub const profiler = @import("profiler.zig");
 
@@ -25,6 +26,7 @@ test {
     _ = handle;
     _ = jobs;
     _ = log;
+    _ = math;
     _ = metrics;
     _ = profiler.tracy_enabled;
 }
