@@ -6,6 +6,8 @@ pub const Pool = struct {
     handle: enum(u64) { _ },
     period_ns: f32,
     valid_bits: u32,
+    compute_bits: u32,
+    shared_clock: bool,
 
     pub fn init(count: u32) !Pool {
         const ctx = try context.get();
@@ -18,7 +20,15 @@ pub const Pool = struct {
         };
         var pool: vk.VkQueryPool = null;
         try check(ctx.device.dispatch.vkCreateQueryPool(ctx.device.handle, &info, null, &pool), "vkCreateQueryPool");
-        return .{ .handle = @enumFromInt(@intFromPtr(pool)), .period_ns = ctx.device.limits.timestampPeriod, .valid_bits = bits };
+        // Enabling calibrated timestamps guarantees a shared device time domain across queues.
+        const caps = ctx.device.caps;
+        return .{
+            .handle = @enumFromInt(@intFromPtr(pool)),
+            .period_ns = ctx.device.limits.timestampPeriod,
+            .valid_bits = bits,
+            .compute_bits = ctx.device.families.compute_only.timestamp_bits,
+            .shared_clock = caps.calibrated_timestamps_khr or caps.calibrated_timestamps_ext,
+        };
     }
 
     pub fn deinit(self: Pool) void {
@@ -46,8 +56,9 @@ pub const Pool = struct {
         try check(ctx.device.dispatch.vkGetQueryPoolResults(ctx.device.handle, self.native(), first, @intCast(results.len), results.len * @sizeOf(u64), results.ptr, @sizeOf(u64), vk.VK_QUERY_RESULT_64_BIT), "vkGetQueryPoolResults");
     }
 
-    pub fn elapsedNs(self: Pool, start: u64, end: u64) u64 {
-        const mask = if (self.valid_bits == 64) ~@as(u64, 0) else (@as(u64, 1) << @as(u6, @intCast(self.valid_bits))) - 1;
+    pub fn elapsedNs(self: Pool, start: u64, end: u64, compute: bool) u64 {
+        const bits = if (compute) self.compute_bits else self.valid_bits;
+        const mask = if (bits == 64) ~@as(u64, 0) else (@as(u64, 1) << @as(u6, @intCast(bits))) - 1;
         return @intFromFloat(@as(f64, @floatFromInt((end -% start) & mask)) * self.period_ns);
     }
 };

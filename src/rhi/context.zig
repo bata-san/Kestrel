@@ -41,6 +41,8 @@ const Command = extern struct {
     frame: u32,
     queue: Queue,
     phase: enum(u8) { idle, recording, ready, submitted } = .idle,
+    dependency_queue: Queue = .graphics,
+    dependency_value: u64 = 0,
 };
 
 const CommandPool = extern struct {
@@ -304,6 +306,7 @@ pub fn beginCommands(queue: Queue, thread: u32) !CommandBuffer {
     };
     try check(ctx.device.dispatch.vkBeginCommandBuffer(command.handle, &info), "vkBeginCommandBuffer");
     command.phase = .recording;
+    command.dependency_value = 0;
     pool.used += 1;
     return id;
 }
@@ -320,6 +323,18 @@ pub fn endCommands(id: CommandBuffer) !void {
     if (command.phase != .recording) return error.CommandBufferNotRecording;
     try check(ctx.device.dispatch.vkEndCommandBuffer(command.handle), "vkEndCommandBuffer");
     command.phase = .ready;
+}
+
+/// Attach an all-commands timeline dependency to the submission of a recording command buffer.
+pub fn setCommandDependency(id: CommandBuffer, source: Queue, value: u64) !void {
+    const ctx = try get();
+    const command = try ctx.activeCommand(id);
+    if (command.phase != .recording) return error.CommandBufferNotRecording;
+    const queue = ctx.queues[@intFromEnum(source)];
+    if (queue.timeline == null or value == 0 or value > queue.submitted) return error.ValueNotSubmitted;
+    if (command.dependency_value != 0) return error.CommandDependencyAlreadySet;
+    command.dependency_queue = source;
+    command.dependency_value = value;
 }
 
 /// Queue submission, frame transitions and resource lifetime changes are main-thread operations.
@@ -347,7 +362,8 @@ pub fn submitWithBinarySignal(queue: Queue, commands: []const CommandBuffer, wai
         };
     }
     var native_waits: [max_submit_waits]vk.VkSemaphoreSubmitInfo = undefined;
-    for (waits, 0..) |wait, index| {
+    var wait_count: usize = 0;
+    for (waits) |wait| {
         const semaphore = if (wait.queue) |source| native: {
             const owner = ctx.queues[@intFromEnum(source)];
             if (owner.timeline == null or wait.value > owner.submitted) return error.ValueNotSubmitted;
@@ -357,12 +373,22 @@ pub fn submitWithBinarySignal(queue: Queue, commands: []const CommandBuffer, wai
             if (!object.timeline and wait.value != 0) return error.InvalidBinarySemaphoreValue;
             break :native object.handle;
         };
-        native_waits[index] = .{
+        try appendWait(&native_waits, &wait_count, .{
             .sType = vk.VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
             .semaphore = semaphore,
             .value = wait.value,
             .stageMask = wait.stages,
-        };
+        });
+    }
+    for (commands) |id| {
+        const command = try ctx.activeCommand(id);
+        if (command.dependency_value == 0) continue;
+        try appendWait(&native_waits, &wait_count, .{
+            .sType = vk.VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+            .semaphore = ctx.queues[@intFromEnum(command.dependency_queue)].timeline,
+            .value = command.dependency_value,
+            .stageMask = Stage.all_commands,
+        });
     }
 
     const value = std.math.add(u64, state.submitted, 1) catch return error.TimelineExhausted;
@@ -386,7 +412,7 @@ pub fn submitWithBinarySignal(queue: Queue, commands: []const CommandBuffer, wai
     }
     const info: vk.VkSubmitInfo2 = .{
         .sType = vk.VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
-        .waitSemaphoreInfoCount = @intCast(waits.len),
+        .waitSemaphoreInfoCount = @intCast(wait_count),
         .pWaitSemaphoreInfos = &native_waits,
         .commandBufferInfoCount = @intCast(commands.len),
         .pCommandBufferInfos = &native_commands,
@@ -398,6 +424,18 @@ pub fn submitWithBinarySignal(queue: Queue, commands: []const CommandBuffer, wai
     ctx.frames[ctx.frame_index].submitted[q] = value;
     for (commands) |id| ctx.commands.get(id).?.phase = .submitted;
     return value;
+}
+
+fn appendWait(waits: *[max_submit_waits]vk.VkSemaphoreSubmitInfo, count: *usize, wait: vk.VkSemaphoreSubmitInfo) !void {
+    for (waits[0..count.*]) |*existing| {
+        if (existing.semaphore != wait.semaphore) continue;
+        existing.value = @max(existing.value, wait.value);
+        existing.stageMask |= wait.stageMask;
+        return;
+    }
+    if (count.* == waits.len) return error.SubmitTooLarge;
+    waits[count.*] = wait;
+    count.* += 1;
 }
 
 pub fn waitValue(queue: Queue, value: u64) !void {
