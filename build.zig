@@ -82,6 +82,7 @@ pub fn build(b: *std.Build) void {
         }
         if (std.mem.eql(u8, entry.name, "core")) module.addOptions("build_options", build_options);
         if (std.mem.eql(u8, entry.name, "asset")) addAssetCSources(b, module);
+        if (std.mem.eql(u8, entry.name, "engine")) @import("build/jolt.zig").add(b, module);
         if (std.mem.eql(u8, entry.name, "rhi")) {
             module.addImport("vulkan_c", vulkan_c);
             module.addOptions("build_options", vulkan_options);
