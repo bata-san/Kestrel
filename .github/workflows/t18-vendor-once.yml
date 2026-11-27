@@ -1,0 +1,61 @@
+name: T18 pinned vendor import
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: write
+jobs:
+  vendor:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/tracy'
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Import verified pinned upstream sources
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $tmp = Join-Path $env:RUNNER_TEMP ('kestrel-vendor-' + [guid]::NewGuid().ToString())
+          New-Item -ItemType Directory $tmp | Out-Null
+          try {
+            $zip = Join-Path $tmp 'upstream.zip'
+            & curl.exe --fail --location --retry 2 --max-time 420 --output $zip 'https://codeload.github.com/wolfpld/tracy/zip/c556831ddc6fe26d2fce01c14c97205a9dad46d5'
+            if ($LASTEXITCODE -ne 0) { throw 'Download failed.' }
+            $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+            Expand-Archive $zip -DestinationPath $tmp
+            $src = (Get-ChildItem $tmp -Directory | Select-Object -First 1).FullName
+            $license = Join-Path $src 'LICENSE'
+            $blob = (& git hash-object --no-filters $license).Trim()
+            if ($LASTEXITCODE -ne 0 -or $blob -ne '62016082197c26492274b66f2e04c6ed5a62779c') { throw 'License blob mismatch.' }
+            $dest = 'src/platform/third_party/tracy'
+            if (Test-Path $dest) { throw 'Vendor directory already exists.' }
+            New-Item -ItemType Directory $dest -Force | Out-Null
+            Copy-Item -LiteralPath $license -Destination (Join-Path $dest 'LICENSE')
+            Copy-Item -LiteralPath (Join-Path $src 'public') -Destination $dest -Recurse
+            @(
+              '# tracy'
+              ''
+              'Upstream: https://github.com/wolfpld/tracy'
+              'Release: v0.12.2'
+              'Commit: c556831ddc6fe26d2fce01c14c97205a9dad46d5'
+              'License: BSD-3-Clause (see LICENSE)'
+              "SHA-256 (upstream commit ZIP): $sha"
+              ''
+              'Selected upstream source directories are imported without edits.'
+            ) | Set-Content -Path (Join-Path $dest 'README.md') -Encoding ascii
+            & git -c core.autocrlf=false add -- $dest
+            if ($LASTEXITCODE -ne 0) { throw 'Staging sources failed.' }
+            & git rm -- '.github/workflows/t18-vendor-once.yml'
+            if ($LASTEXITCODE -ne 0) { throw 'Removing one-time workflow failed.' }
+            & git -c user.name='Kestrel automation' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Import pinned tracy v0.12.2 sources'
+            if ($LASTEXITCODE -ne 0) { throw 'Commit failed.' }
+            & git push origin 'HEAD:refs/heads/codex/tracy'
+            if ($LASTEXITCODE -ne 0) { throw 'Non-fast-forward or permission failure; no forced push.' }
+            Write-Host "Archive SHA-256: $sha"
+            & git rev-parse HEAD
+          } finally {
+            Remove-Item $tmp -Recurse -Force
+          }
