@@ -31,6 +31,7 @@ pub fn build(b: *std.Build) void {
     } });
     const optimize = b.standardOptimizeOption(.{});
     const test_step = b.step("test", "Run all module unit tests");
+    @import("build/cook.zig").addTests(b, optimize);
     const build_options = b.addOptions();
     build_options.addOption(bool, "tracy", b.option(bool, "tracy", "Reserve the Tracy backend switch") orelse false);
     const update_golden = b.option(bool, "update-golden", "Update golden hashes during gpu-test") orelse false;
