@@ -15,6 +15,7 @@ const gpu_types = @import("src/renderer/gpu_types.zig");
 const modules = [_]struct { name: []const u8, path: []const u8 }{
     .{ .name = "platform", .path = "src/platform/root.zig" },
     .{ .name = "core", .path = "src/core/root.zig" },
+    .{ .name = "bvh", .path = "src/bvh/root.zig" },
     .{ .name = "asset", .path = "src/asset/root.zig" },
     .{ .name = "rhi", .path = "src/rhi/root.zig" },
     .{ .name = "rendergraph", .path = "src/rendergraph/root.zig" },
@@ -31,8 +32,15 @@ pub fn build(b: *std.Build) void {
     } });
     const optimize = b.standardOptimizeOption(.{});
     const test_step = b.step("test", "Run all module unit tests");
+    @import("build/bvh.zig").addTests(b, optimize);
+    @import("build/input.zig").addTests(b, optimize);
+    @import("build/cook.zig").addTests(b, optimize);
     const build_options = b.addOptions();
-    build_options.addOption(bool, "tracy", b.option(bool, "tracy", "Reserve the Tracy backend switch") orelse false);
+    const tracy = b.option(bool, "tracy", "Enable the Tracy client (on-demand)") orelse false;
+    build_options.addOption(bool, "tracy", tracy);
+    const tracy_build = @import("build/tracy.zig");
+    const tracy_lib = if (tracy) tracy_build.client(b, target, optimize) else null;
+    tracy_build.addTests(b, target, optimize, build_options, tracy_lib);
     const update_golden = b.option(bool, "update-golden", "Update golden hashes during gpu-test") orelse false;
     const app_options = b.addOptions();
     app_options.addOption(bool, "update_golden", update_golden);
@@ -77,11 +85,17 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         });
         for (modules[0..index], built_modules[0..index]) |lower, lower_module| {
-            if (!std.mem.eql(u8, entry.name, "rendergraph") or std.mem.eql(u8, lower.name, "rhi"))
+            if ((!std.mem.eql(u8, entry.name, "rendergraph") or std.mem.eql(u8, lower.name, "rhi")) and
+                (!std.mem.eql(u8, entry.name, "bvh") or std.mem.eql(u8, lower.name, "core")))
                 module.addImport(lower.name, lower_module);
         }
-        if (std.mem.eql(u8, entry.name, "core")) module.addOptions("build_options", build_options);
+        if (std.mem.eql(u8, entry.name, "core")) {
+            module.addOptions("build_options", build_options);
+            if (tracy_lib) |lib| module.linkLibrary(lib);
+        }
         if (std.mem.eql(u8, entry.name, "asset")) addAssetCSources(b, module);
+        if (std.mem.eql(u8, entry.name, "engine")) @import("build/jolt.zig").add(b, module);
+        if (std.mem.eql(u8, entry.name, "engine")) @import("build/recast.zig").add(b, module);
         if (std.mem.eql(u8, entry.name, "rhi")) {
             module.addImport("vulkan_c", vulkan_c);
             module.addOptions("build_options", vulkan_options);
@@ -122,6 +136,7 @@ pub fn build(b: *std.Build) void {
 
     const gpu_test = b.addRunArtifact(executable);
     gpu_test.addArgs(&.{ "--headless", "--frames", "5", "--gpu-test", "--check-zero-alloc", "--check-no-sync-pipeline" });
+    gpu_test.step.dependOn(@import("build/input.zig").addGpuTests(b, executable, built_modules[0], built_modules[1]));
     gpu_test.setCwd(b.path("."));
     gpu_test.setEnvironmentVariable("VK_LAYER_GPUAV_ENABLE", "true");
     const cubes_test = b.addRunArtifact(executable);
@@ -206,6 +221,8 @@ pub fn build(b: *std.Build) void {
     cubes_gpu.addArgs(&.{ "--smoke-gpu", "--scene", "cubes", "--frames", "300", "--check-zero-alloc", "--check-no-sync-pipeline", "--metrics-out", "zig-out/metrics-cubes", "--fps-cap", "0", "--screenshot", "zig-out/cubes.png" });
     cubes_gpu.step.dependOn(&windowed_gpu.step);
     smoke_window.dependOn(&cubes_gpu.step);
+
+    @import("build/bvh.zig").addBench(b, target, built_modules[0], built_modules[1], built_modules[2]);
 
     const bench_jobs_module = b.createModule(.{
         .root_source_file = b.path("src/core/jobs/bench.zig"),

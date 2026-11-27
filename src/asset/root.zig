@@ -8,6 +8,7 @@ pub const gltf = @import("gltf/root.zig");
 pub const fbx = @import("fbx/root.zig");
 pub const image = @import("image/root.zig");
 pub const texture = @import("texture.zig");
+pub const cook = @import("cook/root.zig");
 
 const c_alloc = @import("c_alloc.zig");
 const Arena = @import("core").memory.Arena;
@@ -36,6 +37,8 @@ pub fn sceneFormat(path: []const u8) ?SceneFormat {
 
 /// Load a glTF or FBX scene, chosen by file extension.
 pub fn loadScene(out: *Arena, path: []const u8, options: SceneOptions) !gltf.Scene {
+    const zone = @import("core").profiler.zoneAt("Asset load", @src());
+    defer zone.end();
     const format = sceneFormat(path) orelse return error.UnsupportedSceneFormat;
     switch (format) {
         .gltf => return gltf.loadFile(out, path, .{
@@ -64,6 +67,7 @@ test {
     _ = fbx;
     _ = image;
     _ = texture;
+    _ = cook;
 }
 
 test "scene format by extension" {
