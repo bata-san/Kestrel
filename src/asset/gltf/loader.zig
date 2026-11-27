@@ -514,9 +514,8 @@ const Loader = struct {
             attributes |= types.Attribute.texcoord1;
         }
         if (a.COLOR_0) |index| {
-            const comps = self.doc.accessors[index].type;
-            const four = std.mem.eql(u8, comps, "VEC4");
             const d = try self.readAttribute(ta, index, n, &.{ 3, 4 });
+            const four = d.len == n * 4;
             for (streams.colors, 0..) |*v, i| {
                 v.* = if (four)
                     Vec4.init(d[i * 4], d[i * 4 + 1], d[i * 4 + 2], d[i * 4 + 3])

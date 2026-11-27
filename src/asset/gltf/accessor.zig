@@ -165,11 +165,15 @@ pub fn read(comptime T: type, ctx: Context, allocator: std.mem.Allocator, index:
 
     const count: usize = @intCast(acc.count);
     const element_size = element.byteSize(component_size);
+    // Validate the source range before allocating so a bogus count cannot force a large allocation.
+    const span: ?Span = if (acc.bufferView) |view_index|
+        try resolveView(ctx, view_index, acc.byteOffset, acc.count, element_size, true)
+    else
+        null;
     const values = try allocator.alloc(T, count * comps);
-    if (acc.bufferView) |view_index| {
-        const span = try resolveView(ctx, view_index, acc.byteOffset, acc.count, element_size, true);
+    if (span) |s| {
         for (0..count) |i| {
-            loadElement(T, values[i * comps ..], span.data[i * span.stride ..], ct, acc.normalized, comps);
+            loadElement(T, values[i * comps ..], s.data[i * s.stride ..], ct, acc.normalized, comps);
         }
     } else {
         @memset(values, 0);

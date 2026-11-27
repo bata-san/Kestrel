@@ -274,6 +274,19 @@ test "broken inputs return errors and leave the arena unchanged" {
     try testing.expectError(error.InvalidJson, f.load("not json", .{}));
     try testing.expectError(error.InvalidJson, f.load("{\"asset\":{}}", .{}));
     try testing.expectError(error.UnsupportedVersion, f.load("{\"asset\":{\"version\":\"1.0\"}}", .{}));
+    // Dangling indices into other arrays.
+    try testing.expectError(error.InvalidAccessor, f.load(
+        \\{"asset":{"version":"2.0"},"meshes":[{"primitives":[{"attributes":{"POSITION":5}}]}]}
+    , .{}));
+    try testing.expectError(error.InvalidMesh, f.load(
+        \\{"asset":{"version":"2.0"},"nodes":[{"mesh":3}]}
+    , .{}));
+    try testing.expectError(error.InvalidNodeHierarchy, f.load(
+        \\{"asset":{"version":"2.0"},"scenes":[{"nodes":[7]}]}
+    , .{}));
+    try testing.expectError(error.InvalidJson, f.load(
+        \\{"asset":{"version":"2.0"},"accessors":[{"componentType":5126,"count":-1,"type":"VEC3"}]}
+    , .{}));
     try testing.expectEqual(used, f.arena.stats().used);
 
     const glb = fixture("textured.glb");
