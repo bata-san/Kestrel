@@ -61,4 +61,18 @@ pub fn build(b: *std.Build) void {
     const smoke = b.addRunArtifact(executable);
     smoke.addArgs(&.{ "--headless", "--frames", "600", "--check-zero-alloc", "--metrics-out", "zig-out/metrics" });
     smoke_step.dependOn(&smoke.step);
+
+    const bench_jobs_module = b.createModule(.{
+        .root_source_file = b.path("src/core/jobs/bench.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    bench_jobs_module.addImport("platform", built_modules[0]);
+    bench_jobs_module.addImport("core", built_modules[1]);
+    const bench_jobs_exe = b.addExecutable(.{
+        .name = "bench-jobs",
+        .root_module = bench_jobs_module,
+    });
+    const bench_jobs_step = b.step("bench-jobs", "Run job system parallelFor benchmark");
+    bench_jobs_step.dependOn(&b.addRunArtifact(bench_jobs_exe).step);
 }
