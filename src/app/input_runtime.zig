@@ -53,8 +53,16 @@ pub const Runtime = struct {
         packet.sample.wheel_vertical = raw.wheel_vertical;
         packet.sample.wheel_horizontal = raw.wheel_horizontal;
         for (self.pads.states, &packet.sample.pads) |src, *dst| dst.* = .{
-            .connected = src.connected, .buttons = src.buttons, .pressed = src.pressed, .released = src.released,
-            .lx = src.lx, .ly = src.ly, .rx = src.rx, .ry = src.ry, .lt = src.lt, .rt = src.rt,
+            .connected = src.connected,
+            .buttons = src.buttons,
+            .pressed = src.pressed,
+            .released = src.released,
+            .lx = src.lx,
+            .ly = src.ly,
+            .rx = src.rx,
+            .ry = src.ry,
+            .lt = src.lt,
+            .rt = src.rt,
         };
         if (self.recording) |file| {
             var bytes: [replay.frame_size]u8 = undefined;

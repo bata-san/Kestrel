@@ -63,9 +63,16 @@ pub const Gamepads = struct {
             }
             const pad = raw.gamepad;
             state.* = .{
-                .connected = 1, .buttons = pad.buttons,
-                .pressed = pad.buttons & ~state.buttons, .released = state.buttons & ~pad.buttons,
-                .lx = pad.lx, .ly = pad.ly, .rx = pad.rx, .ry = pad.ry, .lt = pad.lt, .rt = pad.rt,
+                .connected = 1,
+                .buttons = pad.buttons,
+                .pressed = pad.buttons & ~state.buttons,
+                .released = state.buttons & ~pad.buttons,
+                .lx = pad.lx,
+                .ly = pad.ly,
+                .rx = pad.rx,
+                .ry = pad.ry,
+                .lt = pad.lt,
+                .rt = pad.rt,
             };
         }
     }

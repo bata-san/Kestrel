@@ -96,8 +96,16 @@ pub fn decode(bytes: *const [frame_size]u8, expected_index: u64) !Frame {
     frame.sample.wheel_horizontal = r.get(i32);
     for (&frame.sample.pads) |*pad| {
         pad.* = .{
-            .connected = r.get(u8), .buttons = r.get(u16), .pressed = r.get(u16), .released = r.get(u16),
-            .lx = r.get(i16), .ly = r.get(i16), .rx = r.get(i16), .ry = r.get(i16), .lt = r.get(u8), .rt = r.get(u8),
+            .connected = r.get(u8),
+            .buttons = r.get(u16),
+            .pressed = r.get(u16),
+            .released = r.get(u16),
+            .lx = r.get(i16),
+            .ly = r.get(i16),
+            .rx = r.get(i16),
+            .ry = r.get(i16),
+            .lt = r.get(u8),
+            .rt = r.get(u8),
         };
         if (pad.connected > 1 or (pad.connected == 0 and pad.buttons != 0)) return error.InvalidReplay;
     }

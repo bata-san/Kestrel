@@ -271,7 +271,7 @@ pub const Map = struct {
         for (self.bindings[0..self.binding_count]) |binding| {
             const line = try std.fmt.bufPrint(out[cursor..], "{s} {d} {d} {s} {d} {d} {d} {d}\n", .{
                 @tagName(binding.source.kind), binding.source.code, binding.source.pad, @tagName(binding.target),
-                binding.index, binding.modifiers, binding.mouse_gate, binding.scale,
+                binding.index,                 binding.modifiers,   binding.mouse_gate, binding.scale,
             });
             cursor += line.len;
         }
