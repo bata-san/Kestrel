@@ -13,6 +13,7 @@ Zig 製の極限最適化 3D ゲームエンジンのプロジェクト。現在
 | 文書 | 内容 |
 |---|---|
 | [docs/OVERVIEW.md](docs/OVERVIEW.md) | 設計の要約(最初に読む 1 本。前提、言語、アーキテクチャ、描画、基盤、ロードマップ、リスク) |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | 実装順の正本: 描画先行(R0 参照シーンビューア → M3〜M6)、その後ゲームエンジン機能とビルド機能(V1〜V3) |
 | [docs/DESIGN.md](docs/DESIGN.md) | 全体設計: 言語選定、メモリ、ECS、ジョブ、フレーム構造、ロードマップ、確認事項 |
 | [docs/RENDERING.md](docs/RENDERING.md) | 描画設計: ティア構成(T0/T1/T2)、GI、影、負荷を削る原則、フレーム予算、検証基盤 |
 | [docs/ENGINE.md](docs/ENGINE.md) | エンジン基盤: RHI 自作、レンダーグラフ、シェーダ(Slang)、GPU リソース、AI 向け操作面 |
