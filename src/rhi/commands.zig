@@ -5,6 +5,11 @@ const CommandBuffer = context.CommandBuffer;
 
 pub const Stage = struct {
     pub const none: u64 = 0;
+    pub const vertex: u64 = vk.VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
+    pub const fragment: u64 = vk.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+    pub const compute: u64 = vk.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    pub const index_input: u64 = vk.VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT;
+    pub const indirect: u64 = vk.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT;
     pub const color_output: u64 = vk.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
     pub const depth_tests: u64 = vk.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | vk.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
     pub const copy: u64 = vk.VK_PIPELINE_STAGE_2_COPY_BIT;
@@ -14,6 +19,13 @@ pub const Stage = struct {
 
 pub const Access = struct {
     pub const none: u64 = 0;
+    pub const depth_read: u64 = vk.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+    pub const index_read: u64 = vk.VK_ACCESS_2_INDEX_READ_BIT;
+    pub const indirect_read: u64 = vk.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
+    pub const sampled_read: u64 = vk.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+    pub const storage_read: u64 = vk.VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+    pub const storage_write: u64 = vk.VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+    pub const memory_write: u64 = vk.VK_ACCESS_2_MEMORY_WRITE_BIT;
     pub const color_write: u64 = vk.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
     pub const depth_read_write: u64 = vk.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | vk.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
     pub const memory_read: u64 = vk.VK_ACCESS_2_MEMORY_READ_BIT;
@@ -28,6 +40,7 @@ pub const Layout = enum(u32) {
     general = vk.VK_IMAGE_LAYOUT_GENERAL,
     color_attachment = vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
     depth_attachment = vk.VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+    depth_read = vk.VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
     shader_read = vk.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
     transfer_src = vk.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
     transfer_dst = vk.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -167,32 +180,42 @@ pub const ColorTarget = extern struct {
 };
 
 pub fn beginRendering(id: CommandBuffer, extent: Extent2D, target: ColorTarget) !void {
-    return beginRenderingWithDepth(id, extent, target, .none);
+    return beginRenderingWithDepth(id, extent, target, null);
 }
 
-pub fn beginRenderingWithDepth(id: CommandBuffer, extent: Extent2D, target: ColorTarget, depth: objects.TextureView) !void {
+pub const DepthTarget = extern struct {
+    view: objects.TextureView,
+    load: bool = false,
+    store: bool = false,
+};
+
+pub fn beginRenderingWithDepth(id: CommandBuffer, extent: Extent2D, color: ?ColorTarget, depth: ?DepthTarget) !void {
     const ctx = try context.get();
     const handle = try context.recordingHandle(ctx, id);
-    const view = ctx.objects.view.get(target.view) orelse return error.InvalidTextureView;
-    const texture = ctx.objects.texture.get(view.owner).?;
-    if (!texture.usage.color_attachment) return error.InvalidTextureUsage;
-    if (view.mip_count != 1 or (view.kind != .view_2d and view.kind != .array_2d))
-        return error.IncompatibleColorTarget;
-    if (target.layout != .color_attachment and target.layout != .general)
-        return error.IncompatibleImageLayout;
-    if (extent.width == 0 or extent.height == 0 or extent.width > view.width or extent.height > view.height)
-        return error.InvalidRenderExtent;
-    const attachment: vk.VkRenderingAttachmentInfo = .{
-        .sType = vk.VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-        .imageView = view.handle,
-        .imageLayout = @intFromEnum(target.layout),
-        .loadOp = vk.VK_ATTACHMENT_LOAD_OP_CLEAR,
-        .storeOp = vk.VK_ATTACHMENT_STORE_OP_STORE,
-        .clearValue = .{ .color = .{ .float32 = target.clear } },
-    };
+    if (extent.width == 0 or extent.height == 0) return error.InvalidRenderExtent;
+    var attachment: vk.VkRenderingAttachmentInfo = undefined;
+    if (color) |target| {
+        const view = ctx.objects.view.get(target.view) orelse return error.InvalidTextureView;
+        const texture = ctx.objects.texture.get(view.owner).?;
+        if (!texture.usage.color_attachment) return error.InvalidTextureUsage;
+        if (view.mip_count != 1 or (view.kind != .view_2d and view.kind != .array_2d))
+            return error.IncompatibleColorTarget;
+        if (target.layout != .color_attachment and target.layout != .general)
+            return error.IncompatibleImageLayout;
+        if (extent.width > view.width or extent.height > view.height)
+            return error.InvalidRenderExtent;
+        attachment = .{
+            .sType = vk.VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+            .imageView = view.handle,
+            .imageLayout = @intFromEnum(target.layout),
+            .loadOp = vk.VK_ATTACHMENT_LOAD_OP_CLEAR,
+            .storeOp = vk.VK_ATTACHMENT_STORE_OP_STORE,
+            .clearValue = .{ .color = .{ .float32 = target.clear } },
+        };
+    }
     var depth_attachment: vk.VkRenderingAttachmentInfo = undefined;
-    if (depth.bits != objects.TextureView.none.bits) {
-        const depth_view = ctx.objects.view.get(depth) orelse return error.InvalidTextureView;
+    if (depth) |target| {
+        const depth_view = ctx.objects.view.get(target.view) orelse return error.InvalidTextureView;
         const depth_texture = ctx.objects.texture.get(depth_view.owner).?;
         if (depth_texture.format != .d32_float or !depth_texture.usage.depth_stencil_attachment or
             depth_view.kind != .view_2d or depth_view.mip_count != 1 or
@@ -200,9 +223,9 @@ pub fn beginRenderingWithDepth(id: CommandBuffer, extent: Extent2D, target: Colo
         depth_attachment = .{
             .sType = vk.VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
             .imageView = depth_view.handle,
-            .imageLayout = vk.VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
-            .loadOp = vk.VK_ATTACHMENT_LOAD_OP_CLEAR,
-            .storeOp = vk.VK_ATTACHMENT_STORE_OP_DONT_CARE,
+            .imageLayout = if (target.load) vk.VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL else vk.VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+            .loadOp = if (target.load) vk.VK_ATTACHMENT_LOAD_OP_LOAD else vk.VK_ATTACHMENT_LOAD_OP_CLEAR,
+            .storeOp = if (target.load) vk.VK_ATTACHMENT_STORE_OP_NONE else if (target.store) vk.VK_ATTACHMENT_STORE_OP_STORE else vk.VK_ATTACHMENT_STORE_OP_DONT_CARE,
             .clearValue = .{ .depthStencil = .{ .depth = 0 } },
         };
     }
@@ -210,9 +233,9 @@ pub fn beginRenderingWithDepth(id: CommandBuffer, extent: Extent2D, target: Colo
         .sType = vk.VK_STRUCTURE_TYPE_RENDERING_INFO,
         .renderArea = .{ .extent = .{ .width = extent.width, .height = extent.height } },
         .layerCount = 1,
-        .colorAttachmentCount = 1,
-        .pColorAttachments = &attachment,
-        .pDepthAttachment = if (depth.bits != objects.TextureView.none.bits) &depth_attachment else null,
+        .colorAttachmentCount = @intFromBool(color != null),
+        .pColorAttachments = if (color != null) &attachment else null,
+        .pDepthAttachment = if (depth != null) &depth_attachment else null,
     };
     ctx.device.dispatch.vkCmdBeginRendering(handle, &info);
 }

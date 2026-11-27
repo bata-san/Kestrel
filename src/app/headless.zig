@@ -30,33 +30,33 @@ const Target = extern struct {
         try rhi.destroyTexture(self.texture);
     }
 
-    fn draw(self: *Target, pass: *renderer.Scene, waits: []const rhi.SubmitWait) !u64 {
-        try rhi.beginFrame();
-        defer rhi.endFrame();
-        const cmd = try rhi.beginCommands(.graphics, 0);
-        try pass.record(
-            cmd,
-            extent,
-            self.texture,
-            self.view,
-            if (self.rendered) .color_attachment else .undefined,
-            if (self.rendered) renderer.color_write else .{},
-        );
-        try rhi.endCommands(cmd);
-        const value = try rhi.submit(.graphics, &.{cmd}, waits);
+    fn frameTarget(self: Target) renderer.FrameTarget {
+        return .{
+            .image = .{ .texture = self.texture, .view = self.view },
+            .format = .rgba8_unorm,
+            .extent = extent,
+            .initial = if (self.rendered) .after(.color_output) else .{},
+        };
+    }
+
+    fn draw(self: *Target, pass: *const renderer.Scene, graph: *renderer.FrameGraph, waits: []const rhi.SubmitWait) !u64 {
+        const value = try submit(graph, pass, self.frameTarget(), waits);
         self.rendered = true;
         return value;
     }
-
-    fn copyTo(self: Target, staging: rhi.Buffer) !u64 {
-        try rhi.beginFrame();
-        defer rhi.endFrame();
-        const cmd = try rhi.beginCommands(.graphics, 0);
-        try renderer.recordReadback(cmd, self.texture, staging, extent, false);
-        try rhi.endCommands(cmd);
-        return rhi.submit(.graphics, &.{cmd}, &.{});
-    }
 };
+
+fn submit(graph: *renderer.FrameGraph, pass: ?*const renderer.Scene, target: renderer.FrameTarget, waits: []const rhi.SubmitWait) !u64 {
+    try graph.build(pass, target);
+    try rhi.beginFrame();
+    defer rhi.endFrame();
+    const cmd = try rhi.beginCommands(.graphics, 0);
+    try graph.graph.execute(cmd);
+    try rhi.endCommands(cmd);
+    const value = try rhi.submit(.graphics, &.{cmd}, waits);
+    graph.graph.submitted();
+    return value;
+}
 
 pub const Offscreen = struct {
     targets: [rhi.frames_in_flight]Target,
@@ -77,14 +77,18 @@ pub const Offscreen = struct {
         return pass;
     }
 
-    pub fn draw(self: *Offscreen, pass: *renderer.Scene) !void {
-        _ = try self.targets[self.next].draw(pass, &.{});
+    pub fn prepare(self: *const Offscreen, pass: *const renderer.Scene, graph: *renderer.FrameGraph) !void {
+        try graph.build(pass, self.targets[self.next].frameTarget());
+    }
+
+    pub fn draw(self: *Offscreen, pass: *const renderer.Scene, graph: *renderer.FrameGraph) !void {
+        _ = try self.targets[self.next].draw(pass, graph, &.{});
         self.last = self.next;
         self.next = (self.next + 1) % rhi.frames_in_flight;
     }
 
     /// Capture once after drawing is finished, leaving the last target in transfer layout.
-    pub fn readback(self: *const Offscreen, pixels: []u8) !void {
+    pub fn readback(self: *const Offscreen, pixels: []u8, paranoid: bool) !void {
         if (pixels.len != pixel_count * pixel_size) return error.InvalidReadbackSize;
         const target = self.targets[self.last orelse return error.NoScreenshotFrame];
         const staging = try rhi.createBuffer(.{
@@ -94,7 +98,11 @@ pub const Offscreen = struct {
             .name = "Headless readback buffer",
         });
         errdefer rhi.destroyBuffer(staging) catch {};
-        const value = try target.copyTo(staging);
+        var graph: renderer.FrameGraph = .{};
+        graph.graph.paranoid = paranoid;
+        var frame = target.frameTarget();
+        frame.staging = staging;
+        const value = try submit(&graph, null, frame, &.{});
         try rhi.waitValue(.graphics, value);
         try rhi.readBuffer(staging, pixels);
         try rhi.destroyBuffer(staging);
@@ -127,7 +135,7 @@ pub fn pixelHash(pixels: []const u8) [64]u8 {
     return std.fmt.bytesToHex(digest, .lower);
 }
 
-pub fn verifyDeferredDestruction(pass: *renderer.Scene) !void {
+pub fn verifyDeferredDestruction(pass: *const renderer.Scene) !void {
     try rhi.waitIdle();
     if (try rhi.collectDestructions() != 0) return error.CompletedObjectsNotDestroyed;
     const addressable = try rhi.createBuffer(.{
@@ -144,7 +152,8 @@ pub fn verifyDeferredDestruction(pass: *renderer.Scene) !void {
     // Release the queue before app teardown, including on a failed assertion.
     errdefer if (blocked) rhi.signalSemaphore(gate, 1) catch {};
     var target = try Target.init("GPU test pending color target");
-    const pending = try target.draw(pass, &.{.{ .semaphore = gate, .value = 1 }});
+    var graph: renderer.FrameGraph = .{};
+    const pending = try target.draw(pass, &graph, &.{.{ .semaphore = gate, .value = 1 }});
     blocked = true;
     try target.retire();
     if (try rhi.collectDestructions() != 2) return error.UnexpectedPendingDestructionCount;

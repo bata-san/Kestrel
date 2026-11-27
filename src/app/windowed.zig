@@ -37,9 +37,8 @@ pub const Windowed = struct {
         self.staging_size = size;
     }
 
-    pub fn draw(self: *Windowed, pass: *renderer.Scene, extent: rhi.Extent2D) !bool {
-        try pass.prepareExtent(extent);
-        const result = (try self.drawFrame(pass, extent)) orelse return false;
+    pub fn draw(self: *Windowed, pass: *const renderer.Scene, graph: *renderer.FrameGraph, extent: rhi.Extent2D, format: rhi.Format) !bool {
+        const result = (try self.drawFrame(pass, graph, extent, format)) orelse return false;
         if (self.staging.bits != rhi.Buffer.none.bits) {
             if (self.last) |last| {
                 if (last.buffer.bits != self.staging.bits) try rhi.destroyBuffer(last.buffer);
@@ -49,24 +48,31 @@ pub const Windowed = struct {
         return result.presented;
     }
 
-    fn drawFrame(self: *const Windowed, pass: *renderer.Scene, extent: rhi.Extent2D) !?rhi.Presentation {
+    pub fn prepare(self: *const Windowed, pass: *const renderer.Scene, graph: *renderer.FrameGraph, extent: rhi.Extent2D, format: rhi.Format) !void {
+        const capture = self.staging.bits != rhi.Buffer.none.bits;
+        try graph.build(pass, .{
+            .image = .{},
+            .format = format,
+            .extent = extent,
+            .initial = .acquired(),
+            .staging = if (capture) self.staging else null,
+            .staging_reused = capture and self.isLast(self.staging),
+            .present = true,
+        });
+    }
+
+    fn drawFrame(self: *const Windowed, pass: *const renderer.Scene, graph: *renderer.FrameGraph, extent: rhi.Extent2D, format: rhi.Format) !?rhi.Presentation {
+        try self.prepare(pass, graph, extent, format);
         try rhi.beginFrame();
         defer rhi.endFrame();
         const image = (try rhi.acquireSwapchainImage()) orelse return null;
+        try graph.bindColor(.{ .texture = image.texture, .view = image.view });
         const cmd = try rhi.beginCommands(.graphics, 0);
-        try pass.record(cmd, extent, image.texture, image.view, .undefined, .{ .stages = rhi.Stage.color_output });
-        // Capture before present releases ownership, including when the user closes the window early.
-        const capture = self.staging.bits != rhi.Buffer.none.bits;
-        if (capture) try renderer.recordReadback(cmd, image.texture, self.staging, extent, self.isLast(self.staging));
-        try rhi.pipelineBarrier(cmd, &.{}, &.{}, &.{.{
-            .texture = image.texture,
-            .src = if (capture) renderer.copy_read else renderer.color_write,
-            .dst = .{},
-            .old_layout = if (capture) .transfer_src else .color_attachment,
-            .new_layout = .present,
-        }});
+        try graph.graph.execute(cmd);
         try rhi.endCommands(cmd);
-        return try rhi.submitAndPresent(cmd);
+        const result = try rhi.submitAndPresent(cmd);
+        graph.graph.submitted();
+        return result;
     }
 
     pub fn writeScreenshot(self: Windowed, allocator: std.mem.Allocator, path: []const u8, format: rhi.Format) !void {

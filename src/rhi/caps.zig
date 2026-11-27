@@ -10,6 +10,7 @@ pub const Tier = enum(u32) { T0, T1, T2 };
 pub const QueueFamily = extern struct {
     index: u32 = 0,
     available: bool = false,
+    compute: bool = false,
 };
 
 pub const QueueFamilies = extern struct {
@@ -272,15 +273,16 @@ fn queryQueues(dispatch: loader.Instance.Type, handle: vk.VkPhysicalDevice, surf
     var queues: QueueFamilies = .{};
     for (families[0..count], 0..) |family, index| {
         if (family.queueCount == 0) continue;
-        const available: QueueFamily = .{ .index = @intCast(index), .available = true };
+        const compute = family.queueFlags & vk.VK_QUEUE_COMPUTE_BIT != 0;
+        const available: QueueFamily = .{ .index = @intCast(index), .available = true, .compute = compute };
         const graphics = family.queueFlags & vk.VK_QUEUE_GRAPHICS_BIT != 0;
         var can_present: vk.VkBool32 = vk.VK_TRUE;
         if (graphics and surface != null) {
             try loader.check(dispatch.vkGetPhysicalDeviceSurfaceSupportKHR.?(handle, available.index, surface, &can_present), "vkGetPhysicalDeviceSurfaceSupportKHR");
         }
-        const compute = family.queueFlags & vk.VK_QUEUE_COMPUTE_BIT != 0;
         const transfer = family.queueFlags & vk.VK_QUEUE_TRANSFER_BIT != 0;
-        if (graphics and can_present != 0 and !queues.graphics.available) queues.graphics = available;
+        if (graphics and can_present != 0 and (!queues.graphics.available or (compute and !queues.graphics.compute)))
+            queues.graphics = available;
         if (!graphics and compute and !queues.compute_only.available) queues.compute_only = available;
         if (!graphics and !compute and transfer and !queues.transfer_only.available) queues.transfer_only = available;
     }

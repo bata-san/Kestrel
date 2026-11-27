@@ -24,6 +24,9 @@ pub const submitAndPresent = swapchain.submitAndPresent;
 pub const Pipeline = objects.Pipeline;
 pub const GraphicsPipelineDesc = pipeline.GraphicsPipelineDesc;
 pub const createGraphicsPipeline = pipeline.createGraphicsPipeline;
+pub const createComputePipeline = pipeline.createComputePipeline;
+pub const bindComputePipeline = pipeline.bindComputePipeline;
+pub const dispatch = pipeline.dispatch;
 pub const destroyPipeline = pipeline.destroyPipeline;
 pub const bindGraphicsPipeline = pipeline.bindGraphicsPipeline;
 pub const setViewportAndScissor = pipeline.setViewportAndScissor;
@@ -157,6 +160,10 @@ pub fn deinit() void {
 
 pub fn synchronizationValidationEnabled() bool {
     return if (state) |active| active.instance.sync_validation else false;
+}
+
+pub fn graphicsQueueSupportsCompute() !bool {
+    return (try context.get()).device.families.graphics.compute;
 }
 
 pub fn validationCounts() ValidationCounts {

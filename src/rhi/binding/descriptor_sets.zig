@@ -161,7 +161,7 @@ pub const Backend = struct {
         info.pSetLayouts = &self.layout;
     }
 
-    pub fn bind(self: Backend, device: *const Device, command: vk.VkCommandBuffer, layout: vk.VkPipelineLayout) void {
-        device.dispatch.vkCmdBindDescriptorSets(command, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &self.set, 0, null);
+    pub fn bind(self: Backend, device: *const Device, command: vk.VkCommandBuffer, layout: vk.VkPipelineLayout, point: vk.VkPipelineBindPoint) void {
+        device.dispatch.vkCmdBindDescriptorSets(command, point, layout, 0, 1, &self.set, 0, null);
     }
 };

@@ -20,6 +20,8 @@ const Options = struct {
     gpu_info: ?[]const u8 = null,
     screenshot: ?[]const u8 = null,
     gpu_test: bool = false,
+    rg_paranoid: bool = false,
+    rg_dump: ?[]const u8 = null,
     smoke_gpu: bool = false,
     present_mode: rhi.PresentMode = .fifo,
     check_zero_alloc: bool = false,
@@ -59,6 +61,12 @@ fn parseOptions(iter: *std.process.Args.Iterator) !Options {
             const value = iter.next() orelse return error.MissingScreenshotPath;
             if (value.len == 0 or std.mem.startsWith(u8, value, "--")) return error.MissingScreenshotPath;
             opts.screenshot = value;
+        } else if (std.mem.eql(u8, arg, "--rg-paranoid")) {
+            opts.rg_paranoid = true;
+        } else if (std.mem.eql(u8, arg, "--rg-dump")) {
+            const value = iter.next() orelse return error.MissingGraphDumpPath;
+            if (value.len == 0 or std.mem.startsWith(u8, value, "--")) return error.MissingGraphDumpPath;
+            opts.rg_dump = value;
         } else if (std.mem.eql(u8, arg, "--gpu-test")) {
             opts.gpu_test = true;
         } else if (std.mem.eql(u8, arg, "--smoke-gpu")) {
@@ -80,7 +88,7 @@ fn parseOptions(iter: *std.process.Args.Iterator) !Options {
         }
     }
     if (opts.gpu_test and !opts.headless) return error.HeadlessRenderingRequired;
-    if (opts.screenshot != null or opts.gpu_test or opts.smoke_gpu) {
+    if (opts.screenshot != null or opts.gpu_test or opts.smoke_gpu or opts.rg_dump != null) {
         if (opts.gpu_info != null) return error.RenderingRequired;
         if (opts.frames == 0) return error.NoScreenshotFrame;
     }
@@ -102,7 +110,7 @@ fn run(args: std.process.Args) !u8 {
         log.write(.err, .app, .{
             .event = .invalid_arguments,
             .reason = err,
-            .usage = "kestrel [--gpu-info PATH] [--headless] [--scene triangle|cubes] [--frames N] [--metrics-out DIR] [--screenshot PATH] [--present-mode mailbox|immediate|fifo] [--check-zero-alloc] [--sim-hz N] [--fps-cap N]",
+            .usage = "kestrel [--gpu-info PATH] [--headless] [--scene triangle|cubes|graph10] [--rg-paranoid] [--rg-dump PATH] [--frames N] [--metrics-out DIR] [--screenshot PATH] [--present-mode mailbox|immediate|fifo] [--check-zero-alloc] [--sim-hz N] [--fps-cap N]",
         });
         return 1;
     };
@@ -130,6 +138,7 @@ fn run(args: std.process.Args) !u8 {
             const file = try platform.file.File.create(switch (opts.scene) {
                 .triangle => "tests/golden/triangle_256.hash",
                 .cubes => "tests/golden/cubes_256.hash",
+                .graph10 => unreachable,
             });
             defer file.close();
             try file.writeAll(&hash);
@@ -160,14 +169,16 @@ fn runFrames(opts: Options, window: ?platform.window.Window, counting: *core.mem
     var metrics = try core.metrics.Metrics.init(allocator, core.metrics.default_capacity);
     defer metrics.deinit(allocator);
     const format = if (opts.headless) .rgba8_unorm else try rhi.swapchainFormat();
-    var pass = try renderer.Scene.init(opts.scene, format);
+    const pass = try renderer.Scene.init(opts.scene, format);
+    var graph: renderer.FrameGraph = .{};
+    graph.graph.paranoid = opts.rg_paranoid;
     var offscreen: ?headless.Offscreen = if (opts.headless) try .init() else null;
     var on_screen: windowed.Windowed = .{};
     if (window) |win| {
         if (try on_screen.configure(win.clientSize(), opts.present_mode, opts.screenshot != null)) |extent|
-            try pass.prepareExtent(extent);
-    } else {
-        try pass.prepareExtent(headless.extent);
+            try on_screen.prepare(&pass, &graph, extent, format);
+    } else if (offscreen) |*target| {
+        try target.prepare(&pass, &graph);
     }
     const fps_cap = opts.fps_cap orelse if (opts.headless) @as(u32, 0) else 250;
     const frame_budget_ns = if (fps_cap == 0) 0 else (ns_per_second + fps_cap - 1) / fps_cap;
@@ -206,11 +217,11 @@ fn runFrames(opts: Options, window: ?platform.window.Window, counting: *core.mem
                 const render_zone = profiler.zone("Render");
                 defer render_zone.end();
                 if (offscreen) |*target| {
-                    try target.draw(&pass);
+                    try target.draw(&pass, &graph);
                     drawn += 1;
                 } else {
                     if (try on_screen.configure(window.?.clientSize(), opts.present_mode, opts.screenshot != null)) |extent| {
-                        if (try on_screen.draw(&pass, extent)) drawn += 1;
+                        if (try on_screen.draw(&pass, &graph, extent, format)) drawn += 1;
                     }
                 }
             }
@@ -240,16 +251,47 @@ fn runFrames(opts: Options, window: ?platform.window.Window, counting: *core.mem
         log.write(.err, .app, .{ .event = .incomplete_gpu_smoke, .expected = opts.frames.?, .rendered = drawn });
         return error.IncompleteGpuSmoke;
     }
+    if (opts.rg_dump) |path| {
+        if (drawn == 0) return error.NoGraphFrame;
+        var writer = std.Io.Writer.Allocating.init(allocator);
+        defer writer.deinit();
+        try graph.graph.writeJson(&writer.writer);
+        const file = try platform.file.File.create(path);
+        defer file.close();
+        try file.writeAll(writer.written());
+    }
+    const graph_stats = graph.stats();
     const gpu_memory = if (opts.metrics_out != null) try rhi.memoryStats() else null;
     if (offscreen) |*target| {
         if (opts.screenshot != null or opts.gpu_test) {
             const pixels = try allocator.alloc(u8, headless.pixel_count * headless.pixel_size);
             defer allocator.free(pixels);
-            try target.readback(pixels);
-            if (opts.gpu_test) {
+            try target.readback(pixels, opts.rg_paranoid);
+            if (opts.gpu_test and opts.scene == .graph10) {
+                var comparison = try headless.Offscreen.init();
+                defer comparison.retire() catch {};
+                const other = try allocator.alloc(u8, pixels.len);
+                defer allocator.free(other);
+                graph.graph.paranoid = !opts.rg_paranoid;
+                for (0..drawn) |_| try comparison.draw(&pass, &graph);
+                try comparison.readback(other, !opts.rg_paranoid);
+                if (!std.mem.eql(u8, pixels, other)) return error.ParanoidImageMismatch;
+                var varied = false;
+                var offset: usize = headless.pixel_size;
+                while (offset < pixels.len) : (offset += headless.pixel_size) {
+                    if (!std.mem.eql(u8, pixels[0..headless.pixel_size], pixels[offset..][0..headless.pixel_size])) {
+                        varied = true;
+                        break;
+                    }
+                }
+                if (!varied) return error.UniformGraphImage;
+                const hash = headless.pixelHash(pixels);
+                log.write(.info, .app, .{ .event = .paranoid_images_match, .sha256 = &hash });
+            } else if (opts.gpu_test) {
                 const hash = switch (opts.scene) {
                     .triangle => try headless.verifyPixels(pixels),
                     .cubes => headless.pixelHash(pixels),
+                    .graph10 => unreachable,
                 };
                 if (app_options.update_golden) {
                     golden_update.* = hash;
@@ -257,6 +299,7 @@ fn runFrames(opts: Options, window: ?platform.window.Window, counting: *core.mem
                     const expected = std.mem.trim(u8, switch (opts.scene) {
                         .triangle => @embedFile("triangle_golden"),
                         .cubes => @embedFile("cubes_golden"),
+                        .graph10 => unreachable,
                     }, " \t\r\n");
                     if (!std.mem.eql(u8, &hash, expected)) {
                         log.write(.err, .app, .{ .event = .golden_hash_mismatch, .scene = opts.scene, .expected = expected, .actual = &hash });
@@ -270,13 +313,15 @@ fn runFrames(opts: Options, window: ?platform.window.Window, counting: *core.mem
         if (opts.gpu_test) switch (opts.scene) {
             .triangle => try headless.verifyDeferredDestruction(&pass),
             .cubes => try headless.verifyBindingRetirement(),
+            .graph10 => {},
         };
     } else {
         if (opts.screenshot) |path| try on_screen.writeScreenshot(allocator, path, format);
         try on_screen.retire();
     }
+    try graph.retire();
     try pass.retire();
-    if (opts.metrics_out) |dir| try metrics.writeOutput(dir, opts.headless, .{ .scene = opts.scene, .gpu_memory_heaps = gpu_memory.? });
+    if (opts.metrics_out) |dir| try metrics.writeOutput(dir, opts.headless, .{ .scene = opts.scene, .gpu_memory_heaps = gpu_memory.?, .rendergraph_compile = graph_stats });
     log.write(.info, .app, .{ .event = .shutdown, .frames = metrics.frame_count });
     return status;
 }

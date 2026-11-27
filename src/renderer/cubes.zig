@@ -1,5 +1,6 @@
 const std = @import("std");
 const rhi = @import("rhi");
+const rg = @import("rendergraph");
 
 const vertex_shader align(4) = @embedFile("cubes_vertex").*;
 const fragment_shader align(4) = @embedFile("cubes_fragment").*;
@@ -7,7 +8,11 @@ const grid_size = 100;
 const instance_count = grid_size * grid_size;
 const material_count = 16;
 const mip_count = 4;
-const depth_access: rhi.Scope = .{ .stages = rhi.Stage.depth_tests, .access = rhi.Access.depth_read_write };
+const material_names = names: {
+    var names: [material_count][:0]const u8 = undefined;
+    for (&names, 0..) |*name, i| name.* = std.fmt.comptimePrint("Cube material {d}", .{i});
+    break :names names;
+};
 
 const Vertex = extern struct { position: [4]f32, surface: [4]f32 };
 const Instance = extern struct { center: [3]f32, image: u32 };
@@ -19,48 +24,15 @@ const Material = extern struct {
     slot: rhi.BindingSlot,
 };
 
-const Depth = extern struct {
-    image: rhi.Texture,
-    view: rhi.TextureView,
-    extent: rhi.Extent2D,
-    used: bool = false,
-
-    fn init(extent: rhi.Extent2D) !Depth {
-        const image = try rhi.createTexture(.{
-            .width = extent.width,
-            .height = extent.height,
-            .usage = .{ .depth_stencil_attachment = true },
-            .format = .d32_float,
-            .name = "Cubes reversed-Z depth",
-        });
-        errdefer rhi.destroyTexture(image) catch {};
-        return .{
-            .image = image,
-            .view = try rhi.createTextureView(.{
-                .texture = image,
-                .range = .{ .aspect = .{ .depth = true } },
-                .name = "Cubes depth view",
-            }),
-            .extent = extent,
-        };
-    }
-
-    fn retire(self: Depth) !void {
-        try rhi.destroyTextureView(self.view);
-        try rhi.destroyTexture(self.image);
-    }
-};
-
 pub const Pass = struct {
     pipeline: rhi.Pipeline,
+    prepass: ?rhi.Pipeline,
     vertices: rhi.Buffer,
     indices: rhi.Buffer,
     instances: rhi.Buffer,
     materials: [material_count]Material,
-    depth: ?Depth = null,
-    push: Push,
 
-    pub fn init(format: rhi.Format) !Pass {
+    pub fn init(format: rhi.Format, prepass: bool) !Pass {
         const pipeline = try rhi.createGraphicsPipeline(.{
             .format = format,
             .vertex = &vertex_shader,
@@ -69,35 +41,29 @@ pub const Pass = struct {
             .bindless = true,
             .push_bytes = @sizeOf(Push),
             .depth = true,
+            .depth_read_only = prepass,
         });
-        const vertices = try createMeshBuffer(@sizeOf(@TypeOf(mesh_vertices)), false, true, "Cube vertices");
-        const indices = try createMeshBuffer(@sizeOf(IndexData), true, true, "Cube indexed draw and mesh indices");
-        const instances = try createMeshBuffer(@sizeOf(Instance) * instance_count, false, true, "Cube instances");
+        const depth_pipeline = if (prepass) try rhi.createGraphicsPipeline(.{
+            .format = null,
+            .vertex = &vertex_shader,
+            .fragment = &.{},
+            .name = "Cubes depth prepass pipeline",
+            .push_bytes = @sizeOf(Push),
+            .depth = true,
+        }) else null;
+        const vertices = try rhi.createBuffer(meshDesc(@sizeOf(@TypeOf(mesh_vertices)), false, "Cube vertices"));
+        const indices = try rhi.createBuffer(meshDesc(@sizeOf(IndexData), true, "Cube indices"));
+        const instances = try rhi.createBuffer(meshDesc(@sizeOf(Instance) * instance_count, false, "Cube instances"));
         var self: Pass = .{
             .pipeline = pipeline,
             .vertices = vertices,
             .indices = indices,
             .instances = instances,
             .materials = undefined,
-            .push = .{
-                .vertices = try rhi.bufferDeviceAddress(vertices),
-                .instances = try rhi.bufferDeviceAddress(instances),
-                .mesh_indices = (try rhi.bufferDeviceAddress(indices)) + @offsetOf(IndexData, "mesh"),
-                .inverse_aspect = 1,
-                .sampler = @intFromEnum(rhi.PredefinedSampler.nearest_repeat),
-            },
+            .prepass = depth_pipeline,
         };
-        for (&self.materials, 0..) |*material, i| {
-            var name_bytes: [48]u8 = undefined;
-            const name = try std.fmt.bufPrintZ(&name_bytes, "Cube material {d}", .{i});
-            const image = try rhi.createTexture(.{
-                .width = 8,
-                .height = 8,
-                .mip_count = mip_count,
-                .format = .rgba8_unorm,
-                .usage = .{ .transfer_dst = true, .sampled = true },
-                .name = name,
-            });
+        for (&self.materials, material_names) |*material, name| {
+            const image = try rhi.createTexture(materialDesc(name));
             const view = try rhi.createTextureView(.{
                 .texture = image,
                 .range = .{ .mip_count = mip_count },
@@ -145,61 +111,102 @@ pub const Pass = struct {
         _ = try batch.finish();
     }
 
-    pub fn prepareExtent(self: *Pass, extent: rhi.Extent2D) !void {
-        if (self.depth) |depth| {
-            if (depth.extent.width == extent.width and depth.extent.height == extent.height) return;
+    const Mesh = struct {
+        vertices: rg.Ref(.vertex_storage_read),
+        indices: rg.Ref(.vertex_index_storage_read),
+        instances: rg.Ref(.vertex_storage_read),
+    };
+    const DepthBindings = struct {
+        depth: rg.Ref(.depth_output),
+        vertices: rg.Ref(.vertex_storage_read),
+        indices: rg.Ref(.vertex_index_storage_read),
+        instances: rg.Ref(.vertex_storage_read),
+    };
+    fn ColorBindings(comptime depth_access: rg.Access) type {
+        return struct {
+            depth: rg.Ref(depth_access),
+            color: rg.Ref(.color_output),
+            vertices: rg.Ref(.vertex_storage_read),
+            indices: rg.Ref(.vertex_index_storage_read),
+            instances: rg.Ref(.vertex_storage_read),
+            materials: [material_count]rg.Ref(.fragment_sampled),
+        };
+    }
+    const Draw = extern struct { pipeline: rhi.Pipeline, extent: rhi.Extent2D };
+
+    pub fn add(self: *const Pass, builder: *rg.Builder, extent: rhi.Extent2D, color: rg.Resource, depth: rg.Resource) !void {
+        const mesh: Mesh = .{
+            .vertices = (try builder.import(.{ .buffer = meshDesc(@sizeOf(@TypeOf(mesh_vertices)), false, "Cube vertices") }, .{ .buffer = self.vertices }, .{})).bind(.vertex_storage_read),
+            .indices = (try builder.import(.{ .buffer = meshDesc(@sizeOf(IndexData), true, "Cube indices") }, .{ .buffer = self.indices }, .{})).bind(.vertex_index_storage_read),
+            .instances = (try builder.import(.{ .buffer = meshDesc(@sizeOf(Instance) * instance_count, false, "Cube instances") }, .{ .buffer = self.instances }, .{})).bind(.vertex_storage_read),
+        };
+        var materials: [material_count]rg.Ref(.fragment_sampled) = undefined;
+        for (self.materials, material_names, &materials) |material, name, *binding| {
+            const resource = try builder.import(.{ .image = materialDesc(name) }, .{ .image = .{
+                .texture = material.image,
+                .view = material.view,
+                .sampled = try rhi.bindingIndex(material.slot),
+            } }, .after(.fragment_sampled));
+            binding.* = resource.bind(.fragment_sampled);
         }
-        const replacement = try Depth.init(extent);
-        errdefer replacement.retire() catch {};
-        if (self.depth) |depth| try depth.retire();
-        self.depth = replacement;
-        self.push.inverse_aspect = @as(f32, @floatFromInt(extent.height)) / @as(f32, @floatFromInt(extent.width));
+        if (self.prepass) |pipeline| {
+            try builder.addPass("Depth prepass", DepthBindings{
+                .depth = depth.bind(.depth_output),
+                .vertices = mesh.vertices,
+                .indices = mesh.indices,
+                .instances = mesh.instances,
+            }, Draw{ .pipeline = pipeline, .extent = extent }, recordDepth);
+            try addColor(builder, extent, self.pipeline, color, depth, mesh, materials, .depth_read);
+        } else {
+            try addColor(builder, extent, self.pipeline, color, depth, mesh, materials, .depth_output);
+        }
     }
 
-    pub fn record(
-        self: *Pass,
-        cmd: rhi.CommandBuffer,
-        extent: rhi.Extent2D,
-        texture: rhi.Texture,
-        view: rhi.TextureView,
-        old_layout: rhi.Layout,
-        source: rhi.Scope,
-    ) !void {
-        const depth = if (self.depth) |*target| target else return error.MissingCubesDepth;
-        try rhi.beginLabel(cmd, "Bindless cubes");
-        try rhi.pipelineBarrier(cmd, &.{}, &.{}, &.{
-            .{
-                .texture = texture,
-                .src = source,
-                .dst = @import("root.zig").color_write,
-                .old_layout = old_layout,
-                .new_layout = .color_attachment,
-            },
-            .{
-                .texture = depth.image,
-                .src = if (depth.used) depth_access else .{},
-                .dst = depth_access,
-                .old_layout = if (depth.used) .depth_attachment else .undefined,
-                .new_layout = .depth_attachment,
-                .range = .{ .aspect = .{ .depth = true } },
-            },
-        });
-        try rhi.beginRenderingWithDepth(cmd, extent, .{
-            .view = view,
-            .layout = .color_attachment,
-            .clear = .{ 0.009, 0.014, 0.023, 1 },
-        }, depth.view);
-        try rhi.bindGraphicsPipeline(cmd, self.pipeline);
-        try rhi.setViewportAndScissor(cmd, extent);
-        try rhi.pushConstants(cmd, self.pipeline, std.mem.asBytes(&self.push));
-        try rhi.drawIndexed(cmd, self.indices, index_data.draw.len, instance_count);
-        try rhi.endRendering(cmd);
-        try rhi.endLabel(cmd);
-        depth.used = true;
+    fn addColor(builder: *rg.Builder, extent: rhi.Extent2D, pipeline: rhi.Pipeline, color: rg.Resource, depth: rg.Resource, mesh: Mesh, materials: [material_count]rg.Ref(.fragment_sampled), comptime access: rg.Access) !void {
+        const Record = struct {
+            fn call(ctx: rg.Context(ColorBindings(access)), data: Draw) anyerror!void {
+                try rhi.beginRenderingWithDepth(ctx.cmd, data.extent, .{
+                    .view = ctx.image(.color, 0).view,
+                    .layout = .color_attachment,
+                    .clear = .{ 0.009, 0.014, 0.023, 1 },
+                }, .{ .view = ctx.image(.depth, 0).view, .load = access == .depth_read });
+                try draw(ctx, data);
+                try rhi.endRendering(ctx.cmd);
+            }
+        };
+        try builder.addPass("Bindless cubes", ColorBindings(access){
+            .depth = depth.bind(access),
+            .color = color.bind(.color_output),
+            .vertices = mesh.vertices,
+            .indices = mesh.indices,
+            .instances = mesh.instances,
+            .materials = materials,
+        }, Draw{ .pipeline = pipeline, .extent = extent }, Record.call);
+    }
+
+    fn recordDepth(ctx: rg.Context(DepthBindings), data: Draw) anyerror!void {
+        try rhi.beginRenderingWithDepth(ctx.cmd, data.extent, null, .{ .view = ctx.image(.depth, 0).view, .store = true });
+        try draw(ctx, data);
+        try rhi.endRendering(ctx.cmd);
+    }
+
+    fn draw(ctx: anytype, data: Draw) !void {
+        const indices = ctx.buffer(.indices, 0);
+        const push: Push = .{
+            .vertices = try rhi.bufferDeviceAddress(ctx.buffer(.vertices, 0)),
+            .instances = try rhi.bufferDeviceAddress(ctx.buffer(.instances, 0)),
+            .mesh_indices = (try rhi.bufferDeviceAddress(indices)) + @offsetOf(IndexData, "mesh"),
+            .inverse_aspect = @as(f32, @floatFromInt(data.extent.height)) / @as(f32, @floatFromInt(data.extent.width)),
+            .sampler = @intFromEnum(rhi.PredefinedSampler.nearest_repeat),
+        };
+        try rhi.bindGraphicsPipeline(ctx.cmd, data.pipeline);
+        try rhi.setViewportAndScissor(ctx.cmd, data.extent);
+        try rhi.pushConstants(ctx.cmd, data.pipeline, std.mem.asBytes(&push));
+        try rhi.drawIndexed(ctx.cmd, indices, index_data.draw.len, instance_count);
     }
 
     pub fn retire(self: Pass) !void {
-        if (self.depth) |depth| try depth.retire();
+        if (self.prepass) |pipeline| try rhi.destroyPipeline(pipeline);
         for (self.materials) |material| {
             try rhi.retireBinding(material.slot);
             try rhi.destroyTextureView(material.view);
@@ -212,14 +219,18 @@ pub const Pass = struct {
     }
 };
 
-fn createMeshBuffer(size: u64, index: bool, addressable: bool, name: [*:0]const u8) !rhi.Buffer {
-    return rhi.createBuffer(.{
+fn meshDesc(size: u64, index: bool, name: [*:0]const u8) rhi.BufferDesc {
+    return .{
         .size = size,
         .usage = .{ .transfer_dst = true, .index = index, .storage = true },
         .memory = .upload,
-        .device_address = addressable,
+        .device_address = true,
         .name = name,
-    });
+    };
+}
+
+fn materialDesc(name: [*:0]const u8) rhi.TextureDesc {
+    return .{ .width = 8, .height = 8, .mip_count = mip_count, .format = .rgba8_unorm, .usage = .{ .transfer_dst = true, .sampled = true }, .name = name };
 }
 
 const mesh_vertices = makeVertices();

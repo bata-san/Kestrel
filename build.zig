@@ -13,9 +13,10 @@ const std = @import("std");
 const modules = [_]struct { name: []const u8, path: []const u8 }{
     .{ .name = "platform", .path = "src/platform/root.zig" },
     .{ .name = "core", .path = "src/core/root.zig" },
-    .{ .name = "engine", .path = "src/engine/root.zig" },
     .{ .name = "rhi", .path = "src/rhi/root.zig" },
+    .{ .name = "rendergraph", .path = "src/rendergraph/root.zig" },
     .{ .name = "renderer", .path = "src/renderer/root.zig" },
+    .{ .name = "engine", .path = "src/engine/root.zig" },
     .{ .name = "app", .path = "src/app/main.zig" },
 };
 
@@ -60,7 +61,8 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         });
         for (modules[0..index], built_modules[0..index]) |lower, lower_module| {
-            module.addImport(lower.name, lower_module);
+            if (!std.mem.eql(u8, entry.name, "rendergraph") or std.mem.eql(u8, lower.name, "rhi"))
+                module.addImport(lower.name, lower_module);
         }
         if (std.mem.eql(u8, entry.name, "core")) module.addOptions("build_options", build_options);
         if (std.mem.eql(u8, entry.name, "rhi")) {
@@ -109,7 +111,12 @@ pub fn build(b: *std.Build) void {
     cubes_test.setCwd(b.path("."));
     cubes_test.setEnvironmentVariable("VK_LAYER_GPUAV_ENABLE", "true");
     cubes_test.step.dependOn(&gpu_test.step);
-    b.step("gpu-test", "Verify scene golden images and deferred destruction on a GPU").dependOn(&cubes_test.step);
+    const graph_test = b.addRunArtifact(executable);
+    graph_test.addArgs(&.{ "--headless", "--frames", "5", "--gpu-test", "--scene", "graph10", "--check-zero-alloc" });
+    graph_test.setCwd(b.path("."));
+    graph_test.setEnvironmentVariable("VK_LAYER_GPUAV_ENABLE", "true");
+    graph_test.step.dependOn(&cubes_test.step);
+    b.step("gpu-test", "Verify golden images, graph barriers, and deferred destruction on a GPU").dependOn(&graph_test.step);
 
     const smoke_gpu = b.step("smoke-gpu", "Verify 300 windowed and 300 headless frames with Vulkan validation");
     const windowed_gpu = b.addRunArtifact(executable);
@@ -180,15 +187,18 @@ fn addShaders(b: *std.Build, renderer: *std.Build.Module, step: *std.Build.Step)
     const stages = [_]struct { stage: []const u8, entry: []const u8 }{
         .{ .stage = "vertex", .entry = "vertexMain" },
         .{ .stage = "fragment", .entry = "fragmentMain" },
+        .{ .stage = "compute", .entry = "computeMain" },
     };
-    for ([_][]const u8{ "triangle", "cubes" }) |scene| {
+    for ([_][]const u8{ "triangle", "cubes", "graph10" }) |scene| {
+        const triangle = std.mem.eql(u8, scene, "triangle");
         const cubes = std.mem.eql(u8, scene, "cubes");
-        for (stages) |stage| {
+        const graph = std.mem.eql(u8, scene, "graph10");
+        for (stages[0..if (graph) stages.len else 2]) |stage| {
             const compile = b.addSystemCommand(&.{slang});
             compile.addFileArg(b.path(b.fmt("shaders/{s}.slang", .{scene})));
             if (cubes) compile.addFileInput(b.path("shaders/resource.slang"));
-            // Slang's texture sampling interface advertises this capability set.
-            const profile = if (cubes and std.mem.eql(u8, stage.stage, "fragment"))
+            // Slang's texture interface advertises this capability set.
+            const profile = if (!triangle and !std.mem.eql(u8, stage.stage, "vertex"))
                 "spirv_1_5+SPV_KHR_non_semantic_info+SPV_GOOGLE_user_type+spvDerivativeControl+spvImageQuery+spvImageGatherExtended+spvSparseResidency+spvMinLod+spvFragmentFullyCoveredEXT"
             else
                 "spirv_1_5";
@@ -197,7 +207,7 @@ fn addShaders(b: *std.Build, renderer: *std.Build.Module, step: *std.Build.Step)
             const validate = b.addSystemCommand(&.{ validator, "--target-env", "vulkan1.3" });
             validate.addFileArg(spirv);
             step.dependOn(&validate.step);
-            const import = if (cubes) b.fmt("cubes_{s}", .{stage.stage}) else stage.stage;
+            const import = if (triangle) stage.stage else b.fmt("{s}_{s}", .{ scene, stage.stage });
             renderer.addAnonymousImport(import, .{ .root_source_file = spirv });
         }
     }

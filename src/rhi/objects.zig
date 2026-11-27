@@ -10,7 +10,7 @@ const swapchain = @import("swapchain.zig");
 
 pub const Pipeline = PipelinePool.Id;
 const PipelinePool = Pool(PipelineObject, opaque {});
-pub const PipelineObject = extern struct { handle: vk.VkPipeline, layout: vk.VkPipelineLayout, bindless: bool, push_bytes: u32 };
+pub const PipelineObject = extern struct { handle: vk.VkPipeline, layout: vk.VkPipelineLayout, bindless: bool, push_bytes: u32, compute: bool = false };
 
 const BufferPool = Pool(BufferObject, opaque {});
 pub const Buffer = BufferPool.Id;
