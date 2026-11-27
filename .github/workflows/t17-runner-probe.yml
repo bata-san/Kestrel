@@ -52,6 +52,11 @@ jobs:
           zig version
           zig build test-bvh
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Benchmark CPU BVH
+        shell: powershell
+        run: |
+          zig build bench-bvh -Doptimize=ReleaseFast -j4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check formatting
         if: always()
         shell: powershell

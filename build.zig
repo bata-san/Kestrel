@@ -210,6 +210,8 @@ pub fn build(b: *std.Build) void {
     cubes_gpu.step.dependOn(&windowed_gpu.step);
     smoke_window.dependOn(&cubes_gpu.step);
 
+    @import("build/bvh.zig").addBench(b, target, built_modules[0], built_modules[1], built_modules[2]);
+
     const bench_jobs_module = b.createModule(.{
         .root_source_file = b.path("src/core/jobs/bench.zig"),
         .target = target,
