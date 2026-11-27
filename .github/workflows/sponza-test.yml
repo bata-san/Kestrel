@@ -87,7 +87,7 @@ jobs:
           foreach ($s in $shots) {
             Write-Host "================ SHOT: $($s.name) ($($s.w)x$($s.h), $($s.frames) frames) ================"
             $argsList = @(
-              '--headless', '--smoke-gpu', '--scene', 'model',
+              '--headless', '--scene', 'model',
               '--frames', $s.frames, '--width', $s.w, '--height', $s.h,
               '--check-zero-alloc', '--check-no-sync-pipeline',
               '--model', $body, '--model', $curtains,
