@@ -37,7 +37,8 @@ pub const Windowed = struct {
         self.staging_size = size;
     }
 
-    pub fn draw(self: *Windowed, pass: renderer.TrianglePass, extent: rhi.Extent2D) !bool {
+    pub fn draw(self: *Windowed, pass: *renderer.Scene, extent: rhi.Extent2D) !bool {
+        try pass.prepareExtent(extent);
         const result = (try self.drawFrame(pass, extent)) orelse return false;
         if (self.staging.bits != rhi.Buffer.none.bits) {
             if (self.last) |last| {
@@ -48,7 +49,7 @@ pub const Windowed = struct {
         return result.presented;
     }
 
-    fn drawFrame(self: *const Windowed, pass: renderer.TrianglePass, extent: rhi.Extent2D) !?rhi.Presentation {
+    fn drawFrame(self: *const Windowed, pass: *renderer.Scene, extent: rhi.Extent2D) !?rhi.Presentation {
         try rhi.beginFrame();
         defer rhi.endFrame();
         const image = (try rhi.acquireSwapchainImage()) orelse return null;

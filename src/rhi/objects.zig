@@ -4,12 +4,13 @@ const vk = @import("vulkan_c");
 const check = @import("vk/loader.zig").check;
 const Device = @import("device.zig").Device;
 const context = @import("context.zig");
+const gpu_memory = @import("memory/root.zig");
 const Pool = core.memory.TaggedHandlePool;
 const swapchain = @import("swapchain.zig");
 
 pub const Pipeline = PipelinePool.Id;
 const PipelinePool = Pool(PipelineObject, opaque {});
-pub const PipelineObject = extern struct { handle: vk.VkPipeline, layout: vk.VkPipelineLayout };
+pub const PipelineObject = extern struct { handle: vk.VkPipeline, layout: vk.VkPipelineLayout, bindless: bool, push_bytes: u32 };
 
 const BufferPool = Pool(BufferObject, opaque {});
 pub const Buffer = BufferPool.Id;
@@ -76,7 +77,7 @@ pub fn nativeRange(self: Subresources) vk.VkImageSubresourceRange {
     };
 }
 
-pub const Memory = enum(u32) { device, readback };
+pub const Memory = gpu_memory.Placement;
 pub const TextureType = enum(u32) { image_2d = vk.VK_IMAGE_TYPE_2D, image_3d = vk.VK_IMAGE_TYPE_3D };
 pub const ViewType = enum(u32) {
     view_2d = vk.VK_IMAGE_VIEW_TYPE_2D,
@@ -113,7 +114,7 @@ pub const TextureViewDesc = extern struct {
     name: [*:0]const u8,
 };
 
-const Allocation = extern struct { handle: vk.VkDeviceMemory, coherent: bool };
+const Allocation = gpu_memory.Allocation;
 const BufferObject = extern struct {
     handle: vk.VkBuffer,
     memory: Allocation,
@@ -121,6 +122,7 @@ const BufferObject = extern struct {
     usage: BufferUsage,
     placement: Memory,
     addressable: bool,
+    bindings: u32 = 0,
 };
 const TextureObject = extern struct {
     handle: vk.VkImage,
@@ -129,6 +131,7 @@ const TextureObject = extern struct {
     usage: TextureUsage,
     width: u32,
     height: u32,
+    depth: u32,
     mip_count: u32,
     layers: u32,
     kind: TextureType,
@@ -142,6 +145,7 @@ const ViewObject = extern struct {
     height: u32,
     kind: ViewType,
     mip_count: u32,
+    bindings: u32 = 0,
 };
 const SemaphoreObject = extern struct { handle: vk.VkSemaphore, timeline: bool };
 
@@ -152,18 +156,20 @@ pub const Retired = union(enum) {
     semaphore: SemaphoreObject,
     pipeline: PipelineObject,
     swapchain: *swapchain.Generation,
+    binding: @import("binding/root.zig").Slot,
 
-    pub fn destroy(self: Retired, device: *const Device) void {
+    pub fn destroy(self: Retired, ctx: *context.Context) void {
+        const device = &ctx.device;
         const d = &device.dispatch;
         switch (self) {
             .buffer => |object| {
                 d.vkDestroyBuffer(device.handle, object.handle, null);
-                d.vkFreeMemory(device.handle, object.memory.handle, null);
+                ctx.memory.release(device, object.memory);
             },
             .texture => |object| {
                 if (object.memory.handle != null) {
                     d.vkDestroyImage(device.handle, object.handle, null);
-                    d.vkFreeMemory(device.handle, object.memory.handle, null);
+                    ctx.memory.release(device, object.memory);
                 }
             },
             .view => |object| d.vkDestroyImageView(device.handle, object.handle, null),
@@ -172,6 +178,7 @@ pub const Retired = union(enum) {
                 d.vkDestroyPipeline(device.handle, object.handle, null);
                 d.vkDestroyPipelineLayout(device.handle, object.layout, null);
             },
+            .binding => |slot| ctx.bindings.recycle(slot),
             .swapchain => |generation| generation.destroy(device),
         }
     }
@@ -194,12 +201,12 @@ pub const Storage = struct {
         };
     }
 
-    pub fn destroy(self: *Storage, device: *const Device) void {
+    pub fn destroy(self: *Storage, ctx: *context.Context) void {
         inline for (.{ .view, .texture, .buffer, .semaphore, .pipeline }) |kind| {
             const pool = &@field(self, @tagName(kind));
             for (0..pool.capacity) |index| {
                 if (pool.liveAt(@intCast(index))) |entry|
-                    @unionInit(Retired, @tagName(kind), entry.*).destroy(device);
+                    @unionInit(Retired, @tagName(kind), entry.*).destroy(ctx);
             }
         }
     }
@@ -225,16 +232,17 @@ pub fn createBuffer(desc: BufferDesc) !Buffer {
     try check(d.vkCreateBuffer(device, &info, null, &handle), "vkCreateBuffer");
     errdefer {
         d.vkDestroyBuffer(device, handle, null);
-        if (memory) |allocation| d.vkFreeMemory(device, allocation.handle, null);
+        if (memory) |allocation| ctx.memory.release(&ctx.device, allocation);
     }
     const query: vk.VkBufferMemoryRequirementsInfo2 = .{
         .sType = vk.VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2,
         .buffer = handle,
     };
-    var requirements: vk.VkMemoryRequirements2 = .{ .sType = vk.VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2 };
+    var dedicated: vk.VkMemoryDedicatedRequirements = .{ .sType = vk.VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS };
+    var requirements: vk.VkMemoryRequirements2 = .{ .sType = vk.VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, .pNext = &dedicated };
     d.vkGetBufferMemoryRequirements2(device, &query, &requirements);
-    memory = try allocate(&ctx.device, requirements.memoryRequirements, desc.memory, handle, null, desc.device_address, desc.name);
-    try check(d.vkBindBufferMemory(device, handle, memory.?.handle, 0), "vkBindBufferMemory");
+    memory = try ctx.memory.allocate(&ctx.device, requirements.memoryRequirements, dedicated, desc.memory, handle, null, desc.device_address, desc.name);
+    try check(d.vkBindBufferMemory(device, handle, memory.?.handle, memory.?.offset), "vkBindBufferMemory");
     try ctx.device.setDebugName(vk.VK_OBJECT_TYPE_BUFFER, @intFromPtr(handle), desc.name);
     return ctx.objects.buffer.add(.{
         .handle = handle,
@@ -282,16 +290,17 @@ pub fn createTexture(desc: TextureDesc) !Texture {
     try check(d.vkCreateImage(device, &info, null, &handle), "vkCreateImage");
     errdefer {
         d.vkDestroyImage(device, handle, null);
-        if (memory) |allocation| d.vkFreeMemory(device, allocation.handle, null);
+        if (memory) |allocation| ctx.memory.release(&ctx.device, allocation);
     }
     const query: vk.VkImageMemoryRequirementsInfo2 = .{
         .sType = vk.VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2,
         .image = handle,
     };
-    var requirements: vk.VkMemoryRequirements2 = .{ .sType = vk.VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2 };
+    var dedicated: vk.VkMemoryDedicatedRequirements = .{ .sType = vk.VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS };
+    var requirements: vk.VkMemoryRequirements2 = .{ .sType = vk.VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, .pNext = &dedicated };
     d.vkGetImageMemoryRequirements2(device, &query, &requirements);
-    memory = try allocate(&ctx.device, requirements.memoryRequirements, .device, null, handle, false, desc.name);
-    try check(d.vkBindImageMemory(device, handle, memory.?.handle, 0), "vkBindImageMemory");
+    memory = try ctx.memory.allocate(&ctx.device, requirements.memoryRequirements, dedicated, .device, null, handle, false, desc.name);
+    try check(d.vkBindImageMemory(device, handle, memory.?.handle, memory.?.offset), "vkBindImageMemory");
     try ctx.device.setDebugName(vk.VK_OBJECT_TYPE_IMAGE, @intFromPtr(handle), desc.name);
     return ctx.objects.texture.add(.{
         .handle = handle,
@@ -300,6 +309,7 @@ pub fn createTexture(desc: TextureDesc) !Texture {
         .usage = desc.usage,
         .width = desc.width,
         .height = desc.height,
+        .depth = desc.depth,
         .mip_count = desc.mip_count,
         .layers = desc.layers,
         .kind = desc.kind,
@@ -350,11 +360,12 @@ pub fn borrowSwapchainTexture(handle: vk.VkImage, desc: TextureDesc) !Texture {
     try ctx.device.setDebugName(vk.VK_OBJECT_TYPE_IMAGE, @intFromPtr(handle), desc.name);
     return ctx.objects.texture.add(.{
         .handle = handle,
-        .memory = .{ .handle = null, .coherent = false },
+        .memory = .{},
         .format = desc.format,
         .usage = desc.usage,
         .width = desc.width,
         .height = desc.height,
+        .depth = desc.depth,
         .mip_count = 1,
         .layers = 1,
         .kind = .image_2d,
@@ -420,6 +431,9 @@ pub fn signalSemaphore(semaphore: Semaphore, value: u64) !void {
 }
 
 pub fn destroyBuffer(id: Buffer) !void {
+    const ctx = try context.get();
+    const buffer = ctx.objects.buffer.get(id) orelse return error.InvalidHandle;
+    if (buffer.bindings != 0) return error.BufferHasLiveBindings;
     try retire(.buffer, id);
 }
 
@@ -434,6 +448,7 @@ pub fn destroyTexture(id: Texture) !void {
 pub fn destroyTextureView(id: TextureView) !void {
     const ctx = try context.get();
     const view = ctx.objects.view.get(id) orelse return error.InvalidTextureView;
+    if (view.bindings != 0) return error.ViewHasLiveBindings;
     const owner = ctx.objects.texture.get(view.owner).?;
     try retire(.view, id);
     owner.views -= 1;
@@ -471,77 +486,9 @@ pub fn readBuffer(id: Buffer, bytes: []u8) !void {
     if (buffer.placement != .readback) return error.BufferNotReadable;
     if (bytes.len > buffer.size) return error.BufferRangeOutOfBounds;
     if (bytes.len == 0) return;
-    const device = ctx.device.handle;
-    const d = &ctx.device.dispatch;
-    var data: ?*anyopaque = null;
-    try check(d.vkMapMemory(device, buffer.memory.handle, 0, vk.VK_WHOLE_SIZE, 0, &data), "vkMapMemory");
-    defer d.vkUnmapMemory(device, buffer.memory.handle);
-    if (!buffer.memory.coherent) {
-        const range: vk.VkMappedMemoryRange = .{
-            .sType = vk.VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
-            .memory = buffer.memory.handle,
-            .size = vk.VK_WHOLE_SIZE,
-        };
-        try check(d.vkInvalidateMappedMemoryRanges(device, 1, &range), "vkInvalidateMappedMemoryRanges");
-    }
-    const source: [*]const u8 = @ptrCast(data.?);
-    @memcpy(bytes, source[0..bytes.len]);
-}
-
-fn memoryType(device: *const Device, bits: u32, placement: Memory) !u32 {
-    const required: u32 = switch (placement) {
-        .device => vk.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-        .readback => vk.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
-    };
-    const preferred: u32 = switch (placement) {
-        .device => 0,
-        .readback => vk.VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
-    };
-    var fallback: ?u32 = null;
-    for (0..device.memory.memoryTypeCount) |index| {
-        if (bits & (@as(u32, 1) << @intCast(index)) == 0) continue;
-        const flags = device.memory.memoryTypes[index].propertyFlags;
-        if (flags & required != required) continue;
-        if (flags & preferred == preferred) return @intCast(index);
-        if (fallback == null) fallback = @intCast(index);
-    }
-    return fallback orelse error.NoCompatibleMemoryType;
-}
-
-fn allocate(
-    device: *const Device,
-    requirements: vk.VkMemoryRequirements,
-    placement: Memory,
-    buffer: vk.VkBuffer,
-    image: vk.VkImage,
-    addressable: bool,
-    name: [*:0]const u8,
-) !Allocation {
-    const dedicated: vk.VkMemoryDedicatedAllocateInfo = .{
-        .sType = vk.VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
-        .image = image,
-        .buffer = buffer,
-    };
-    const flags: vk.VkMemoryAllocateFlagsInfo = .{
-        .sType = vk.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO,
-        .pNext = &dedicated,
-        .flags = vk.VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT,
-    };
-    const index = try memoryType(device, requirements.memoryTypeBits, placement);
-    const info: vk.VkMemoryAllocateInfo = .{
-        .sType = vk.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .pNext = if (addressable) @ptrCast(&flags) else @ptrCast(&dedicated),
-        .allocationSize = requirements.size,
-        .memoryTypeIndex = index,
-    };
-    var handle: vk.VkDeviceMemory = null;
-    try check(device.dispatch.vkAllocateMemory(device.handle, &info, null, &handle), "vkAllocateMemory");
-    errdefer device.dispatch.vkFreeMemory(device.handle, handle, null);
-    try device.setDebugName(vk.VK_OBJECT_TYPE_DEVICE_MEMORY, @intFromPtr(handle), name);
-    return .{
-        .handle = handle,
-        .coherent = device.memory.memoryTypes[index].propertyFlags & vk.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT != 0,
-    };
+    const data = ctx.memory.mapped(buffer.memory) orelse return error.BufferNotMapped;
+    try ctx.memory.cache(&ctx.device, buffer.memory, 0, bytes.len, false);
+    @memcpy(bytes, data[0..bytes.len]);
 }
 
 fn requireName(name: [*:0]const u8) !void {

@@ -75,7 +75,7 @@ pub const Metrics = extern struct {
         return summary;
     }
 
-    pub fn writeOutput(self: *Metrics, path: []const u8, headless: bool) !void {
+    pub fn writeOutput(self: *Metrics, path: []const u8, headless: bool, extra: anytype) !void {
         const summary = self.summarize(headless);
         var directory: file.Directory = undefined;
         try directory.init(path);
@@ -83,9 +83,19 @@ pub const Metrics = extern struct {
 
         const output = try directory.createFile(std.unicode.utf8ToUtf16LeStringLiteral("summary.json"));
         defer output.close();
-        var buffer: [1024]u8 = undefined;
+        var buffer: [8192]u8 = undefined;
         var writer = std.Io.Writer.fixed(&buffer);
-        try std.json.Stringify.value(summary, .{ .whitespace = .indent_2 }, &writer);
+        var json: std.json.Stringify = .{ .writer = &writer, .options = .{ .whitespace = .indent_2 } };
+        try json.beginObject();
+        inline for (@typeInfo(Summary).@"struct".fields) |field| {
+            try json.objectField(field.name);
+            try json.write(@field(summary, field.name));
+        }
+        inline for (@typeInfo(@TypeOf(extra)).@"struct".fields) |field| {
+            try json.objectField(field.name);
+            try json.write(@field(extra, field.name));
+        }
+        try json.endObject();
         try writer.writeByte('\n');
         try output.writeAll(writer.buffered());
     }

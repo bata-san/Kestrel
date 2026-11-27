@@ -163,6 +163,28 @@ pub fn validationCounts() ValidationCounts {
     return validation.counts();
 }
 
+const binding = @import("binding/root.zig");
+pub const BindingKind = binding.Kind;
+pub const BindingSlot = binding.Slot;
+pub const PredefinedSampler = binding.Sampler;
+pub const registerStorageBuffer = binding.registerStorageBuffer;
+pub const registerTexture = binding.registerTexture;
+pub const bindingIndex = binding.index;
+pub const retireBinding = binding.retire;
+pub const prepareUpload = @import("upload.zig").prepare;
+pub const UploadBatch = @import("upload.zig").Batch;
+pub const beginRenderingWithDepth = commands.beginRenderingWithDepth;
+pub const pushConstants = pipeline.pushConstants;
+pub const drawIndexed = pipeline.drawIndexed;
+
+pub const MemoryStats = @import("memory/root.zig").Stats;
+
+pub fn memoryStats() !MemoryStats {
+    const ctx = try context.get();
+    return ctx.memory.stats(&ctx.device);
+}
+
 test {
     _ = caps;
+    _ = @import("memory/root.zig");
 }

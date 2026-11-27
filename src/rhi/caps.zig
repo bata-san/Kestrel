@@ -71,6 +71,7 @@ pub const Caps = extern struct {
     acceleration_structure_ext: bool = false,
     acceleration_structure: bool = false,
     memory_budget: bool = false,
+    sampler_anisotropy: bool = false,
     descriptor_heap: bool = false,
     queues: QueueFamilies = .{},
     subgroup_size: u32 = 0,
@@ -99,6 +100,7 @@ pub fn tier(caps: Caps) Tier {
 pub const required_12 = .{
     .{ "descriptorIndexing", "descriptor_indexing" },
     .{ "descriptorBindingPartiallyBound", "descriptor_binding_partially_bound" },
+    .{ "descriptorBindingVariableDescriptorCount", "descriptor_binding_variable_descriptor_count" },
     .{ "descriptorBindingSampledImageUpdateAfterBind", "descriptor_binding_sampled_image_update_after_bind" },
     .{ "descriptorBindingStorageBufferUpdateAfterBind", "descriptor_binding_storage_buffer_update_after_bind" },
     .{ "descriptorBindingStorageImageUpdateAfterBind", "descriptor_binding_storage_image_update_after_bind" },
@@ -237,6 +239,7 @@ fn query(dispatch: loader.Instance.Type, handle: vk.VkPhysicalDevice, surface: v
         .ray_query = ray_query.rayQuery != 0,
         .acceleration_structure_ext = acceleration_ext,
         .acceleration_structure = acceleration.accelerationStructure != 0,
+        .sampler_anisotropy = features.features.samplerAnisotropy != 0,
         .memory_budget = instance.hasExtension(extensions, vk.VK_EXT_MEMORY_BUDGET_EXTENSION_NAME),
         .descriptor_heap = instance.hasExtension(extensions, vk.VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME),
         .queues = try queryQueues(dispatch, handle, surface, scratch),

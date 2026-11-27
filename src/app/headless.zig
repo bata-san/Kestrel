@@ -30,7 +30,7 @@ const Target = extern struct {
         try rhi.destroyTexture(self.texture);
     }
 
-    fn draw(self: *Target, pass: renderer.TrianglePass, waits: []const rhi.SubmitWait) !u64 {
+    fn draw(self: *Target, pass: *renderer.Scene, waits: []const rhi.SubmitWait) !u64 {
         try rhi.beginFrame();
         defer rhi.endFrame();
         const cmd = try rhi.beginCommands(.graphics, 0);
@@ -77,7 +77,7 @@ pub const Offscreen = struct {
         return pass;
     }
 
-    pub fn draw(self: *Offscreen, pass: renderer.TrianglePass) !void {
+    pub fn draw(self: *Offscreen, pass: *renderer.Scene) !void {
         _ = try self.targets[self.next].draw(pass, &.{});
         self.last = self.next;
         self.next = (self.next + 1) % rhi.frames_in_flight;
@@ -118,12 +118,16 @@ pub fn verifyPixels(pixels: []const u8) ![64]u8 {
             return error.UnexpectedTrianglePixel;
         }
     }
+    return pixelHash(pixels);
+}
+
+pub fn pixelHash(pixels: []const u8) [64]u8 {
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(pixels, &digest, .{});
     return std.fmt.bytesToHex(digest, .lower);
 }
 
-pub fn verifyDeferredDestruction(pass: renderer.TrianglePass) !void {
+pub fn verifyDeferredDestruction(pass: *renderer.Scene) !void {
     try rhi.waitIdle();
     if (try rhi.collectDestructions() != 0) return error.CompletedObjectsNotDestroyed;
     const addressable = try rhi.createBuffer(.{
@@ -151,4 +155,47 @@ pub fn verifyDeferredDestruction(pass: renderer.TrianglePass) !void {
     if (try rhi.collectDestructions() != 0) return error.CompletedObjectsNotDestroyed;
     try rhi.destroySemaphore(gate);
     if (try rhi.collectDestructions() != 0) return error.CompletedObjectsNotDestroyed;
+}
+
+pub fn verifyBindingRetirement() !void {
+    try rhi.waitIdle();
+    if (try rhi.collectDestructions() != 0) return error.CompletedObjectsNotDestroyed;
+    const buffer = try rhi.createBuffer(.{
+        .size = 256,
+        .usage = .{ .storage = true },
+        .name = "GPU test bindless storage buffer",
+    });
+    const old_slot = try rhi.registerStorageBuffer(buffer);
+    const old_index = try rhi.bindingIndex(old_slot);
+    const gate = try rhi.createSemaphore("GPU test bindless retirement gate", 0);
+    var blocked = false;
+    errdefer if (blocked) rhi.signalSemaphore(gate, 1) catch {};
+    const pending = submitted: {
+        try rhi.beginFrame();
+        defer rhi.endFrame();
+        break :submitted try rhi.submit(.graphics, &.{}, &.{.{ .semaphore = gate, .value = 1 }});
+    };
+    blocked = true;
+    if (rhi.destroyBuffer(buffer)) |_| {
+        return error.BoundBufferWasDestroyed;
+    } else |err| {
+        if (err != error.BufferHasLiveBindings) return err;
+    }
+    try rhi.retireBinding(old_slot);
+    if (try rhi.collectDestructions() != 1) return error.UnexpectedPendingDestructionCount;
+    try rhi.signalSemaphore(gate, 1);
+    blocked = false;
+    try rhi.waitValue(.graphics, pending);
+    if (try rhi.collectDestructions() != 0) return error.CompletedObjectsNotDestroyed;
+
+    const new_slot = try rhi.registerStorageBuffer(buffer);
+    if (old_slot == new_slot or try rhi.bindingIndex(new_slot) != old_index) return error.BindingSlotNotRecycled;
+    if (rhi.bindingIndex(old_slot)) |_| {
+        return error.StaleBindingWasAccepted;
+    } else |err| {
+        if (err != error.InvalidBinding) return err;
+    }
+    try rhi.retireBinding(new_slot);
+    try rhi.destroyBuffer(buffer);
+    try rhi.destroySemaphore(gate);
 }

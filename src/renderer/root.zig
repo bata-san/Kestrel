@@ -67,3 +67,42 @@ pub fn recordReadback(cmd: rhi.CommandBuffer, texture: rhi.Texture, staging: rhi
     }}, &.{});
     try rhi.endLabel(cmd);
 }
+
+pub const SceneKind = enum { triangle, cubes };
+const Cubes = @import("cubes.zig").Pass;
+
+pub const Scene = union(SceneKind) {
+    triangle: TrianglePass,
+    cubes: Cubes,
+
+    pub fn init(kind: SceneKind, format: rhi.Format) !Scene {
+        return switch (kind) {
+            .triangle => .{ .triangle = try .init(format) },
+            .cubes => .{ .cubes = try .init(format) },
+        };
+    }
+
+    pub fn prepareExtent(self: *Scene, extent: rhi.Extent2D) !void {
+        if (self.* == .cubes) try self.cubes.prepareExtent(extent);
+    }
+
+    pub fn record(
+        self: *Scene,
+        cmd: rhi.CommandBuffer,
+        extent: rhi.Extent2D,
+        texture: rhi.Texture,
+        view: rhi.TextureView,
+        old_layout: rhi.Layout,
+        source: rhi.Scope,
+    ) !void {
+        switch (self.*) {
+            inline else => |*pass| try pass.record(cmd, extent, texture, view, old_layout, source),
+        }
+    }
+
+    pub fn retire(self: Scene) !void {
+        switch (self) {
+            inline else => |pass| try pass.retire(),
+        }
+    }
+};

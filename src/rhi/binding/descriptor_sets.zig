@@ -1,0 +1,167 @@
+const vk = @import("vulkan_c");
+const Device = @import("../device.zig").Device;
+const check = @import("../vk/loader.zig").check;
+
+pub const Kind = enum(u32) { storage_buffer, storage_image, sampler, sampled_image };
+pub const sampler_count = 12;
+const types = [4]vk.VkDescriptorType{
+    vk.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+    vk.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+    vk.VK_DESCRIPTOR_TYPE_SAMPLER,
+    vk.VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+};
+pub const stages = vk.VK_SHADER_STAGE_VERTEX_BIT | vk.VK_SHADER_STAGE_FRAGMENT_BIT | vk.VK_SHADER_STAGE_COMPUTE_BIT;
+
+pub const Backend = struct {
+    layout: vk.VkDescriptorSetLayout = null,
+    pool: vk.VkDescriptorPool = null,
+    set: vk.VkDescriptorSet = null,
+    samplers: [sampler_count]vk.VkSampler = @splat(null),
+    counts: [4]u32 = @splat(0),
+
+    pub fn init(device: *const Device) !Backend {
+        const limits = device.caps.update_after_bind;
+        var self: Backend = .{ .counts = .{
+            @min(1024, limits.maxPerStageDescriptorUpdateAfterBindStorageBuffers, limits.maxDescriptorSetUpdateAfterBindStorageBuffers),
+            @min(1024, limits.maxPerStageDescriptorUpdateAfterBindStorageImages, limits.maxDescriptorSetUpdateAfterBindStorageImages),
+            sampler_count,
+            @min(4096, limits.maxPerStageDescriptorUpdateAfterBindSampledImages, limits.maxDescriptorSetUpdateAfterBindSampledImages),
+        } };
+        if (@min(limits.maxPerStageDescriptorUpdateAfterBindSamplers, limits.maxDescriptorSetUpdateAfterBindSamplers) < sampler_count)
+            return error.InsufficientBindlessSamplers;
+        const total_limit = @min(limits.maxPerStageUpdateAfterBindResources, limits.maxUpdateAfterBindDescriptorsInAllPools);
+        if (total_limit <= sampler_count + 2) return error.InsufficientBindlessDescriptors;
+        const per_type = (total_limit - sampler_count) / 3;
+        self.counts[0] = @min(self.counts[0], per_type);
+        self.counts[1] = @min(self.counts[1], per_type);
+        self.counts[3] = @min(self.counts[3], total_limit - sampler_count - self.counts[0] - self.counts[1]);
+        errdefer self.deinit(device);
+
+        var layout_bindings: [types.len]vk.VkDescriptorSetLayoutBinding = undefined;
+        var flags: [types.len]vk.VkDescriptorBindingFlags = undefined;
+        var pool_sizes: [types.len]vk.VkDescriptorPoolSize = undefined;
+        for (types, self.counts, 0..) |descriptor_type, count, i| {
+            if (count == 0) return error.InsufficientBindlessDescriptors;
+            layout_bindings[i] = .{
+                .binding = @intCast(i),
+                .descriptorType = descriptor_type,
+                .descriptorCount = count,
+                .stageFlags = stages,
+            };
+            flags[i] = vk.VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | vk.VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
+            if (device.caps.descriptor_binding_update_unused_while_pending) flags[i] |= vk.VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT;
+            // Vulkan permits variable descriptor count only on the highest binding.
+            if (i == types.len - 1) flags[i] |= vk.VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT;
+            pool_sizes[i] = .{ .type = descriptor_type, .descriptorCount = count };
+        }
+        const binding_flags: vk.VkDescriptorSetLayoutBindingFlagsCreateInfo = .{
+            .sType = vk.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO,
+            .bindingCount = types.len,
+            .pBindingFlags = &flags,
+        };
+        const layout_info: vk.VkDescriptorSetLayoutCreateInfo = .{
+            .sType = vk.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+            .pNext = &binding_flags,
+            .flags = vk.VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT,
+            .bindingCount = types.len,
+            .pBindings = &layout_bindings,
+        };
+        const d = &device.dispatch;
+        try check(d.vkCreateDescriptorSetLayout(device.handle, &layout_info, null, &self.layout), "vkCreateDescriptorSetLayout");
+        try device.setDebugName(vk.VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT, @intFromPtr(self.layout), "Bindless global layout");
+
+        const pool_info: vk.VkDescriptorPoolCreateInfo = .{
+            .sType = vk.VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+            .flags = vk.VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT,
+            .maxSets = 1,
+            .poolSizeCount = types.len,
+            .pPoolSizes = &pool_sizes,
+        };
+        try check(d.vkCreateDescriptorPool(device.handle, &pool_info, null, &self.pool), "vkCreateDescriptorPool");
+        try device.setDebugName(vk.VK_OBJECT_TYPE_DESCRIPTOR_POOL, @intFromPtr(self.pool), "Bindless global pool");
+        const variable_count: vk.VkDescriptorSetVariableDescriptorCountAllocateInfo = .{
+            .sType = vk.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO,
+            .descriptorSetCount = 1,
+            .pDescriptorCounts = &self.counts[@intFromEnum(Kind.sampled_image)],
+        };
+        const allocate: vk.VkDescriptorSetAllocateInfo = .{
+            .sType = vk.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+            .pNext = &variable_count,
+            .descriptorPool = self.pool,
+            .descriptorSetCount = 1,
+            .pSetLayouts = &self.layout,
+        };
+        try check(d.vkAllocateDescriptorSets(device.handle, &allocate, &self.set), "vkAllocateDescriptorSets");
+        try device.setDebugName(vk.VK_OBJECT_TYPE_DESCRIPTOR_SET, @intFromPtr(self.set), "Bindless global table");
+        try self.initSamplers(device);
+        return self;
+    }
+
+    fn initSamplers(self: *Backend, device: *const Device) !void {
+        for (&self.samplers, 0..) |*sampler, i| {
+            const nearest = i % 2 == 1;
+            const address: vk.VkSamplerAddressMode = if (i / 2 % 2 == 0) vk.VK_SAMPLER_ADDRESS_MODE_REPEAT else vk.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+            const anisotropy: f32 = if (i >= 4 and device.caps.sampler_anisotropy)
+                @min(device.limits.maxSamplerAnisotropy, if (i >= 8) @as(f32, 16) else 4)
+            else
+                1;
+            const info: vk.VkSamplerCreateInfo = .{
+                .sType = vk.VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+                .magFilter = if (nearest) vk.VK_FILTER_NEAREST else vk.VK_FILTER_LINEAR,
+                .minFilter = if (nearest) vk.VK_FILTER_NEAREST else vk.VK_FILTER_LINEAR,
+                .mipmapMode = if (nearest) vk.VK_SAMPLER_MIPMAP_MODE_NEAREST else vk.VK_SAMPLER_MIPMAP_MODE_LINEAR,
+                .addressModeU = address,
+                .addressModeV = address,
+                .addressModeW = address,
+                .anisotropyEnable = @intFromBool(anisotropy > 1),
+                .maxAnisotropy = anisotropy,
+                .maxLod = vk.VK_LOD_CLAMP_NONE,
+            };
+            try check(device.dispatch.vkCreateSampler(device.handle, &info, null, sampler), "vkCreateSampler");
+            var name: [48]u8 = undefined;
+            try device.setDebugName(vk.VK_OBJECT_TYPE_SAMPLER, @intFromPtr(sampler.*), try @import("std").fmt.bufPrintZ(&name, "Bindless sampler {d}", .{i}));
+            const image: vk.VkDescriptorImageInfo = .{ .sampler = sampler.* };
+            self.write(device, .sampler, @intCast(i), &image, null);
+        }
+    }
+
+    pub fn deinit(self: Backend, device: *const Device) void {
+        const d = &device.dispatch;
+        if (self.pool != null) d.vkDestroyDescriptorPool(device.handle, self.pool, null);
+        if (self.layout != null) d.vkDestroyDescriptorSetLayout(device.handle, self.layout, null);
+        for (self.samplers) |sampler| {
+            if (sampler != null) d.vkDestroySampler(device.handle, sampler, null);
+        }
+    }
+
+    pub fn write(
+        self: Backend,
+        device: *const Device,
+        kind: Kind,
+        index: u32,
+        image: ?*const vk.VkDescriptorImageInfo,
+        buffer: ?*const vk.VkDescriptorBufferInfo,
+    ) void {
+        const binding = @intFromEnum(kind);
+        const info: vk.VkWriteDescriptorSet = .{
+            .sType = vk.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = self.set,
+            .dstBinding = binding,
+            .dstArrayElement = index,
+            .descriptorCount = 1,
+            .descriptorType = types[binding],
+            .pImageInfo = image,
+            .pBufferInfo = buffer,
+        };
+        device.dispatch.vkUpdateDescriptorSets(device.handle, 1, &info, 0, null);
+    }
+
+    pub fn configurePipelineLayout(self: *const Backend, info: *vk.VkPipelineLayoutCreateInfo) void {
+        info.setLayoutCount = 1;
+        info.pSetLayouts = &self.layout;
+    }
+
+    pub fn bind(self: Backend, device: *const Device, command: vk.VkCommandBuffer, layout: vk.VkPipelineLayout) void {
+        device.dispatch.vkCmdBindDescriptorSets(command, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &self.set, 0, null);
+    }
+};

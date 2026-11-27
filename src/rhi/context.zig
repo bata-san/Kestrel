@@ -4,6 +4,9 @@ const vk = @import("vulkan_c");
 const check = @import("vk/loader.zig").check;
 const Device = @import("device.zig").Device;
 const QueueFamilies = @import("caps.zig").QueueFamilies;
+const binding = @import("binding/root.zig");
+const upload = @import("upload.zig");
+const memory = @import("memory/root.zig");
 const objects = @import("objects.zig");
 const Stage = @import("commands.zig").Stage;
 
@@ -18,8 +21,9 @@ const queue_count = std.enums.values(Queue).len;
 const retirement_capacity = 256;
 const max_submit_waits = 8;
 
-pub const SubmitWait = extern struct {
-    semaphore: objects.Semaphore,
+pub const SubmitWait = struct {
+    semaphore: objects.Semaphore = .none,
+    queue: ?Queue = null,
     value: u64 = 0,
     stages: u64 = Stage.all_commands,
 };
@@ -55,6 +59,9 @@ pub const Context = struct {
     device: Device,
     arena: core.memory.Arena,
     objects: objects.Storage,
+    memory: memory.Allocator,
+    upload: upload.State = .{},
+    bindings: binding.Table,
     commands: CommandHandles,
     queues: [queue_count]QueueState = @splat(.{}),
     frames: [frames_in_flight]Frame = @splat(.{}),
@@ -70,9 +77,11 @@ pub const Context = struct {
         var ctx: Context = .{
             .device = device,
             .objects = try .init(&arena),
+            .memory = try .init(&arena),
             .commands = try .init(&arena, frames_in_flight * queue_count * recording_threads * commands_per_pool),
             .retired = try arena.allocSlice(Retirement, retirement_capacity),
             .arena = undefined,
+            .bindings = undefined,
         };
         errdefer ctx.destroyInfrastructure();
         const handles = [_]vk.VkQueue{ device.graphics, device.compute, device.transfer };
@@ -91,6 +100,7 @@ pub const Context = struct {
                 }
             }
         }
+        ctx.bindings = try .init(&arena, &device);
         ctx.arena = arena;
         return ctx;
     }
@@ -126,7 +136,9 @@ pub const Context = struct {
         @import("swapchain.zig").shutdown(self);
         self.destroyInfrastructure();
         while (self.retired_count != 0) self.destroyOldest();
-        self.objects.destroy(&self.device);
+        self.objects.destroy(self);
+        self.bindings.backend.deinit(&self.device);
+        self.memory.deinit(&self.device);
         releaseArena(&self.arena);
     }
 
@@ -198,7 +210,7 @@ pub const Context = struct {
     }
 
     fn destroyOldest(self: *Context) void {
-        self.retired[self.retired_head].object.destroy(&self.device);
+        self.retired[self.retired_head].object.destroy(self);
         self.retired_head = (self.retired_head + 1) % retirement_capacity;
         self.retired_count -= 1;
     }
@@ -309,11 +321,18 @@ pub fn submitWithBinarySignal(queue: Queue, commands: []const CommandBuffer, wai
     }
     var native_waits: [max_submit_waits]vk.VkSemaphoreSubmitInfo = undefined;
     for (waits, 0..) |wait, index| {
-        const semaphore = ctx.objects.semaphore.get(wait.semaphore) orelse return error.InvalidSemaphore;
-        if (!semaphore.timeline and wait.value != 0) return error.InvalidBinarySemaphoreValue;
+        const semaphore = if (wait.queue) |source| native: {
+            const owner = ctx.queues[@intFromEnum(source)];
+            if (owner.timeline == null or wait.value > owner.submitted) return error.ValueNotSubmitted;
+            break :native owner.timeline;
+        } else native: {
+            const object = ctx.objects.semaphore.get(wait.semaphore) orelse return error.InvalidSemaphore;
+            if (!object.timeline and wait.value != 0) return error.InvalidBinarySemaphoreValue;
+            break :native object.handle;
+        };
         native_waits[index] = .{
             .sType = vk.VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
-            .semaphore = semaphore.handle,
+            .semaphore = semaphore,
             .value = wait.value,
             .stageMask = wait.stages,
         };

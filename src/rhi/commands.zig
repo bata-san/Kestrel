@@ -6,6 +6,7 @@ const CommandBuffer = context.CommandBuffer;
 pub const Stage = struct {
     pub const none: u64 = 0;
     pub const color_output: u64 = vk.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+    pub const depth_tests: u64 = vk.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | vk.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
     pub const copy: u64 = vk.VK_PIPELINE_STAGE_2_COPY_BIT;
     pub const host: u64 = vk.VK_PIPELINE_STAGE_2_HOST_BIT;
     pub const all_commands: u64 = vk.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
@@ -14,6 +15,8 @@ pub const Stage = struct {
 pub const Access = struct {
     pub const none: u64 = 0;
     pub const color_write: u64 = vk.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+    pub const depth_read_write: u64 = vk.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | vk.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    pub const memory_read: u64 = vk.VK_ACCESS_2_MEMORY_READ_BIT;
     pub const transfer_read: u64 = vk.VK_ACCESS_2_TRANSFER_READ_BIT;
     pub const transfer_write: u64 = vk.VK_ACCESS_2_TRANSFER_WRITE_BIT;
     pub const host_read: u64 = vk.VK_ACCESS_2_HOST_READ_BIT;
@@ -40,10 +43,16 @@ pub const MemoryBarrier = extern struct {
     dst: Scope,
 };
 
+pub const Ownership = extern struct {
+    source: u32 = vk.VK_QUEUE_FAMILY_IGNORED,
+    destination: u32 = vk.VK_QUEUE_FAMILY_IGNORED,
+};
+
 pub const BufferBarrier = extern struct {
     buffer: objects.Buffer,
     src: Scope,
     dst: Scope,
+    ownership: Ownership = .{},
     offset: u64 = 0,
     size: u64 = vk.VK_WHOLE_SIZE,
 };
@@ -52,6 +61,7 @@ pub const TextureBarrier = extern struct {
     texture: objects.Texture,
     src: Scope,
     dst: Scope,
+    ownership: Ownership = .{},
     old_layout: Layout,
     new_layout: Layout,
     range: objects.Subresources = .{},
@@ -92,8 +102,8 @@ pub fn pipelineBarrier(
             .srcAccessMask = barrier.src.access,
             .dstStageMask = barrier.dst.stages,
             .dstAccessMask = barrier.dst.access,
-            .srcQueueFamilyIndex = vk.VK_QUEUE_FAMILY_IGNORED,
-            .dstQueueFamilyIndex = vk.VK_QUEUE_FAMILY_IGNORED,
+            .srcQueueFamilyIndex = barrier.ownership.source,
+            .dstQueueFamilyIndex = barrier.ownership.destination,
             .buffer = buffer.handle,
             .offset = barrier.offset,
             .size = barrier.size,
@@ -111,8 +121,8 @@ pub fn pipelineBarrier(
             .dstAccessMask = barrier.dst.access,
             .oldLayout = @intFromEnum(barrier.old_layout),
             .newLayout = @intFromEnum(barrier.new_layout),
-            .srcQueueFamilyIndex = vk.VK_QUEUE_FAMILY_IGNORED,
-            .dstQueueFamilyIndex = vk.VK_QUEUE_FAMILY_IGNORED,
+            .srcQueueFamilyIndex = barrier.ownership.source,
+            .dstQueueFamilyIndex = barrier.ownership.destination,
             .image = texture.handle,
             .subresourceRange = objects.nativeRange(barrier.range),
         };
@@ -157,6 +167,10 @@ pub const ColorTarget = extern struct {
 };
 
 pub fn beginRendering(id: CommandBuffer, extent: Extent2D, target: ColorTarget) !void {
+    return beginRenderingWithDepth(id, extent, target, .none);
+}
+
+pub fn beginRenderingWithDepth(id: CommandBuffer, extent: Extent2D, target: ColorTarget, depth: objects.TextureView) !void {
     const ctx = try context.get();
     const handle = try context.recordingHandle(ctx, id);
     const view = ctx.objects.view.get(target.view) orelse return error.InvalidTextureView;
@@ -176,12 +190,29 @@ pub fn beginRendering(id: CommandBuffer, extent: Extent2D, target: ColorTarget) 
         .storeOp = vk.VK_ATTACHMENT_STORE_OP_STORE,
         .clearValue = .{ .color = .{ .float32 = target.clear } },
     };
+    var depth_attachment: vk.VkRenderingAttachmentInfo = undefined;
+    if (depth.bits != objects.TextureView.none.bits) {
+        const depth_view = ctx.objects.view.get(depth) orelse return error.InvalidTextureView;
+        const depth_texture = ctx.objects.texture.get(depth_view.owner).?;
+        if (depth_texture.format != .d32_float or !depth_texture.usage.depth_stencil_attachment or
+            depth_view.kind != .view_2d or depth_view.mip_count != 1 or
+            extent.width > depth_view.width or extent.height > depth_view.height) return error.IncompatibleDepthTarget;
+        depth_attachment = .{
+            .sType = vk.VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+            .imageView = depth_view.handle,
+            .imageLayout = vk.VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+            .loadOp = vk.VK_ATTACHMENT_LOAD_OP_CLEAR,
+            .storeOp = vk.VK_ATTACHMENT_STORE_OP_DONT_CARE,
+            .clearValue = .{ .depthStencil = .{ .depth = 0 } },
+        };
+    }
     const info: vk.VkRenderingInfo = .{
         .sType = vk.VK_STRUCTURE_TYPE_RENDERING_INFO,
         .renderArea = .{ .extent = .{ .width = extent.width, .height = extent.height } },
         .layerCount = 1,
         .colorAttachmentCount = 1,
         .pColorAttachments = &attachment,
+        .pDepthAttachment = if (depth.bits != objects.TextureView.none.bits) &depth_attachment else null,
     };
     ctx.device.dispatch.vkCmdBeginRendering(handle, &info);
 }

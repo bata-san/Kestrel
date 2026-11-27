@@ -11,6 +11,12 @@ pub const Device = struct {
     compute: vk.VkQueue,
     transfer: vk.VkQueue,
     memory: vk.VkPhysicalDeviceMemoryProperties,
+    physical: vk.VkPhysicalDevice,
+    get_memory_properties: @typeInfo(vk.PFN_vkGetPhysicalDeviceMemoryProperties2).optional.child,
+    memory_budget: bool,
+    limits: vk.VkPhysicalDeviceLimits,
+    caps: caps.Caps,
+    families: caps.QueueFamilies,
 
     pub fn create(instance: Instance, physical: caps.PhysicalDevice, windowed: bool) !Device {
         const priority: f32 = 1.0;
@@ -38,20 +44,35 @@ pub const Device = struct {
         };
         inline for (caps.required_12) |field| @field(features_12, field[0]) = vk.VK_TRUE;
 
+        features_12.descriptorBindingUpdateUnusedWhilePending = @intFromBool(physical.caps.descriptor_binding_update_unused_while_pending);
+
         // Slang implements SV_VertexID as VertexIndex minus BaseVertex.
         const draw_parameters: vk.VkPhysicalDeviceShaderDrawParametersFeatures = .{
             .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES,
             .pNext = &features_12,
             .shaderDrawParameters = vk.VK_TRUE,
         };
-        const extensions = [_][*:0]const u8{vk.VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+        var extensions: [2][*:0]const u8 = undefined;
+        var extension_count: u32 = 0;
+        if (windowed) {
+            extensions[extension_count] = vk.VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+            extension_count += 1;
+        }
+        if (physical.caps.memory_budget) {
+            extensions[extension_count] = vk.VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
+            extension_count += 1;
+        }
+        const features: vk.VkPhysicalDeviceFeatures = .{
+            .samplerAnisotropy = @intFromBool(physical.caps.sampler_anisotropy),
+        };
         const info: vk.VkDeviceCreateInfo = .{
             .sType = vk.VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
             .pNext = &draw_parameters,
             .queueCreateInfoCount = count,
             .pQueueCreateInfos = &queues,
-            .enabledExtensionCount = if (windowed) extensions.len else 0,
-            .ppEnabledExtensionNames = if (windowed) &extensions else null,
+            .enabledExtensionCount = extension_count,
+            .ppEnabledExtensionNames = &extensions,
+            .pEnabledFeatures = &features,
         };
         var handle: vk.VkDevice = null;
         try loader.check(instance.dispatch.vkCreateDevice(physical.handle, &info, null, &handle), "vkCreateDevice");
@@ -60,10 +81,18 @@ pub const Device = struct {
         errdefer destroy_device(handle, null);
         const dispatch = try loader.Device.load(resolve, handle, instance.debug_utils, windowed);
 
-        var memory: vk.VkPhysicalDeviceMemoryProperties = undefined;
-        instance.dispatch.vkGetPhysicalDeviceMemoryProperties(physical.handle, &memory);
+        var memory: vk.VkPhysicalDeviceMemoryProperties2 = .{ .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2 };
+        instance.dispatch.vkGetPhysicalDeviceMemoryProperties2(physical.handle, &memory);
+        var properties: vk.VkPhysicalDeviceProperties2 = .{ .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+        instance.dispatch.vkGetPhysicalDeviceProperties2(physical.handle, &properties);
         const device: Device = .{
-            .memory = memory,
+            .memory = memory.memoryProperties,
+            .physical = physical.handle,
+            .get_memory_properties = instance.dispatch.vkGetPhysicalDeviceMemoryProperties2,
+            .memory_budget = physical.caps.memory_budget,
+            .limits = properties.properties.limits,
+            .caps = physical.caps,
+            .families = families,
             .handle = handle,
             .dispatch = dispatch,
             .graphics = try getQueue(dispatch, handle, families.graphics),

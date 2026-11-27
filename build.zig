@@ -28,10 +28,10 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run all module unit tests");
     const build_options = b.addOptions();
     build_options.addOption(bool, "tracy", b.option(bool, "tracy", "Reserve the Tracy backend switch") orelse false);
-    const update_golden = b.option(bool, "update-golden", "Update the triangle golden hash during gpu-test") orelse false;
+    const update_golden = b.option(bool, "update-golden", "Update both golden hashes during gpu-test") orelse false;
     const app_options = b.addOptions();
     app_options.addOption(bool, "update_golden", update_golden);
-    const shader_step = b.step("shaders", "Compile and validate triangle SPIR-V");
+    const shader_step = b.step("shaders", "Compile and validate scene SPIR-V");
     const vulkan_options = b.addOptions();
     vulkan_options.addOption(bool, "vk_validation", b.option(bool, "vk-validation", "Enable Vulkan validation") orelse (optimize == .Debug));
 
@@ -69,8 +69,10 @@ pub fn build(b: *std.Build) void {
         if (std.mem.eql(u8, entry.name, "renderer")) addShaders(b, module, shader_step);
         if (std.mem.eql(u8, entry.name, "app")) {
             module.addOptions("app_options", app_options);
-            if (!update_golden)
+            if (!update_golden) {
                 module.addAnonymousImport("triangle_golden", .{ .root_source_file = b.path("tests/golden/triangle_256.hash") });
+                module.addAnonymousImport("cubes_golden", .{ .root_source_file = b.path("tests/golden/cubes_256.hash") });
+            }
         }
         built_modules[index] = module;
 
@@ -101,7 +103,12 @@ pub fn build(b: *std.Build) void {
     gpu_test.addArgs(&.{ "--headless", "--frames", "5", "--gpu-test" });
     gpu_test.setCwd(b.path("."));
     gpu_test.setEnvironmentVariable("VK_LAYER_GPUAV_ENABLE", "true");
-    b.step("gpu-test", "Verify the triangle golden image and deferred destruction on a GPU").dependOn(&gpu_test.step);
+    const cubes_test = b.addRunArtifact(executable);
+    cubes_test.addArgs(&.{ "--headless", "--frames", "5", "--gpu-test", "--scene", "cubes", "--check-zero-alloc" });
+    cubes_test.setCwd(b.path("."));
+    cubes_test.setEnvironmentVariable("VK_LAYER_GPUAV_ENABLE", "true");
+    cubes_test.step.dependOn(&gpu_test.step);
+    b.step("gpu-test", "Verify scene golden images and deferred destruction on a GPU").dependOn(&cubes_test.step);
 
     const smoke_gpu = b.step("smoke-gpu", "Verify 300 windowed and 300 headless frames with Vulkan validation");
     const windowed_gpu = b.addRunArtifact(executable);
@@ -111,7 +118,11 @@ pub fn build(b: *std.Build) void {
     headless_gpu.setCwd(b.path("."));
     headless_gpu.addArgs(&.{ "--smoke-gpu", "--headless", "--frames", "300", "--check-zero-alloc", "--metrics-out", "zig-out/metrics-gpu-headless", "--screenshot", "zig-out/triangle-headless.png" });
     headless_gpu.step.dependOn(&windowed_gpu.step);
-    smoke_gpu.dependOn(&headless_gpu.step);
+    const cubes_gpu = b.addRunArtifact(executable);
+    cubes_gpu.setCwd(b.path("."));
+    cubes_gpu.addArgs(&.{ "--smoke-gpu", "--scene", "cubes", "--frames", "300", "--check-zero-alloc", "--metrics-out", "zig-out/metrics-cubes", "--fps-cap", "0", "--screenshot", "zig-out/cubes.png" });
+    cubes_gpu.step.dependOn(&headless_gpu.step);
+    smoke_gpu.dependOn(&cubes_gpu.step);
 
     const bench_jobs_module = b.createModule(.{
         .root_source_file = b.path("src/core/jobs/bench.zig"),
@@ -152,14 +163,24 @@ fn addShaders(b: *std.Build, renderer: *std.Build.Module, step: *std.Build.Step)
         .{ .stage = "vertex", .entry = "vertexMain" },
         .{ .stage = "fragment", .entry = "fragmentMain" },
     };
-    for (stages) |stage| {
-        const compile = b.addSystemCommand(&.{slang});
-        compile.addFileArg(b.path("shaders/triangle.slang"));
-        compile.addArgs(&.{ "-target", "spirv", "-profile", "spirv_1_5", "-stage", stage.stage, "-entry", stage.entry, "-o" });
-        const spirv = compile.addOutputFileArg(b.fmt("triangle.{s}.spv", .{stage.stage}));
-        const validate = b.addSystemCommand(&.{ validator, "--target-env", "vulkan1.3" });
-        validate.addFileArg(spirv);
-        step.dependOn(&validate.step);
-        renderer.addAnonymousImport(stage.stage, .{ .root_source_file = spirv });
+    for ([_][]const u8{ "triangle", "cubes" }) |scene| {
+        const cubes = std.mem.eql(u8, scene, "cubes");
+        for (stages) |stage| {
+            const compile = b.addSystemCommand(&.{slang});
+            compile.addFileArg(b.path(b.fmt("shaders/{s}.slang", .{scene})));
+            if (cubes) compile.addFileInput(b.path("shaders/resource.slang"));
+            // Slang's texture sampling interface advertises this capability set.
+            const profile = if (cubes and std.mem.eql(u8, stage.stage, "fragment"))
+                "spirv_1_5+SPV_KHR_non_semantic_info+SPV_GOOGLE_user_type+spvDerivativeControl+spvImageQuery+spvImageGatherExtended+spvSparseResidency+spvMinLod+spvFragmentFullyCoveredEXT"
+            else
+                "spirv_1_5";
+            compile.addArgs(&.{ "-target", "spirv", "-profile", profile, "-stage", stage.stage, "-entry", stage.entry, "-o" });
+            const spirv = compile.addOutputFileArg(b.fmt("{s}.{s}.spv", .{ scene, stage.stage }));
+            const validate = b.addSystemCommand(&.{ validator, "--target-env", "vulkan1.3" });
+            validate.addFileArg(spirv);
+            step.dependOn(&validate.step);
+            const import = if (cubes) b.fmt("cubes_{s}", .{stage.stage}) else stage.stage;
+            renderer.addAnonymousImport(import, .{ .root_source_file = spirv });
+        }
     }
 }

@@ -10,6 +10,9 @@ pub const GraphicsPipelineDesc = struct {
     vertex: []align(4) const u8,
     fragment: []align(4) const u8,
     name: [*:0]const u8,
+    bindless: bool = false,
+    push_bytes: u32 = 0,
+    depth: bool = false,
 };
 
 pub fn createGraphicsPipeline(desc: GraphicsPipelineDesc) !objects.Pipeline {
@@ -23,7 +26,17 @@ pub fn createGraphicsPipeline(desc: GraphicsPipelineDesc) !objects.Pipeline {
     const fragment = try createShader(device, desc.fragment, "Fragment shader");
     defer d.vkDestroyShaderModule(device.handle, fragment, null);
 
-    const layout_info: vk.VkPipelineLayoutCreateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+    if (desc.push_bytes % 4 != 0 or desc.push_bytes > device.limits.maxPushConstantsSize) return error.InvalidPushConstantSize;
+    const push: vk.VkPushConstantRange = .{
+        .stageFlags = vk.VK_SHADER_STAGE_VERTEX_BIT | vk.VK_SHADER_STAGE_FRAGMENT_BIT,
+        .size = desc.push_bytes,
+    };
+    var layout_info: vk.VkPipelineLayoutCreateInfo = .{
+        .sType = vk.VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .pushConstantRangeCount = @intFromBool(desc.push_bytes != 0),
+        .pPushConstantRanges = if (desc.push_bytes != 0) &push else null,
+    };
+    if (desc.bindless) ctx.bindings.backend.configurePipelineLayout(&layout_info);
     var layout: vk.VkPipelineLayout = null;
     try check(d.vkCreatePipelineLayout(device.handle, &layout_info, null, &layout), "vkCreatePipelineLayout");
     errdefer d.vkDestroyPipelineLayout(device.handle, layout, null);
@@ -69,10 +82,17 @@ pub fn createGraphicsPipeline(desc: GraphicsPipelineDesc) !objects.Pipeline {
         .pDynamicStates = &dynamic_states,
     };
     const format: vk.VkFormat = @intFromEnum(desc.format);
+    const depth: vk.VkPipelineDepthStencilStateCreateInfo = .{
+        .sType = vk.VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+        .depthTestEnable = vk.VK_TRUE,
+        .depthWriteEnable = vk.VK_TRUE,
+        .depthCompareOp = vk.VK_COMPARE_OP_GREATER,
+    };
     const rendering: vk.VkPipelineRenderingCreateInfo = .{
         .sType = vk.VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
         .colorAttachmentCount = 1,
         .pColorAttachmentFormats = &format,
+        .depthAttachmentFormat = if (desc.depth) vk.VK_FORMAT_D32_SFLOAT else vk.VK_FORMAT_UNDEFINED,
     };
     const info: vk.VkGraphicsPipelineCreateInfo = .{
         .sType = vk.VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
@@ -85,6 +105,7 @@ pub fn createGraphicsPipeline(desc: GraphicsPipelineDesc) !objects.Pipeline {
         .pRasterizationState = &raster,
         .pMultisampleState = &multisample,
         .pColorBlendState = &blend,
+        .pDepthStencilState = if (desc.depth) &depth else null,
         .pDynamicState = &dynamic,
         .layout = layout,
     };
@@ -92,7 +113,7 @@ pub fn createGraphicsPipeline(desc: GraphicsPipelineDesc) !objects.Pipeline {
     try check(d.vkCreateGraphicsPipelines(device.handle, null, 1, &info, null, &handle), "vkCreateGraphicsPipelines");
     errdefer d.vkDestroyPipeline(device.handle, handle, null);
     try device.setDebugName(vk.VK_OBJECT_TYPE_PIPELINE, @intFromPtr(handle), desc.name);
-    return ctx.objects.pipeline.add(.{ .handle = handle, .layout = layout });
+    return ctx.objects.pipeline.add(.{ .handle = handle, .layout = layout, .bindless = desc.bindless, .push_bytes = desc.push_bytes });
 }
 
 fn createShader(device: *const Device, code: []align(4) const u8, name: [*:0]const u8) !vk.VkShaderModule {
@@ -118,6 +139,7 @@ pub fn bindGraphicsPipeline(id: context.CommandBuffer, pipeline: objects.Pipelin
     const handle = try context.recordingHandle(ctx, id);
     const object = ctx.objects.pipeline.get(pipeline) orelse return error.InvalidPipeline;
     ctx.device.dispatch.vkCmdBindPipeline(handle, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, object.handle);
+    if (object.bindless) ctx.bindings.backend.bind(&ctx.device, handle, object.layout);
 }
 
 pub fn setViewportAndScissor(id: context.CommandBuffer, extent: Extent2D) !void {
@@ -137,4 +159,21 @@ pub fn draw(id: context.CommandBuffer, vertex_count: u32) !void {
     const ctx = try context.get();
     const handle = try context.recordingHandle(ctx, id);
     ctx.device.dispatch.vkCmdDraw(handle, vertex_count, 1, 0, 0);
+}
+
+pub fn pushConstants(id: context.CommandBuffer, pipeline: objects.Pipeline, bytes: []const u8) !void {
+    const ctx = try context.get();
+    const handle = try context.recordingHandle(ctx, id);
+    const object = ctx.objects.pipeline.get(pipeline) orelse return error.InvalidPipeline;
+    if (bytes.len == 0 or bytes.len != object.push_bytes) return error.InvalidPushConstantSize;
+    ctx.device.dispatch.vkCmdPushConstants(handle, object.layout, vk.VK_SHADER_STAGE_VERTEX_BIT | vk.VK_SHADER_STAGE_FRAGMENT_BIT, 0, object.push_bytes, bytes.ptr);
+}
+
+pub fn drawIndexed(id: context.CommandBuffer, indices: objects.Buffer, index_count: u32, instance_count: u32) !void {
+    const ctx = try context.get();
+    const handle = try context.recordingHandle(ctx, id);
+    const buffer = ctx.objects.buffer.get(indices) orelse return error.InvalidBuffer;
+    if (!buffer.usage.index or index_count > buffer.size / 2) return error.InvalidIndexBuffer;
+    ctx.device.dispatch.vkCmdBindIndexBuffer(handle, buffer.handle, 0, vk.VK_INDEX_TYPE_UINT16);
+    ctx.device.dispatch.vkCmdDrawIndexed(handle, index_count, instance_count, 0, 0, 0);
 }
