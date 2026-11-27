@@ -8,18 +8,43 @@ jobs:
   probe:
     if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/m4a-wide-bvh'
     runs-on: [self-hosted, Windows, X64]
-    timeout-minutes: 3
+    timeout-minutes: 10
     steps:
-      - name: Check runner and Zig
+      - name: Check runner and provision Zig
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
           Write-Host "Runner OS: $env:RUNNER_OS"
           Write-Host "Runner architecture: $env:RUNNER_ARCH"
           $zig = Get-Command zig -ErrorAction SilentlyContinue
-          if (-not $zig) { throw 'Zig is not on the runner PATH; 0.16.0 is required.' }
-          $version = (& zig version).Trim()
+          if ($zig) {
+            $exe = $zig.Source
+          } else {
+            $index = Invoke-RestMethod -Uri 'https://ziglang.org/download/index.json'
+            $release = $index.'0.16.0'.'x86_64-windows'
+            if (-not $release.tarball -or $release.shasum -notmatch '^[a-fA-F0-9]{64}$') { throw 'Official Zig release metadata unavailable.' }
+            $uri = [uri]$release.tarball
+            if ($uri.Scheme -ne 'https' -or $uri.Host -ne 'ziglang.org') { throw 'Unexpected Zig archive origin.' }
+            $dir = Join-Path $env:RUNNER_TEMP ("kestrel-zig-" + $env:GITHUB_RUN_ID + "-" + $env:GITHUB_RUN_ATTEMPT)
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+            $zip = Join-Path $dir 'zig.zip'
+            Invoke-WebRequest -Uri $uri -OutFile $zip -UseBasicParsing
+            if ((Get-FileHash -Path $zip -Algorithm SHA256).Hash -ne $release.shasum) { throw 'Zig archive SHA-256 mismatch.' }
+            Expand-Archive -Path $zip -DestinationPath $dir
+            $exe = (Get-ChildItem -Path $dir -Filter zig.exe -Recurse -File | Select-Object -First 1).FullName
+            if (-not $exe) { throw 'zig.exe not found.' }
+          }
+          $version = (& $exe version).Trim()
           Write-Host "Zig version: $version"
           if ($LASTEXITCODE -ne 0 -or $version -ne '0.16.0') { throw 'Zig 0.16.0 is required.' }
+          Split-Path -Parent $exe | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           Write-Host "slangc on PATH: $([bool](Get-Command slangc -ErrorAction SilentlyContinue))"
           Write-Host "spirv-val on PATH: $([bool](Get-Command spirv-val -ErrorAction SilentlyContinue))"
+          Write-Host "VULKAN_SDK configured: $([bool]$env:VULKAN_SDK)"
+      - name: Verify Zig on job PATH
+        shell: powershell
+        run: |
+          $version = (& zig version).Trim()
+          if ($LASTEXITCODE -ne 0 -or $version -ne '0.16.0') { throw 'Zig 0.16.0 is required.' }
+          Write-Host "Zig version: $version"
