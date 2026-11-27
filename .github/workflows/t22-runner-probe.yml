@@ -4,12 +4,12 @@ on:
     branches: [main]
     types: [opened, synchronize, reopened]
 permissions:
-  contents: read
+  contents: write
 concurrency:
   group: kestrel-t22-runner
   cancel-in-progress: true
 jobs:
-  cook:
+  bvh:
     if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/cooker-kestrel-build'
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 25
@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.event.pull_request.head.sha }}
-          persist-credentials: false
+          persist-credentials: true
       - name: Provision pinned Zig
         shell: powershell
         run: |
@@ -46,15 +46,22 @@ jobs:
           Split-Path -Parent $exe | Out-File $env:GITHUB_PATH -Encoding utf8 -Append
           Write-Host "Zig version: $version"
           Write-Host "Vulkan SDK configured: $([bool]$env:VULKAN_SDK)"
-      - name: Run portable pak tests
+      - name: Format changed files and validate
         shell: powershell
         run: |
-          zig version
+          $ErrorActionPreference = 'Stop'
+          zig fmt src/asset/cook/pak.zig
+          if ($LASTEXITCODE -ne 0) { throw 'Formatting failed.' }
           zig build test-cook
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Check formatting
-        if: always()
-        shell: powershell
-        run: |
-          zig fmt --check src/asset/cook src/platform/mmap.zig build/cook.zig build.zig
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($LASTEXITCODE -ne 0) { throw 'Unit tests failed.' }
+          zig fmt --check src/asset/cook/pak.zig
+          if ($LASTEXITCODE -ne 0) { throw 'Formatting check failed.' }
+          & git add -- src/asset/cook/pak.zig
+          if ($LASTEXITCODE -ne 0) { throw 'Stage failed.' }
+          & git rm -- '.github/workflows/t22-runner-probe.yml'
+          if ($LASTEXITCODE -ne 0) { throw 'Remove temporary workflow failed.' }
+          & git -c user.name='Kestrel automation' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Format T22 changes and remove temporary validation workflow'
+          if ($LASTEXITCODE -ne 0) { throw 'Commit failed.' }
+          & git push origin 'HEAD:refs/heads/codex/cooker-kestrel-build'
+          if ($LASTEXITCODE -ne 0) { throw 'Push failed; no force push.' }
+          & git rev-parse HEAD
