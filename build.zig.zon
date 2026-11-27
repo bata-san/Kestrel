@@ -1,0 +1,13 @@
+.{
+    .name = .kestrel,
+    .version = "0.0.0",
+    .fingerprint = 0x1d30faf30dea3579,
+    .minimum_zig_version = "0.16.0",
+    .dependencies = .{},
+    .paths = .{
+        ".zig-version",
+        "build.zig",
+        "build.zig.zon",
+        "src",
+    },
+}

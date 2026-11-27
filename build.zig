@@ -1,0 +1,54 @@
+const zig_version = @import("builtin").zig_version;
+
+comptime {
+    if (zig_version.major != 0 or zig_version.minor != 16 or zig_version.patch != 0 or
+        zig_version.pre != null or zig_version.build != null)
+    {
+        @compileError("Kestrel requires Zig 0.16.0");
+    }
+}
+
+const std = @import("std");
+
+const modules = [_]struct { name: []const u8, path: []const u8 }{
+    .{ .name = "platform", .path = "src/platform/root.zig" },
+    .{ .name = "core", .path = "src/core/root.zig" },
+    .{ .name = "app", .path = "src/app/main.zig" },
+};
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{ .default_target = .{
+        .cpu_arch = .x86_64,
+        .os_tag = .windows,
+        .cpu_model = .{ .explicit = &std.Target.x86.cpu.x86_64_v3 },
+    } });
+    const optimize = b.standardOptimizeOption(.{});
+    const test_step = b.step("test", "Run all module unit tests");
+
+    // Order modules from lowest to highest. Each module can import only earlier
+    // entries. Insert new layers in dependency order before the app entry.
+    var built_modules: [modules.len]*std.Build.Module = undefined;
+    for (modules, 0..) |entry, index| {
+        const module = b.createModule(.{
+            .root_source_file = b.path(entry.path),
+            .target = target,
+            .optimize = optimize,
+        });
+        for (modules[0..index], built_modules[0..index]) |lower, lower_module| {
+            module.addImport(lower.name, lower_module);
+        }
+        built_modules[index] = module;
+
+        const unit_tests = b.addTest(.{ .name = entry.name, .root_module = module });
+        test_step.dependOn(&b.addRunArtifact(unit_tests).step);
+    }
+
+    const executable = b.addExecutable(.{
+        .name = "kestrel",
+        .root_module = built_modules[modules.len - 1],
+    });
+    b.installArtifact(executable);
+
+    const run_step = b.step("run", "Run Kestrel");
+    run_step.dependOn(&b.addRunArtifact(executable).step);
+}
