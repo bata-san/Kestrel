@@ -1,4 +1,4 @@
-name: Kestrel SDK and full validation
+name: Kestrel SDK and six-branch full validation
 on:
   pull_request:
     branches: [main]
@@ -19,59 +19,181 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Provision pinned SDK in runner tool cache
+      - name: Configure verified Vulkan SDK and validation layer
+        id: setup
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
           $ProgressPreference = 'SilentlyContinue'
           $zig = Join-Path $env:RUNNER_TOOL_CACHE 'kestrel-zig/0.16.0/x64/zig-x86_64-windows-0.16.0/zig.exe'
-          if (-not (Test-Path $zig -PathType Leaf)) { throw 'Pinned Zig is missing.' }
           if ((& $zig version).Trim() -ne '0.16.0') { throw 'Unexpected Zig version.' }
           Split-Path -Parent $zig | Out-File $env:GITHUB_PATH -Encoding utf8 -Append
+          $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+          $elevated = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+          Write-Host "Elevated runner: $elevated"
           $sdk = Join-Path $env:RUNNER_TOOL_CACHE 'kestrel-vulkan/1.4.363.0/x64'
-          $marker = Join-Path $sdk 'Bin/spirv-val.exe'
-          $slang = Join-Path $sdk 'Bin/slangc.exe'
-          if (-not (Test-Path $marker) -or -not (Test-Path $slang)) {
-            $installer = Join-Path $env:RUNNER_TEMP 'vulkansdk-windows-X64-1.4.363.0.exe'
-            $sha = '94a82d378f7a5e3e54c9db7d2fb7016af136e14ac0a18dbf0f2f67a36352d141'
-            if (-not (Test-Path $installer) -or (Get-FileHash $installer -Algorithm SHA256).Hash -ne $sha) {
+          if ($elevated) {
+            # Use the official registered installation in an admin-protected location.
+            # Do not register DLLs from the writable runner workspace.
+            $sdk = Join-Path $env:ProgramFiles 'Kestrel\VulkanSDK\1.4.363.0'
+            if (-not (Test-Path (Join-Path $sdk 'Bin/slangc.exe'))) {
+              if (Test-Path $sdk) { throw 'Unexpected pre-existing partial SDK installation.' }
+              $installer = Join-Path $env:RUNNER_TEMP 'vulkansdk-windows-X64-1.4.363.0.exe'
+              $sha = '94a82d378f7a5e3e54c9db7d2fb7016af136e14ac0a18dbf0f2f67a36352d141'
               & curl.exe --fail --location --retry 2 --max-time 600 --output $installer 'https://sdk.lunarg.com/sdk/download/1.4.363.0/windows/vulkansdk-windows-X64-1.4.363.0.exe'
               if ($LASTEXITCODE -ne 0) { throw 'SDK download failed.' }
+              if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne $sha) { throw 'SDK checksum mismatch.' }
+              $p = Start-Process -FilePath $installer -ArgumentList @('--root', ('"' + $sdk + '"'), '--accept-licenses', '--default-answer', '--confirm-command', 'install') -PassThru -Wait -WindowStyle Hidden
+              if ($p.ExitCode -ne 0) { throw "SDK installation failed: $($p.ExitCode)" }
+              Remove-Item $installer
+              Write-Host 'REGISTERED_SDK_INSTALLED=1'
             }
-            if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne $sha) { throw 'SDK checksum mismatch.' }
-            Write-Host 'SDK installer SHA-256 verified.'
-            $process = Start-Process -FilePath $installer -ArgumentList @('--root', ('"' + $sdk + '"'), '--accept-licenses', '--default-answer', '--confirm-command', 'install', 'copy_only=1') -PassThru -Wait -WindowStyle Hidden
-            if ($process.ExitCode -ne 0) { throw "SDK installer failed: $($process.ExitCode)" }
-            Remove-Item $installer
           }
-          if (-not (Test-Path $marker) -or -not (Test-Path $slang)) { throw 'SDK tools missing after install.' }
+          $bin = Join-Path $sdk 'Bin'
+          $manifest = Get-ChildItem -LiteralPath $sdk -Recurse -File -Filter 'VkLayer_khronos_validation.json' | Where-Object { $_.DirectoryName -eq $bin } | Select-Object -First 1
+          if (-not $manifest) { $manifest = Get-ChildItem -LiteralPath $sdk -Recurse -File -Filter 'VkLayer_khronos_validation.json' | Select-Object -First 1 }
+          if (-not $manifest) { throw 'Validation layer manifest missing from SDK.' }
+          $layer = Get-Content -LiteralPath $manifest.FullName -Raw | ConvertFrom-Json
+          if ($layer.layer.name -ne 'VK_LAYER_KHRONOS_validation') { throw 'Unexpected layer manifest.' }
+          Write-Host "Validation layer manifest: $($manifest.FullName)"
+          if (-not (Test-Path (Join-Path $bin 'slangc.exe')) -or -not (Test-Path (Join-Path $bin 'spirv-val.exe'))) { throw 'SDK compiler tools missing.' }
           "VULKAN_SDK=$sdk" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
-          "VK_ADD_LAYER_PATH=$(Join-Path $sdk 'Bin')" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
-          Join-Path $sdk 'Bin' | Out-File $env:GITHUB_PATH -Encoding utf8 -Append
-          & $slang -version
-          if ($LASTEXITCODE -ne 0) { throw 'Slang failed to start.' }
-          & $marker --version
-          if ($LASTEXITCODE -ne 0) { throw 'spirv-val failed to start.' }
+          "VK_LAYER_PATH=$($manifest.DirectoryName)" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          "VK_ADD_LAYER_PATH=$($manifest.DirectoryName)" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          $bin | Out-File $env:GITHUB_PATH -Encoding utf8 -Append
+          & (Join-Path $bin 'slangc.exe') -version
+          & (Join-Path $bin 'spirv-val.exe') --version
           Write-Host 'SDK_READY=1'
-      - name: Check physical GPU and loader
+      - name: Inspect Vulkan adapter and validation layer
+        if: steps.setup.outcome == 'success'
         shell: powershell
         run: |
-          $ErrorActionPreference = 'Continue'
           Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion | Format-Table
-          $info = Join-Path $env:VULKAN_SDK 'Bin/vulkaninfo.exe'
-          if (Test-Path $info) {
+          $bin = Join-Path $env:VULKAN_SDK 'Bin'
+          $info = @('vulkaninfoSDK.exe','vulkaninfo.exe') | ForEach-Object { Join-Path $bin $_ } | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if ($info) {
             & $info --summary
             Write-Host "VULKANINFO_EXIT=$LASTEXITCODE"
           }
-      - name: Full build and tests for T17
+      - name: T17 build unit tests and headless validation
+        if: always() && steps.setup.outcome == 'success' && !cancelled()
         shell: powershell
         run: |
+          $ErrorActionPreference = 'Continue'
+          & git checkout --detach '802bc9123a9ad0d438f5cf15d829f098526435ba'
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned checkout failed.' }
+          if ((git rev-parse HEAD).Trim() -ne '802bc9123a9ad0d438f5cf15d829f098526435ba') { throw 'Unexpected branch revision.' }
           $failed = $false
           foreach ($step in @('build','test','smoke','smoke-gpu','gpu-test')) {
             if ($step -eq 'build') { zig build -j4 } else { zig build $step -j4 }
-            Write-Host "T17_${step}_EXIT=$LASTEXITCODE"
-            if ($LASTEXITCODE -ne 0) { $failed = $true; if ($step -eq 'build') { break } }
+            $code = $LASTEXITCODE
+            Write-Host "T17_${step}_EXIT=$code"
+            if ($code -ne 0) { $failed = $true; if ($step -eq 'build') { break } }
           }
           zig fmt --check src build.zig build
-          Write-Host "T17_FMT_EXIT=$LASTEXITCODE"
-          if ($LASTEXITCODE -ne 0 -or $failed) { exit 1 }
+          $code = $LASTEXITCODE
+          Write-Host "T17_FMT_EXIT=$code"
+          if ($code -ne 0 -or $failed) { exit 1 }
+      - name: T18 build unit tests and headless validation
+        if: always() && steps.setup.outcome == 'success' && !cancelled()
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          & git checkout --detach '2f294763cf22307842aaf204915da029c0780e52'
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned checkout failed.' }
+          if ((git rev-parse HEAD).Trim() -ne '2f294763cf22307842aaf204915da029c0780e52') { throw 'Unexpected branch revision.' }
+          $failed = $false
+          foreach ($step in @('build','test','smoke','smoke-gpu','gpu-test')) {
+            if ($step -eq 'build') { zig build -j4 } else { zig build $step -j4 }
+            $code = $LASTEXITCODE
+            Write-Host "T18_${step}_EXIT=$code"
+            if ($code -ne 0) { $failed = $true; if ($step -eq 'build') { break } }
+          }
+          zig build test-tracy -Dtracy=true -j4
+          $code = $LASTEXITCODE
+          Write-Host "T18_tracy_test_EXIT=$code"
+          if ($code -ne 0) { $failed = $true }
+          zig build smoke -Dtracy=true -j4
+          $code = $LASTEXITCODE
+          Write-Host "T18_tracy_smoke_EXIT=$code"
+          if ($code -ne 0) { $failed = $true }
+          zig fmt --check src build.zig build
+          $code = $LASTEXITCODE
+          Write-Host "T18_FMT_EXIT=$code"
+          if ($code -ne 0 -or $failed) { exit 1 }
+      - name: T19 build unit tests and headless validation
+        if: always() && steps.setup.outcome == 'success' && !cancelled()
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          & git checkout --detach '6f07afd12d3a872beed2df7241921efdf981a65a'
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned checkout failed.' }
+          if ((git rev-parse HEAD).Trim() -ne '6f07afd12d3a872beed2df7241921efdf981a65a') { throw 'Unexpected branch revision.' }
+          $failed = $false
+          foreach ($step in @('build','test','smoke','smoke-gpu','gpu-test')) {
+            if ($step -eq 'build') { zig build -j4 } else { zig build $step -j4 }
+            $code = $LASTEXITCODE
+            Write-Host "T19_${step}_EXIT=$code"
+            if ($code -ne 0) { $failed = $true; if ($step -eq 'build') { break } }
+          }
+          zig fmt --check src build.zig build
+          $code = $LASTEXITCODE
+          Write-Host "T19_FMT_EXIT=$code"
+          if ($code -ne 0 -or $failed) { exit 1 }
+      - name: T20 build unit tests and headless validation
+        if: always() && steps.setup.outcome == 'success' && !cancelled()
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          & git checkout --detach '84134cf8cda684a23607e8991b67d32a91d0e274'
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned checkout failed.' }
+          if ((git rev-parse HEAD).Trim() -ne '84134cf8cda684a23607e8991b67d32a91d0e274') { throw 'Unexpected branch revision.' }
+          $failed = $false
+          foreach ($step in @('build','test','smoke','smoke-gpu','gpu-test')) {
+            if ($step -eq 'build') { zig build -j4 } else { zig build $step -j4 }
+            $code = $LASTEXITCODE
+            Write-Host "T20_${step}_EXIT=$code"
+            if ($code -ne 0) { $failed = $true; if ($step -eq 'build') { break } }
+          }
+          zig fmt --check src build.zig build
+          $code = $LASTEXITCODE
+          Write-Host "T20_FMT_EXIT=$code"
+          if ($code -ne 0 -or $failed) { exit 1 }
+      - name: T21 build unit tests and headless validation
+        if: always() && steps.setup.outcome == 'success' && !cancelled()
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          & git checkout --detach 'a253b0ec83291a473074b54d2032d1e64b615af9'
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned checkout failed.' }
+          if ((git rev-parse HEAD).Trim() -ne 'a253b0ec83291a473074b54d2032d1e64b615af9') { throw 'Unexpected branch revision.' }
+          $failed = $false
+          foreach ($step in @('build','test','smoke','smoke-gpu','gpu-test')) {
+            if ($step -eq 'build') { zig build -j4 } else { zig build $step -j4 }
+            $code = $LASTEXITCODE
+            Write-Host "T21_${step}_EXIT=$code"
+            if ($code -ne 0) { $failed = $true; if ($step -eq 'build') { break } }
+          }
+          zig fmt --check src build.zig build
+          $code = $LASTEXITCODE
+          Write-Host "T21_FMT_EXIT=$code"
+          if ($code -ne 0 -or $failed) { exit 1 }
+      - name: T22 build unit tests and headless validation
+        if: always() && steps.setup.outcome == 'success' && !cancelled()
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          & git checkout --detach 'c6647ea5e30fc2af0ef19271e45953086a3a9e1f'
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned checkout failed.' }
+          if ((git rev-parse HEAD).Trim() -ne 'c6647ea5e30fc2af0ef19271e45953086a3a9e1f') { throw 'Unexpected branch revision.' }
+          $failed = $false
+          foreach ($step in @('build','test','smoke','smoke-gpu','gpu-test')) {
+            if ($step -eq 'build') { zig build -j4 } else { zig build $step -j4 }
+            $code = $LASTEXITCODE
+            Write-Host "T22_${step}_EXIT=$code"
+            if ($code -ne 0) { $failed = $true; if ($step -eq 'build') { break } }
+          }
+          zig fmt --check src build.zig build
+          $code = $LASTEXITCODE
+          Write-Host "T22_FMT_EXIT=$code"
+          if ($code -ne 0 -or $failed) { exit 1 }
