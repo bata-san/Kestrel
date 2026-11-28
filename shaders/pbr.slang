@@ -127,7 +127,12 @@ uint cascadeFor(LightingFrame* frame, float3 world)
     return uint(z > frame->splits.x) + uint(z > frame->splits.y) + uint(z > frame->splits.z) + uint(z > frame->splits.w);
 }
 
-float sunVisibility(uint cascade, float3 world, float3 geometricNormal)
+float ignPbr(float2 pos)
+{
+    return frac(52.9829189 * frac(dot(pos, float2(0.06711056, 0.00583715))));
+}
+
+float sunVisibility(uint cascade, float3 world, float3 geometricNormal, float2 pixelPos)
 {
     if (cascade >= 4) return 1;
     LightingFrame* frame = push.frame;
@@ -139,25 +144,96 @@ float sunVisibility(uint cascade, float3 world, float3 geometricNormal)
         case 3: vp = frame->shadow3; break;
     }
     float nl = saturate(dot(geometricNormal, frame->sun));
-    float3 offset = geometricNormal * frame->texels[cascade] * (0.35 + 1.35 * sqrt(1 - nl * nl));
+    float3 offset = geometricNormal * frame->texels[cascade] * (0.45 + 1.45 * sqrt(1 - nl * nl));
     float3 clip = applyMatrix(vp, float4(world + offset, 1)).xyz;
     float2 uv = clip.xy * 0.5 + 0.5;
     if (any(uv < 0) || any(uv >= 1) || clip.z < 0 || clip.z > 1) return 1;
-    int size = int(frame->shadow_size);
-    float2 position = uv * size - 0.5;
-    int2 center = int2(floor(position));
-    float2 f = frac(position);
-    float visible = 0;
+
+    // 16-tap rotated Vogel-disk soft PCF (softens polygonal shadow edges into physical penumbra).
+    float sizeF = float(frame->shadow_size);
+    int maxTexel = int(frame->shadow_size) - 1;
+    float radiusTexels = lerp(3.4, 2.0, saturate(float(cascade) * 0.35));
+    float rotAngle = ignPbr(pixelPos) * 2.0 * pi;
+    float visible = 0.0;
     uint slot = NonUniformResourceIndex(push.shadows[cascade]);
-    [unroll] for (int y = -1; y <= 2; ++y)
-        [unroll] for (int x = -1; x <= 2; ++x)
-        {
-            int2 p = clamp(center + int2(x, y), 0, size - 1);
-            float depth = sampledImages[slot].Load(int3(p, 0)).x;
-            float2 w = max(0, 2 - abs(float2(x, y) - f));
-            visible += float(clip.z + 0.000025 >= depth) * w.x * w.y;
-        }
-    return visible / 16;
+    [unroll] for (int i = 0; i < 16; ++i)
+    {
+        float r = sqrt((float(i) + 0.5) / 16.0) * radiusTexels;
+        float theta = float(i) * 2.39996323 + rotAngle;
+        int2 p = clamp(int2(floor(uv * sizeF + float2(cos(theta), sin(theta)) * r)), int2(0, 0), int2(maxTexel, maxTexel));
+        float depth = sampledImages[slot].Load(int3(p, 0)).x;
+        visible += float(clip.z + 0.000035 >= depth);
+    }
+    return visible * (1.0 / 16.0);
+}
+
+// Fast 1-tap shadow lookup for volumetric sun-shaft raymarching.
+float sunVisibilityVolumetric(LightingFrame* frame, float3 world)
+{
+    uint cascade = cascadeFor(frame, world);
+    if (cascade >= 4) return 1.0;
+    Matrix vp = frame->shadow0;
+    switch (cascade)
+    {
+        case 1: vp = frame->shadow1; break;
+        case 2: vp = frame->shadow2; break;
+        case 3: vp = frame->shadow3; break;
+    }
+    float3 clip = applyMatrix(vp, float4(world, 1.0)).xyz;
+    float2 uv = clip.xy * 0.5 + 0.5;
+    if (any(uv < 0) || any(uv >= 1) || clip.z < 0 || clip.z > 1) return 1.0;
+    int maxTexel = int(frame->shadow_size) - 1;
+    int2 p = clamp(int2(floor(uv * float(frame->shadow_size))), int2(0, 0), int2(maxTexel, maxTexel));
+    uint slot = NonUniformResourceIndex(push.shadows[cascade]);
+    float depth = sampledImages[slot].Load(int3(p, 0)).x;
+    return float(clip.z + 0.0002 >= depth);
+}
+
+// Henyey-Greenstein Mie phase function for forward-scattered volumetric sun shafts.
+float phaseHG(float cosTheta, float g)
+{
+    float g2 = g * g;
+    float denom = max(1.0 + g2 - 2.0 * g * cosTheta, 1e-3);
+    return (1.0 - g2) / (4.0 * pi * denom * sqrt(denom));
+}
+
+// Architectural-scale volumetric sunlight scattering (god rays) + height-falloff atmospheric haze.
+float3 applyLocalAtmosphere(LightingFrame* frame, float4* env, float2 pixel, float3 world, float3 radiance)
+{
+    float3 delta = world - frame->eye;
+    float totalDist = length(delta);
+    if (totalDist < 0.25) return radiance;
+    float3 rayDir = delta / totalDist;
+    float marchDist = min(totalDist, 44.0);
+
+    const int steps = 12;
+    float dt = marchDist / float(steps);
+    float jitter = ignPbr(pixel + float2(17.0, 31.0));
+
+    float cosTheta = dot(rayDir, frame->sun);
+    float phase = lerp(0.25 / pi, phaseHG(cosTheta, 0.62), 0.72);
+    float3 sunLight = env[9].rgb;
+    float3 skyAmbient = sampleDiffuse(env, float3(0, 1, 0)) * hdrUnit;
+
+    float transmittance = 1.0;
+    float3 inScatter = float3(0, 0, 0);
+
+    [unroll] for (int i = 0; i < steps; ++i)
+    {
+        float t = (float(i) + jitter) * dt;
+        float3 pos = frame->eye + rayDir * t;
+        // Subtle Mediterranean dust/mist density: richer near ground, tapering gently with height.
+        float heightFade = exp(-max(pos.y - 0.5, 0.0) * 0.085);
+        float sigmaT = 0.0072 * heightFade;
+        float sunVis = (frame->sun.y > 0.01) ? sunVisibilityVolumetric(frame, pos) : 0.0;
+
+        float3 scatter = sigmaT * (sunLight * (sunVis * phase * 0.55) + skyAmbient * 0.22);
+        float stepT = exp(-sigmaT * dt);
+        inScatter += transmittance * scatter * ((1.0 - stepT) / max(sigmaT, 1e-5));
+        transmittance *= stepT;
+    }
+
+    return radiance * transmittance + inScatter;
 }
 
 float3 directBrdf(float3 incident, float3 l, float3 n, float3 v, float nv,
@@ -250,7 +326,7 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
     float visibility = 1;
     if (frame->sun.y > 0)
     {
-        visibility = sunVisibility(cascade, input.world, geometricNormal);
+        visibility = sunVisibility(cascade, input.world, geometricNormal, input.clip.xy);
         // Smooth cascade transition blend (inspired by nagakagachi/sample_project df_light_pass_ps).
         if (cascade < 3)
         {
@@ -260,7 +336,7 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
             float blendBand = max((splitFar - splitNear) * 0.12, 0.5);
             float blendT = saturate((z - (splitFar - blendBand)) / blendBand);
             if (blendT > 0.001)
-                visibility = lerp(visibility, sunVisibility(cascade + 1, input.world, geometricNormal), blendT);
+                visibility = lerp(visibility, sunVisibility(cascade + 1, input.world, geometricNormal, input.clip.xy), blendT);
         }
     }
     if (push.debug_view == 9)
@@ -318,7 +394,15 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
         float3 incident = irradiance(push.streams->lights[i], input.world, l);
         result += directBrdf(incident, l, n, v, nv, rough, a2, f0, diffuse, compensation);
     }
+    // Subtle microfiber grazing sheen on rough dielectrics (velvet curtains & weathered stone)
+    // softens hard polygonal silhouettes into tactile materials.
+    float sheenMask = saturate((rough - 0.55) / 0.45) * (1.0 - metal);
+    float sheenFresnel = pow(saturate(1.0 - nv), 4.0);
+    result += diffuseAo * indirectIrr * lerp(base.rgb, float3(1.0), 0.35) * (sheenMask * sheenFresnel * 0.16);
+
     result = applyAerial(frame, input.clip.xy, input.world, result);
+    if (push.debug_view == 0)
+        result = applyLocalAtmosphere(frame, environment, input.clip.xy, input.world, result);
     return float4(min(result / hdrUnit, 65504), alpha);
 }
 

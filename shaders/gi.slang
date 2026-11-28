@@ -195,8 +195,10 @@ void giRelight(uint3 id : SV_DispatchThreadID)
     float3 sunRadiance = env[9].rgb * sunVis * (0.65 / pi);
     float3 skyRadiance = sampleDiffuse(env, float3(0, 1, 0)) * hdrUnit * skyOpen;
     // Radiance leaving the voxel surface (Lambertian L = albedo * E / pi, with gentle multi-bounce boost).
-    // Multi-bounce geometric series boost (~1/(1-0.4)) for rich stone & fabric color bleed.
-    float3 leavingRadiance = albedo * (sunRadiance + skyRadiance) * 1.65;
+    // Natural stone/fabric bounce: slight dust desaturation prevents cartoonish oversaturated bleed.
+    float albedoLuma = dot(albedo, float3(0.2126, 0.7152, 0.0722));
+    float3 bounceAlbedo = lerp(albedo, float3(albedoLuma), 0.18);
+    float3 leavingRadiance = bounceAlbedo * (sunRadiance + skyRadiance) * 1.32;
     push.voxel_mip0[idx] = float4(min(leavingRadiance / hdrUnit, 65000.0), 1.0);
 }
 
