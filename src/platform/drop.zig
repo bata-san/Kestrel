@@ -19,6 +19,7 @@ extern "user32" fn CloseClipboard() callconv(.winapi) i32;
 extern "user32" fn GetClipboardData(format: u32) callconv(.winapi) ?Handle;
 extern "kernel32" fn GlobalLock(mem: Handle) callconv(.winapi) ?*anyopaque;
 extern "kernel32" fn GlobalUnlock(mem: Handle) callconv(.winapi) i32;
+extern "kernel32" fn GlobalSize(mem: Handle) callconv(.winapi) usize;
 
 const cf_unicodetext: u32 = 13;
 
@@ -57,11 +58,14 @@ pub const DropQueue = struct {
 
     pub fn pop(self: *DropQueue, out_path: []u8) ?DroppedFile {
         if (self.count == 0) return null;
-        const entry = self.entries[self.head];
+        const entry = &self.entries[self.head];
+        // A partial UTF-8 path may point to a different file. Retain the
+        // queue entry so the caller can retry with a complete buffer.
+        if (out_path.len < entry.len) return null;
         self.head = (self.head + 1) % max_dropped_files;
         self.count -= 1;
 
-        const n = @min(@as(usize, entry.len), out_path.len);
+        const n = entry.len;
         @memcpy(out_path[0..n], entry.buf[0..n]);
         return .{
             .path = out_path[0..n],
@@ -84,8 +88,10 @@ pub const DropQueue = struct {
         var utf8_buf: [max_path_bytes]u8 = undefined;
 
         for (0..file_count) |i| {
-            const wlen = DragQueryFileW(hdrop, @intCast(i), &wide_buf, wide_buf.len);
+            const file_index: u32 = @intCast(i);
+            const wlen = DragQueryFileW(hdrop, file_index, null, 0);
             if (wlen == 0 or wlen >= wide_buf.len) continue;
+            if (DragQueryFileW(hdrop, file_index, &wide_buf, wlen + 1) != wlen) continue;
             const utf8_len = std.unicode.utf16LeToUtf8(&utf8_buf, wide_buf[0..wlen]) catch continue;
             _ = self.push(utf8_buf[0..utf8_len], drop_x, drop_y);
         }
@@ -103,12 +109,17 @@ pub fn readClipboardUtf8(out_buf: []u8) ?[]const u8 {
     defer _ = CloseClipboard();
 
     const handle = GetClipboardData(cf_unicodetext) orelse return null;
+    const units = GlobalSize(handle) / @sizeOf(u16);
+    if (units == 0) return null;
     const raw = GlobalLock(handle) orelse return null;
     defer _ = GlobalUnlock(handle);
 
-    const wide_ptr: [*:0]const u16 = @ptrCast(@alignCast(raw));
-    const wide_slice = std.mem.span(wide_ptr);
-    const n = std.unicode.utf16LeToUtf8(out_buf, wide_slice) catch return null;
+    const wide_ptr: [*]const u16 = @ptrCast(@alignCast(raw));
+    // A clipboard provider can publish malformed text without a terminator.
+    // The scan stays inside both the allocated object and useful output size.
+    const wide_slice = wide_ptr[0..@min(units, out_buf.len +| 1)];
+    const length = std.mem.findScalar(u16, wide_slice, 0) orelse return null;
+    const n = std.unicode.utf16LeToUtf8(out_buf, wide_slice[0..length]) catch return null;
     return out_buf[0..n];
 }
 

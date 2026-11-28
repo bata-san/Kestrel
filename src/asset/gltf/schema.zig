@@ -152,6 +152,17 @@ pub const PbrMetallicRoughness = struct {
 
 pub const MaterialExtensions = struct {
     KHR_materials_emissive_strength: ?struct { emissiveStrength: f32 = 1 } = null,
+    KHR_materials_transmission: ?struct {
+        transmissionFactor: f32 = 0,
+        transmissionTexture: ?TextureInfo = null,
+    } = null,
+    KHR_materials_ior: ?struct { ior: f32 = 1.5 } = null,
+    KHR_materials_volume: ?struct {
+        thicknessFactor: f32 = 0,
+        thicknessTexture: ?TextureInfo = null,
+        attenuationDistance: ?f32 = null,
+        attenuationColor: [3]f32 = @splat(1),
+    } = null,
 };
 
 pub const Material = struct {

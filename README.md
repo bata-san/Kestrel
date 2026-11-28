@@ -96,7 +96,22 @@ zig build run
 | `--check-zero-alloc` / `--check-no-sync-pipeline` | フレーム中確保・同期パイプライン生成の厳格チェック |
 | `--present-mode mailbox\|immediate\|fifo` / `--sim-hz N` / `--fps-cap N` | 表示モード（既定 `fifo`）・シミュレーション Hz（既定 120）・FPS 上限 |
 
+### ガラス材質
+
+glTF / GLB では `KHR_materials_transmission.transmissionFactor`（0〜1）、`pbrMetallicRoughness.roughnessFactor`（0〜1）、`KHR_materials_ior.ior`（既定 1.5）を設定します。ガラスの `metallicFactor` は 0 です。薄板は厚み 0、閉じた立体は `KHR_materials_volume` で厚みと吸収を指定します。透過と厚みのテクスチャにも対応しています。光学的な透過率と、ベースカラーのアルファが表す被覆率は独立に設定できます。
+
+FBX はエクスポーターが出力した PBR 透過率・粗さ・IOR を読み込みます。既存の FBX は、隣に `model.fbx.materials.json` を置いて読み込み値を指定できます。薄板の透過色は任意の `tint`（線形 RGB、各成分 0〜1）で指定できます。材質番号は `zig build asset-info -- model.fbx --dump-fbx`、読み込み後の値は `zig build asset-info -- model.fbx --no-images --materials` で確認できます。
+
+```json
+[
+  { "material": 0, "transmission": 1.0, "roughness": 0.12, "ior": 1.5 },
+  { "material": 1, "transmission": 0.9, "roughness": 0.25, "ior": 1.45, "thickness": 0.025 }
+]
+```
+
 ### Self-Hosted GPU CI
+この PC の Windows ランナーでは、Actions の **Kestrel Windows GPU** からブランチと検証項目を選んで手動実行できます。項目は Bistro の RTX・非 RT 描画、GPU テスト、GPU スモークテストです。Bistro のスクリーンショットと計測結果は実行結果から取得できます。
+
 Windows GPU ランナー向けの Sponza・多アセット検証ワークフローは `.github/workflows/sponza-test.yml` として `main` に統合済みです（GitHub Actions の `workflow_dispatch` から手動実行）。
 
 ---

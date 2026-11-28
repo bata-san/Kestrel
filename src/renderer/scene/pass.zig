@@ -56,6 +56,7 @@ pub const Pass = struct {
     rt_instances_desc: rhi.BufferDesc = undefined,
     draws: []const data.Draw,
     transparent: []data.Transparent,
+    has_transmission: bool,
     view: data.View,
     line_count: u32,
     srgb_attachment: bool,
@@ -89,6 +90,10 @@ pub const Pass = struct {
             .textures = textures,
             .draws = draws,
             .transparent = transparent,
+            .has_transmission = for (source.transparent) |entry| {
+                const surface = source.surfaces[source.draws[entry.draw].material];
+                if (surface.transmission > 0) break true;
+            } else false,
             .line_count = @intCast(source.lines.len),
             .srgb_attachment = format == .rgba8_srgb or format == .bgra8_srgb,
         };
@@ -134,7 +139,7 @@ pub const Pass = struct {
         const surfaces = try scratch.allocSlice(gpu.Surface, source.surfaces.len);
         @memcpy(surfaces, source.surfaces);
         for (surfaces) |*surface| {
-            const maps = .{ &surface.base_map, &surface.mr_map, &surface.normal_map, &surface.ao_map, &surface.emission_map };
+            const maps = .{ &surface.base_map, &surface.mr_map, &surface.normal_map, &surface.ao_map, &surface.emission_map, &surface.transmission_map, &surface.thickness_map };
             inline for (maps) |map| {
                 if (map.image != 0xffffffff) map.image = try rhi.bindingIndex(textures[map.image].slot);
             }
@@ -286,7 +291,7 @@ pub const Pass = struct {
         voxel_mip1: rg.Ref(.graphics_storage_read),
         reflection_info: rg.Ref(.graphics_storage_read),
         shadow_maps: [shadows.count]rg.Ref(.fragment_sampled),
-        gtao_map: rg.Ref(.fragment_sampled),
+        gtao_or_backdrop: rg.Ref(.fragment_sampled),
         gi_map: rg.Ref(.fragment_sampled),
         ssr_map: rg.Ref(.fragment_sampled),
         ssr_color: rg.Ref(.fragment_sampled),
@@ -429,7 +434,7 @@ pub const Pass = struct {
             self.pipelines,
         );
         try atmosphere.addSky(builder, air, hdr, depth, self.view, extent, self.pipelines.get("sky_draw"));
-        const color: ColorBindings = .{
+        var color: ColorBindings = .{
             .scene = scene.bind(.graphics_storage_read),
             .indices = indices.bind(.vertex_index_storage_read),
             .rt_instances = rt_instances.bind(.graphics_storage_read),
@@ -442,7 +447,7 @@ pub const Pass = struct {
             .voxel_mip1 = gi_out.mip1.bind(.graphics_storage_read),
             .reflection_info = ssr_out.info.bind(.graphics_storage_read),
             .shadow_maps = shadow_maps,
-            .gtao_map = gtao_tex.bind(.fragment_sampled),
+            .gtao_or_backdrop = gtao_tex.bind(.fragment_sampled),
             .gi_map = gi_out.texture.bind(.fragment_sampled),
             .ssr_map = ssr_out.ssr.bind(.fragment_sampled),
             .ssr_color = hdr_hist.previous.bind(.fragment_sampled),
@@ -450,8 +455,16 @@ pub const Pass = struct {
             .color = hdr.bind(.color_load),
         };
         try builder.addPass("Forward opaque", color, ColorFrame{ .frame = frame, .blend = false }, recordColor);
-        if (self.transparent.len != 0)
+        if (self.transparent.len != 0) {
+            // A separate HDR snapshot breaks the attachment feedback loop and
+            // includes the scene behind clear, tinted and frosted materials.
+            // Reserve no image or dispatch at all for coverage-only scenes.
+            if (self.has_transmission) {
+                const backdrop = try hiz.addBackdrop(builder, extent, hdr, self.pipelines.get("pbr_hdr_mip"));
+                color.gtao_or_backdrop = backdrop.bind(.fragment_sampled);
+            }
             try builder.addPass("Forward transparent", color, ColorFrame{ .frame = frame, .blend = true }, recordColor);
+        }
         if (self.view.draw_lines and self.line_count != 0)
             try builder.addPass("Debug lines", LineBindings{
                 .scene = scene.bind(.graphics_storage_read),
@@ -559,7 +572,9 @@ pub const Pass = struct {
         push.dfg.value = try rhi.bufferDeviceAddress(ctx.buffer(.dfg, 0));
         push.frame.value = try rhi.bufferDeviceAddress(ctx.buffer(.lighting, 0));
         for (&push.shadows, 0..) |*slot, i| slot.* = ctx.image(.shadow_maps, i).sampled.?;
-        push.gtao_image = ctx.image(.gtao_map, 0).sampled.?;
+        if (!draw.blend or frame.pass.has_transmission) {
+            push.gtao_or_backdrop_image = ctx.image(.gtao_or_backdrop, 0).sampled.?;
+        }
         push.gi_image = ctx.image(.gi_map, 0).sampled.?;
         const use_rt = frame.pass.useRayQuery();
         const pipeline = if (draw.blend)

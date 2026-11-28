@@ -487,6 +487,45 @@ void traceGlassSsr(LightingFrame* frame, ReflectionInfo* refl, float3 worldPos, 
     }
 }
 
+#if TRANSPARENT_PASS
+float3 sampleTransmissionBackdrop(LightingFrame* frame, float2 pixel, float3 world, float3 view,
+    float3 internalRay, float path, float rough)
+{
+    float2 size = float2(frame->viewport.width, frame->viewport.height);
+    float2 uv = pixel / size;
+    if (path > 0.0)
+    {
+        // Both inputs are current-frame data. The projection difference cancels
+        // camera jitter and gives a displacement from the rasterized pixel.
+        float4 straight = applyMatrix(frame->vp, float4(world - view * path, 1.0));
+        float4 bent = applyMatrix(frame->vp, float4(world + internalRay * path, 1.0));
+        if (min(straight.w, bent.w) > 1e-5)
+        {
+            float2 candidate = uv + (bent.xy / bent.w - straight.xy / straight.w) * 0.5;
+            if (all(candidate > 0.0) && all(candidate < 1.0))
+            {
+                int2 p = clamp(int2(candidate * size), int2(0), int2(size) - 1);
+                float bgDepth = sampledImages[frame->reflection->depth_image].Load(int3(p, 0)).r;
+                float glassDepth = dot(world - frame->eye, frame->view_direction);
+                if (bgDepth > glassDepth + 0.001) uv = candidate;
+            }
+        }
+    }
+    uint slot = push.gtao_or_backdrop_image;
+    float3 color = sampledImages[slot].SampleLevel(globalSamplers[2], uv, 0).rgb;
+    if (rough <= 0.08) return color * hdrUnit;
+    // Spend the extra taps only on rough transmission. The finite footprint
+    // bounds the screen-space approximation to the local opaque background.
+    float2 r = (14.0 * rough * rough) / size;
+    color = color * 0.4
+        + sampledImages[slot].SampleLevel(globalSamplers[2], uv + float2(r.x, 0), 0).rgb * 0.15
+        + sampledImages[slot].SampleLevel(globalSamplers[2], uv - float2(r.x, 0), 0).rgb * 0.15
+        + sampledImages[slot].SampleLevel(globalSamplers[2], uv + float2(0, r.y), 0).rgb * 0.15
+        + sampledImages[slot].SampleLevel(globalSamplers[2], uv - float2(0, r.y), 0).rgb * 0.15;
+    return color * hdrUnit;
+}
+#endif
+
 [shader("fragment")]
 [earlydepthstencil]
 float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
@@ -496,6 +535,11 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
     float4 base = baseColorBias(surface, input, mipBias);
     if (surface.alpha == 1 && base.a < surface.cutoff) discard;
     float alpha = surface.alpha == 2 ? base.a : 1;
+#if TRANSPARENT_PASS
+    float transmission = surface.transmission;
+    if (transmission > 0.0 && surface.transmission_map.image != 0xffffffff)
+        transmission *= mapSampleBias(surface.transmission_map, input.uv, mipBias).r;
+#endif
 
     float rough = surface.roughness;
     float metal = surface.metallic;
@@ -564,7 +608,7 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
     float a2 = rough * rough * rough * rough;
     float3 v = push.frame->orthographic != 0 ? -push.frame->view_direction : normalize(push.frame->eye - input.world);
     float nv = max(dot(n, v), 1e-4);
-    float3 f0 = lerp(float3(0.04), base.rgb, metal);
+    float3 f0 = lerp(float3(surface.dielectric_f0), base.rgb, metal);
     float2 dfg = dfgSample(nv, rough);
     // Directional single-scatter albedo for a perfectly reflecting surface.
     float energy = max(dfg.x + dfg.y, 1e-3);
@@ -600,15 +644,17 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
     float gtaoVis = 1.0;
     float contactShadow = 1.0;
     float3 bentN = n;
-    if (push.gtao_image != 0xffffffff)
+#if !TRANSPARENT_PASS
+    if (push.gtao_or_backdrop_image != 0xffffffff)
     {
-        float4 gtaoData = sampledImages[push.gtao_image].Load(int3(int2(input.clip.xy), 0));
+        float4 gtaoData = sampledImages[push.gtao_or_backdrop_image].Load(int3(int2(input.clip.xy), 0));
         gtaoVis = saturate(gtaoData.z);
         contactShadow = saturate(gtaoData.w);
         float3 worldBent = octDecodeGtao(gtaoData.xy);
         // Blend shading normal gently toward bent normal so fine normal-map detail stays sharp and curved meshes never facet.
         bentN = normalize(lerp(n, worldBent, saturate(1.0 - gtaoVis) * 0.22));
     }
+#endif
 
     float3 indirectIrr;
     float skyVis = 1.0;
@@ -650,35 +696,42 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
     float3 skySpec = sampleSpecular(environment, specDir, rough) * hdrUnit;
 
     float3 indirectSpecRadiance = lerp(giIrr, skySpec, lerp(skyVis, sqrt(skyVis), saturate(1.0 - rough * 1.5)));
-    float3 broadSpecRadiance = indirectSpecRadiance;
+#if TRANSPARENT_PASS
+    bool wantSsr = false;
+    bool wantSvct = transmission > 0.0 || rough <= 0.36 || (metal >= 0.45 && rough <= 0.60);
+#else
     bool wantSsr = (metal >= 0.30 && rough <= 0.55) || (rough <= 0.35);
-    bool wantSvct = (rough <= 0.36) || (metal >= 0.45 && rough <= 0.60) || (surface.alpha == 2);
+    bool wantSvct = (rough <= 0.36) || (metal >= 0.45 && rough <= 0.60);
+#endif
     if (wantSsr || wantSvct)
     {
         ReflectionInfo* refl = frame->reflection;
         float3 ssrRad = float3(0, 0, 0);
         float ssrConf = 0.0;
-        if (surface.alpha == 2)
-        {
+#if TRANSPARENT_PASS
 #if !USE_RAY_QUERY
+        if (transmission > 0.0 && rough < 0.35)
+        {
             traceGlassSsr(frame, refl, input.world, n, specDir, input.clip.xy, ssrRad, ssrConf);
             ssrConf *= (1.0 - smoothstep(0.24, 0.35, rough));
-#endif
         }
-        else if (wantSsr && refl->ssr_image != 0xffffffff && ((refl->flags & 5u) != 0u))
+#endif
+#else
+        if (wantSsr && refl->ssr_image != 0xffffffff && ((refl->flags & 5u) != 0u))
         {
             float4 ssrSample = sampledImages[refl->ssr_image].Load(int3(int2(input.clip.xy), 0));
             ssrRad = ssrSample.rgb * hdrUnit;
             ssrConf = saturate(ssrSample.a);
         }
+#endif
 
         float3 envFallback = indirectSpecRadiance;
         bool wantForwardCone = wantSvct && ssrConf < 0.99;
-#if !USE_RAY_QUERY
+#if !USE_RAY_QUERY && !TRANSPARENT_PASS
         // For opaque GTX pixels, a nonzero alpha marks a resolved compute sample. Its RGB
         // already includes the offscreen voxel/sky fallback; alpha only fades by roughness.
-        // Transparent pixels and frames without a valid compute sample still trace here.
-        wantForwardCone = wantForwardCone && (surface.alpha == 2 || ssrConf == 0.0);
+        // Frames without a valid compute sample still trace here.
+        wantForwardCone = wantForwardCone && ssrConf == 0.0;
 #endif
         if (wantForwardCone && (refl->flags & 2u) != 0u)
         {
@@ -736,84 +789,80 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
             input.world, n, geometricNormal, v, nv, rough, f0, diffuse, compensation, sunlitFactor, combinedAo, input.clip.xy);
     }
 
-#if ENABLE_RT_GLASS || !USE_RAY_QUERY
-    if (surface.thin_glass != 0u)
-    {
-        // Parallel panes send the transmitted ray out parallel to the primary
-        // ray. At facade scale the lateral shift is subpixel. The current
-        // color attachment already holds the actual room at that pixel.
-        // Feeding composited HDR history back here would repeatedly darken
-        // the room even with a stationary camera.
-        // This storefront asset contains separately modeled front and back
-        // surfaces. Keep the effective coating response per surface weak
-        // even at grazing angles so reflected street detail cannot replace
-        // the room when those layers overlap.
-        float paneNv = saturate(dot(geometricNormal, v));
-        float paneF = lerp(0.030, 0.105, fresnelWeight(paneNv));
-        float dirt = saturate(alpha);
-        alpha = paneF + (1.0 - paneF) * dirt;
-        float3 reflected = indirectSpecRadiance;
-#if USE_RAY_QUERY && ENABLE_RT_GLASS
-        bool didHit;
-        float3 R = reflect(-v, n);
-        uint4 shadowSlots = uint4(push.shadows[0], push.shadows[1], push.shadows[2], push.shadows[3]);
-        reflected = rtTraceReflection(frame, push.streams, shadowSlots, input.world + geometricNormal * 0.008, R, 0.015, 55.0, rough, didHit);
-#endif
-        // Retain low-frequency sheen while reducing the contrast of sharp
-        // scene reflections on both RT and screen-space paths.
-        reflected = lerp(broadSpecRadiance, reflected, 0.33);
-        // The blend state uses straight alpha. Divide the premultiplied
-        // reflection and authored haze once so the background only loses
-        // the Fresnel and haze fractions expressed by alpha.
-        float3 haze = base.rgb * giIrr * ((1.0 - paneF) * dirt);
-        result = (paneF * reflected + haze) / max(alpha, 1e-4);
-    }
-    else if (surface.alpha == 2)
-    {
-        // Pillar 5: Physical Ray-Traced Glass Reflection, Snell Refraction, TIR, and Beer-Lambert Absorption.
-        float3 directSun = directBrdf(sunIncident, frame->sun, n, v, nv, rough, a2, f0, diffuse, compensation);
-        float paintMask = smoothstep(0.45, 0.85, alpha);
-#if USE_RAY_QUERY && ENABLE_RT_GLASS
-        float3 glassRad;
-        uint4 shadowSlots = uint4(push.shadows[0], push.shadows[1], push.shadows[2], push.shadows[3]);
-        rtTraceGlass(frame, push.streams, shadowSlots, input.world, n, v, base.rgb, rough, glassRad);
-        float3 clearGlass = emissiveOut + glassRad + directSun;
-        result = lerp(clearGlass, result, paintMask);
-        alpha = 1.0;
-#else
-        const float ior = 1.52;
-        float f1 = fresnelDielectric(nv, 1.0, ior);
-        float3 T_in = refract(-v, n, 1.0 / ior);
-        if (dot(T_in, T_in) < 1e-5) T_in = -v;
-        else T_in = normalize(T_in);
-        float slabPath = 0.014 / max(abs(dot(T_in, -n)), 0.16);
-        float3 beerT = beerLambertTransmittance(base.rgb, slabPath);
-
-        float3 refrRad = float3(0, 0, 0);
-        float refrConf = 0.0;
-        gtxTraceGlassRefraction(frame, frame->reflection, input.world, T_in, slabPath, refrRad, refrConf);
-
-        float doubleRefl = saturate(f1 + (1.0 - f1) * (1.0 - f1) * f1 * dot(beerT, float3(0.3333)));
-        if (refrConf > 0.05)
-        {
-            float3 glassRad = doubleRefl * indirectSpecRadiance + (1.0 - f1) * (1.0 - f1) * beerT * refrRad;
-            float3 clearGlass = emissiveOut + glassRad + directSun;
-            result = lerp(clearGlass, result, paintMask);
-            alpha = lerp(max(alpha, doubleRefl), 1.0, refrConf);
-        }
-        else
-        {
-            float outAlpha = saturate(max(alpha, doubleRefl));
-            float3 glassRefl = indirectSpecRadiance * doubleRefl;
-            result = emissiveOut + diffuseAo * ambientDiffuse * beerT + (glassRefl * rcp(max(outAlpha, 0.08)));
-            result += directSun * rcp(max(outAlpha, 0.25));
-            alpha = outAlpha;
-        }
-#endif
-    }
-#endif
-
     result = applyAerial(frame, input.clip.xy, input.world, result);
+#if TRANSPARENT_PASS
+    transmission = saturate(transmission) * (1.0 - metal);
+    if (transmission > 0.0 && push.gtao_or_backdrop_image != 0xffffffff)
+    {
+        // Geometric coverage still controls fixed-function alpha blending.
+        // Optical transmission is an energy mix inside the covered fragment.
+        float nvGlass = saturate(dot(geometricNormal, v));
+        float ior = surface.ior;
+        float fresnel = ior == 0.0 ? 1.0 : fresnelDielectric(nvGlass, 1.0, ior);
+        float3 reflected = indirectSpecRadiance;
+#if USE_RAY_QUERY
+        float rayWeight = 1.0 - smoothstep(0.10, 0.42, rough);
+        uint4 shadowSlots = uint4(push.shadows[0], push.shadows[1], push.shadows[2], push.shadows[3]);
+        if (rayWeight > 0.0 && fresnel > 0.0)
+        {
+            bool hit;
+            float3 ray = reflect(-v, n);
+            float3 spec = rtTraceReflection(frame, push.streams, shadowSlots, input.world + geometricNormal * 0.008, ray, 0.015, 55.0, rough, hit);
+            reflected = lerp(reflected, spec, rayWeight);
+        }
+#endif
+
+        float3 optical = applyAerial(frame, input.clip.xy, input.world, fresnel * reflected + emissiveOut);
+        if (fresnel < 1.0)
+        {
+            float thickness = surface.thickness;
+            if (thickness > 0.0 && surface.thickness_map.image != 0xffffffff)
+                thickness *= mapSampleBias(surface.thickness_map, input.uv, mipBias).g;
+            float3 internalRay = -v;
+            float path = 0.0;
+            if (thickness > 0.0)
+            {
+                // Convert the separation between parallel local planes to
+                // world units. This also handles nonuniform model scale.
+                Matrix model = push.streams->placements[push.instance_id].world;
+                float3 localPlaneNormal = float3(dot(geometricNormal, model.c0.xyz), dot(geometricNormal, model.c1.xyz), dot(geometricNormal, model.c2.xyz));
+                internalRay = refract(-v, geometricNormal, rcp(ior));
+                path = thickness * length(localPlaneNormal) / max(0.15, -dot(geometricNormal, internalRay));
+            }
+            float3 background = sampleTransmissionBackdrop(frame, input.clip.xy, input.world, v, internalRay, path, rough);
+            float4 thinTint = surface.thin_transmission_tint;
+            float3 tint = thickness > 0.0 ? volumeAttenuation(surface.attenuation, path) : lerp(thinTint.rgb, saturate(base.rgb), thinTint.w);
+#if USE_RAY_QUERY
+            if (path > 0.0 && rayWeight > 0.0)
+            {
+                float exitPath;
+                float3 exitNormal;
+                if (rtVolumeExit(push.streams, push.instance_id, push.material_id, input.world, internalRay, max(0.05, path * 4.0), exitPath, exitNormal))
+                {
+                    float3 exitRay = refract(internalRay, exitNormal, ior);
+                    float exitWeight = 1.0 - fresnelDielectric(saturate(dot(exitNormal, -internalRay)), ior, 1.0);
+                    if (dot(exitRay, exitRay) > 1e-6 && exitWeight > 0.0)
+                    {
+                        bool hit;
+                        float3 exitPos = input.world + internalRay * exitPath;
+                        float3 traced = rtTraceReflection(frame, push.streams, shadowSlots, exitPos + exitRay * 0.002, exitRay, 0.001, 55.0, rough, hit);
+                        background = lerp(background, lerp(reflected, traced, exitWeight), rayWeight);
+                        tint = volumeAttenuation(surface.attenuation, lerp(path, exitPath, rayWeight));
+                    }
+                    else
+                    {
+                        // Approximate total internal reflection with one
+                        // reflected contribution at the exit interface.
+                        background = lerp(background, reflected, rayWeight);
+                    }
+                }
+            }
+#endif
+            optical += (1.0 - fresnel) * background * tint;
+        }
+        result = lerp(result, optical, transmission);
+    }
+#endif
     return float4(min(result / hdrUnit, 65504), alpha);
 }
 

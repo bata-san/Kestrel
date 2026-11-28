@@ -5,6 +5,7 @@ const Arena = core.memory.Arena;
 const model = @import("model.zig");
 const svg_import = @import("svg_import.zig");
 const theme = @import("theme.zig");
+const max_drop_bytes = 64 * 1024 * 1024;
 
 pub const DropAction = union(enum) {
     svg_imported: model.NodeId,
@@ -63,14 +64,17 @@ pub fn handleDroppedPath(
     const file = try platform.file.File.openRead(file_path);
     defer file.close();
     const size = try file.size();
-    const bytes = try scratch.allocSlice(u8, size);
-    const read_len = try file.readAll(bytes);
+    if (size > max_drop_bytes) return error.DroppedFileTooLarge;
+    const mark = scratch.mark();
+    defer scratch.resetTo(mark);
+    const bytes = try scratch.allocSlice(u8, @intCast(size));
+    try file.readAll(bytes);
     return handleDroppedBytes(
         doc,
         scratch,
         parent,
         file_path,
-        bytes[0..read_len],
+        bytes,
         drop_screen_pos,
         texture_slot,
         default_image_size,
@@ -85,9 +89,11 @@ pub fn handleClipboardPaste(
     parent: model.NodeId,
     cursor_screen_pos: [2]f32,
 ) !DropAction {
+    const mark = scratch.mark();
+    defer scratch.resetTo(mark);
     const clip_buf = try scratch.allocSlice(u8, 256 * 1024);
     const text = platform.drop.readClipboardUtf8(clip_buf) orelse return .ignored;
-    return handleDroppedBytes(doc, scratch, parent, "clipboard.svg", text, cursor_screen_pos, model.invalid_slot, .{ 256, 256 });
+    return handleDroppedBytes(doc, scratch, parent, "", text, cursor_screen_pos, model.invalid_slot, .{ 256, 256 });
 }
 
 fn isSvgPayload(name_or_ext: []const u8, bytes: []const u8) bool {

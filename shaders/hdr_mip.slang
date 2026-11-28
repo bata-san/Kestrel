@@ -19,6 +19,11 @@ void hdrMipDownsample(uint3 id : SV_DispatchThreadID)
 {
     uint2 outSize = uint2(push.output_size.width, push.output_size.height);
     if (any(id.xy >= outSize)) return;
+    if (push.input_size.width == push.output_size.width && push.input_size.height == push.output_size.height)
+    {
+        hdrMipOutput[push.destination][id.xy] = sampledImages[push.source].Load(int3(id.xy, 0));
+        return;
+    }
 
     float2 invIn = 1.0 / float2(push.input_size.width, push.input_size.height);
     float2 uv = (float2(id.xy) + 0.5) / float2(outSize);

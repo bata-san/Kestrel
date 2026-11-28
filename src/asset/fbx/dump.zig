@@ -45,9 +45,9 @@ pub fn dump(path: []const u8, bytes: []const u8) !void {
     print("nodes {d} meshes {d} materials {d} textures {d} lights {d} cameras {d}\n", .{
         lists.nodes.count, lists.meshes.count, lists.materials.count, lists.textures.count, lists.lights.count, lists.cameras.count,
     });
-    for (parse.slice(lists.materials)) |m| {
-        print("material '{s}' shader_type {d} model '{s}' prefix '{s}'\n", .{
-            parse.string(m.*.unnamed_0.element.name), m.*.shader_type, parse.string(m.*.shading_model_name), parse.string(m.*.shader_prop_prefix),
+    for (parse.slice(lists.materials), 0..) |m, material_index| {
+        print("material {d} '{s}' shader_type {d} model '{s}' prefix '{s}'\n", .{
+            material_index, parse.string(m.*.unnamed_0.element.name), m.*.shader_type, parse.string(m.*.shading_model_name), parse.string(m.*.shader_prop_prefix),
         });
         for (map_names) |entry| {
             const index: usize = @intCast(entry.index);

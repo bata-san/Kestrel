@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   ui-script-build-test:
-    runs-on: [self-hosted, kestrel-local-gpu]
+    runs-on: kestrel-local-gpu
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -30,6 +30,10 @@ jobs:
           $archiveName = "zig-x86_64-windows-$version"
           $zigRoot = Join-Path $env:RUNNER_TOOL_CACHE "kestrel-zig/$version/x64"
           $zig = Join-Path $zigRoot "$archiveName/zig.exe"
+          if ($env:KESTREL_TOOLCHAIN) {
+            $localZig = Join-Path $env:KESTREL_TOOLCHAIN "$archiveName/zig.exe"
+            if (Test-Path -LiteralPath $localZig -PathType Leaf) { $zig = $localZig }
+          }
           if (-not (Test-Path -LiteralPath $zig)) {
             $zigInPath = Get-Command zig -ErrorAction SilentlyContinue
             if ($zigInPath -and ((& $zigInPath.Source version) -eq $version)) {
@@ -78,5 +82,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           zig build game-dll -Doptimize=fast
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           zig build -Doptimize=fast
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem -Path zig-out -Recurse -File | Select-Object FullName, Length

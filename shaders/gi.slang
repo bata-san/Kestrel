@@ -101,7 +101,7 @@ void giVoxelize(uint3 id : SV_DispatchThreadID)
     Surface surf = s.surfaces[push.material_id];
     // Only solid opaque architecture (alpha == 0) writes opaque voxel occluders; thin alpha-cutout
     // foliage/ivy sheets would otherwise form 0.5m solid dark voxel shells that blacken walls behind them.
-    bool writeAlbedo = surf.alpha == 0;
+    bool writeAlbedo = surf.alpha == 0 && surf.transmission == 0.0;
 
     uint triBase = push.first_index + id.x * 3;
     uint i0 = push.indices[triBase + 0] + push.vertex_base;

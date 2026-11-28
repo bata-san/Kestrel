@@ -169,6 +169,7 @@ pub const UiDocument = struct {
     pub fn createNode(self: *UiDocument, initial: Node) !NodeId {
         var node = initial;
         const desired_parent = node.parent;
+        if (desired_parent.bits != 0 and !self.nodes.isValid(desired_parent)) return error.InvalidParent;
         node.parent = .none;
         node.first_child = .none;
         node.next_sibling = .none;
@@ -183,15 +184,15 @@ pub const UiDocument = struct {
     }
 
     pub fn createPath(self: *UiDocument, segs: []const CubicSeg, style: VectorPath) !PathId {
-        if (self.cubic_seg_count + segs.len > self.cubic_segs.len) return error.OutOfMemory;
+        if (segs.len > self.cubic_segs.len - self.cubic_seg_count) return error.OutOfMemory;
         const offset: u32 = @intCast(self.cubic_seg_count);
-        @memcpy(self.cubic_segs[self.cubic_seg_count .. self.cubic_seg_count + segs.len], segs);
-        self.cubic_seg_count += segs.len;
-
         var path = style;
         path.segs_offset = offset;
         path.segs_count = @intCast(segs.len);
-        return try self.paths.add(path);
+        const id = try self.paths.add(path);
+        @memcpy(self.cubic_segs[self.cubic_seg_count .. self.cubic_seg_count + segs.len], segs);
+        self.cubic_seg_count += segs.len;
+        return id;
     }
 
     pub fn getCubicSegs(self: *const UiDocument, path_id: PathId) []const CubicSeg {
@@ -208,13 +209,22 @@ pub const UiDocument = struct {
 
     pub fn reparent(self: *UiDocument, child_id: NodeId, new_parent: NodeId) void {
         const child = self.nodes.get(child_id) orelse return;
-        if (child.parent.bits == new_parent.bits) return;
+        if (child.parent.bits == new_parent.bits or !self.validParent(child_id, new_parent)) return;
         self.detachFromParent(child_id);
         if (new_parent.bits != 0) {
             self.attachChild(new_parent, child_id);
         } else {
             self.addRoot(child_id);
         }
+    }
+
+    fn validParent(self: *UiDocument, child_id: NodeId, new_parent: NodeId) bool {
+        var ancestor = new_parent;
+        while (ancestor.bits != 0) {
+            if (ancestor.bits == child_id.bits) return false;
+            ancestor = (self.nodes.get(ancestor) orelse return false).parent;
+        }
+        return true;
     }
 
     /// Seamlessly promotes a board reference/component to live runtime UI via drag & drop
@@ -226,6 +236,7 @@ pub const UiDocument = struct {
         drop_screen_pos: [2]f32,
     ) void {
         const node = self.nodes.get(node_id) orelse return;
+        if (!self.validParent(node_id, runtime_parent)) return;
         const width = @max(node.computed_max[0] - node.computed_min[0], node.constraint.offset_max[0] - node.constraint.offset_min[0]);
         const height = @max(node.computed_max[1] - node.computed_min[1], node.constraint.offset_max[1] - node.constraint.offset_min[1]);
 
@@ -401,7 +412,7 @@ pub const UiDocument = struct {
                 .shadow_offset_y = node.style.shadow_offset_y * zoom,
                 .vibrancy_amount = if (node.flags.backdrop_blur) node.style.vibrancy_amount else 0.0,
                 .texture_slot = node.texture_slot,
-                .kind = @intFromEnum(node.kind),
+                .kind = @backingInt(node.kind),
             };
             count.* += 1;
         }

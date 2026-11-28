@@ -76,8 +76,15 @@ pub const Material = extern struct {
     alpha_cutoff: f32 = 0.5,
     alpha_mode: AlphaMode = .@"opaque",
     double_sided: u32 = 0,
-    /// Parallel architectural pane. Preserve the current opaque background when compositing.
-    thin_glass: u32 = 0,
+    /// Optical transmission is independent of the geometric coverage in base alpha.
+    transmission: f32 = 0,
+    ior: f32 = 1.5,
+    /// Zero represents a thin surface. Positive thickness is the fallback path length for a volume.
+    thickness: f32 = 0,
+    attenuation_color: Vec3 = Vec3.splatValue(1),
+    attenuation_inv_distance: f32 = 0,
+    /// RGB is the thin-surface transmission tint. W selects base-color tinting as used by glTF.
+    thin_transmission_tint: [4]f32 = .{ 1, 1, 1, 1 },
     /// sRGB image. RGB = base color, A = alpha.
     base_color: TextureRef = .{},
     /// Linear image. G = roughness, B = metallic.
@@ -88,6 +95,18 @@ pub const Material = extern struct {
     occlusion: TextureRef = .{},
     /// sRGB image.
     emissive: TextureRef = .{},
+    transmission_map: TextureRef = .{},
+    thickness_map: TextureRef = .{},
+
+    pub fn hasOpticalTransmission(self: Material) bool {
+        // A fully metallic material has no dielectric lobe. A metallic
+        // texture can still expose dielectric areas when its factor is one.
+        return self.transmission > 0 and (self.metallic_factor < 1 or self.metallic_roughness.texture != none);
+    }
+
+    pub fn needsTransparentPass(self: Material) bool {
+        return self.alpha_mode == .blend or self.hasOpticalTransmission();
+    }
 };
 
 pub const Filter = enum(u32) { nearest, linear };

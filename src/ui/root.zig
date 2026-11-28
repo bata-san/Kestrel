@@ -1,5 +1,6 @@
 const std = @import("std");
 const core = @import("core");
+const platform = @import("platform");
 const Arena = core.memory.Arena;
 
 pub const model = @import("model.zig");
@@ -16,6 +17,10 @@ pub const Space = model.Space;
 pub const Kind = model.Kind;
 pub const UiDocument = model.UiDocument;
 pub const EditorChrome = theme.EditorChrome;
+
+test {
+    _ = render_pass;
+}
 
 test "unified board-to-runtime promotion, frustum culling, and hit-testing" {
     var persistent = try Arena.init(8 * 1024 * 1024);
@@ -143,12 +148,18 @@ test "drop bridge routes dropped SVG and image files onto infinite canvas" {
     doc.camera_pos = .{ 100, 50 };
     doc.camera_zoom = 2.0;
 
-    const svg_action = try drop_bridge.handleDroppedBytes(
+    const path = ".zig-cache/kestrel-test/ui-drop.svg";
+    {
+        const file = try platform.file.File.create(path);
+        defer file.close();
+        try file.writeAll("<svg width=\"40\" height=\"40\"><rect x=\"0\" y=\"0\" width=\"40\" height=\"40\" fill=\"#fff\"/></svg>");
+    }
+    defer platform.file.delete(path);
+    const svg_action = try drop_bridge.handleDroppedPath(
         &doc,
         &scratch,
         .none,
-        "badge.svg",
-        "<svg width=\"40\" height=\"40\"><rect x=\"0\" y=\"0\" width=\"40\" height=\"40\" fill=\"#fff\"/></svg>",
+        path,
         .{ 200, 100 },
         model.invalid_slot,
         .{ 128, 128 },
@@ -181,4 +192,16 @@ test "drop bridge routes dropped SVG and image files onto infinite canvas" {
         },
         else => return error.TestUnexpectedResult,
     }
+}
+
+test "reparenting rejects a descendant before changing the tree" {
+    var arena = try Arena.init(4 << 20);
+    defer arena.deinit() catch {};
+    var doc = try UiDocument.init(&arena, .{ .nodes = 4, .paths = 1, .cubic_segs = 4, .vector_vertices = 4, .vector_indices = 4 });
+    const root = try doc.createNode(.{});
+    const child = try doc.createNode(.{ .parent = root });
+    doc.reparent(root, child);
+    try std.testing.expectEqual(NodeId.none, doc.nodes.get(root).?.parent);
+    try std.testing.expectEqual(root, doc.nodes.get(child).?.parent);
+    doc.solveLayout(.{ 800, 600 });
 }

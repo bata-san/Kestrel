@@ -56,6 +56,36 @@ test "single indexed triangle" {
     for (scene.tangents, scene.normals) |t, n| try testing.expectApproxEqAbs(@as(f32, 0), t.xyz().dot(n), 1e-6);
 }
 
+test "optical transmission retains geometric alpha coverage" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const scene = try f.load(
+        \\{"asset":{"version":"2.0"},"scenes":[{}],"scene":0,
+        \\"extensionsRequired":["KHR_materials_transmission","KHR_materials_ior","KHR_materials_volume"],
+        \\"materials":[{"alphaMode":"MASK","alphaCutoff":0.25,"pbrMetallicRoughness":{"roughnessFactor":0.37,"metallicFactor":0},
+        \\"extensions":{"KHR_materials_transmission":{"transmissionFactor":0.8},
+        \\"KHR_materials_ior":{"ior":1.33},"KHR_materials_volume":{"thicknessFactor":0.4,
+        \\"attenuationColor":[0.25,0.5,1],"attenuationDistance":2}}},
+        \\{"alphaMode":"BLEND"},{},{"extensions":{"KHR_materials_transmission":{"transmissionFactor":1}}}]}
+    , no_images);
+    const m = scene.materials[0];
+    try testing.expectEqual(gltf.AlphaMode.mask, m.alpha_mode);
+    try testing.expectEqual(@as(f32, 0.25), m.alpha_cutoff);
+    try testing.expectEqual(@as(f32, 0.37), m.roughness_factor);
+    try testing.expectEqual(@as(f32, 0.8), m.transmission);
+    try testing.expectEqual(@as(f32, 1.33), m.ior);
+    try testing.expectEqual(@as(f32, 0.4), m.thickness);
+    try testing.expectEqual(Vec3.init(0.25, 0.5, 1), m.attenuation_color);
+    try testing.expectEqual(@as(f32, 0.5), m.attenuation_inv_distance);
+    try testing.expect(m.needsTransparentPass());
+    try testing.expect(scene.materials[1].needsTransparentPass());
+    try testing.expectEqual(@as(f32, 0), scene.materials[1].transmission);
+    try testing.expect(!scene.materials[2].needsTransparentPass());
+    try testing.expectEqual(@as(f32, 1.5), scene.materials[2].ior);
+    try testing.expectEqual(@as(f32, 1), scene.materials[3].transmission);
+    try testing.expect(!scene.materials[3].needsTransparentPass());
+}
+
 test "non-indexed, strip and fan become triangle lists; points are skipped" {
     var f = try Fixture.init();
     defer f.deinit();

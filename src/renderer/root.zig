@@ -6,6 +6,7 @@ const Cubes = @import("cubes.zig").Pass;
 const Post = @import("graph10.zig").Post;
 
 pub const render_scene = @import("scene/data.zig");
+pub const gpu_types = @import("gpu_types.zig");
 pub const shader_reload = @import("shader_reload.zig");
 pub const ShaderPipelines = @import("shader_pipelines.zig");
 pub const SceneKind = enum {

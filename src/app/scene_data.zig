@@ -36,12 +36,19 @@ pub fn extract(arena: *Arena, source: asset.Scene) !render.Data {
         .cutoff = material.alpha_cutoff,
         .alpha = @backingInt(material.alpha_mode),
         .two_sided = material.double_sided,
-        .thin_glass = material.thin_glass,
+        .transmission = if (material.hasOpticalTransmission()) material.transmission else 0,
+        .ior = material.ior,
+        .thickness = material.thickness,
+        .dielectric_f0 = dielectricNormalReflectance(material.ior),
+        .attenuation = .{ material.attenuation_color.x, material.attenuation_color.y, material.attenuation_color.z, material.attenuation_inv_distance },
+        .thin_transmission_tint = material.thin_transmission_tint,
         .base_map = map(source, material.base_color),
         .mr_map = map(source, material.metallic_roughness),
         .normal_map = map(source, material.normal),
         .ao_map = map(source, material.occlusion),
         .emission_map = map(source, material.emissive),
+        .transmission_map = map(source, material.transmission_map),
+        .thickness_map = map(source, material.thickness_map),
     };
 
     const placements = try arena.allocSlice(render.Placement, source.instances.len);
@@ -51,7 +58,7 @@ pub fn extract(arena: *Arena, source: asset.Scene) !render.Data {
         const mesh = source.meshes[instance.mesh];
         draw_count += mesh.primitive_count;
         for (source.primitives[mesh.first_primitive..][0..mesh.primitive_count]) |primitive| {
-            transparent_count += @intFromBool(source.materials[primitive.material].alpha_mode == .blend);
+            transparent_count += @intFromBool(source.materials[primitive.material].needsTransparentPass());
         }
     }
     const draws = try arena.allocSlice(render.Draw, draw_count);
@@ -71,7 +78,7 @@ pub fn extract(arena: *Arena, source: asset.Scene) !render.Data {
         const center = instance.world.transformPoint(bounds.center());
         for (primitives) |primitive| {
             const material = surfaces[primitive.material];
-            const alpha: render.Alpha = @fromBackingInt(@intCast(material.alpha));
+            const alpha: render.Alpha = if (material.transmission > 0) .blend else @fromBackingInt(@intCast(material.alpha));
             draws[next_draw] = .{
                 .first = primitive.index_offset,
                 .count = primitive.index_count,
@@ -139,6 +146,12 @@ pub fn extract(arena: *Arena, source: asset.Scene) !render.Data {
     };
 }
 
+fn dielectricNormalReflectance(ior: f32) f32 {
+    if (ior == 1.5) return 0.04;
+    const ratio = (ior - 1) / (ior + 1);
+    return ratio * ratio;
+}
+
 /// Concatenate scene streams; index entries are relative to each draw's vertex base.
 pub fn merge(arena: *Arena, parts: []const render.Data) !render.Data {
     if (parts.len == 1) return parts[0];
@@ -169,7 +182,7 @@ pub fn merge(arena: *Arena, parts: []const render.Data) !render.Data {
             @memcpy(dest, source);
             if (field_type == []const render.Surface) {
                 for (dest) |*surface| {
-                    inline for (.{ &surface.base_map, &surface.mr_map, &surface.normal_map, &surface.ao_map, &surface.emission_map }) |ref| {
+                    inline for (.{ &surface.base_map, &surface.mr_map, &surface.normal_map, &surface.ao_map, &surface.emission_map, &surface.transmission_map, &surface.thickness_map }) |ref| {
                         if (ref.image != asset.none) ref.image += images;
                     }
                 }

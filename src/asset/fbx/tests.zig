@@ -120,6 +120,37 @@ test "excluding an FBX layer preserves meshes with retained instances" {
     try testing.expectEqual(@as(u64, 24), unique.triangleCount());
 }
 
+test "FBX material sidecar applies optical data by index" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    var temp_buf: [512]u8 = undefined;
+    const temp = try platform.file.tempPath(&temp_buf);
+    var path_buf: [640]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buf, "{s}/kestrel-optics-{d}-{d}.fbx", .{ temp, platform.file.processId(), platform.time.now() });
+    var sidecar_buf: [672]u8 = undefined;
+    const sidecar = try std.fmt.bufPrint(&sidecar_buf, "{s}.materials.json", .{path});
+    {
+        const file = try platform.file.File.create(path);
+        defer file.close();
+        try file.writeAll(scene_bytes);
+    }
+    defer platform.file.delete(path);
+    {
+        const file = try platform.file.File.create(sidecar);
+        defer file.close();
+        try file.writeAll("[{\"material\":0,\"transmission\":0.85,\"roughness\":0.2,\"ior\":1.45,\"thickness\":0.03}]");
+    }
+    defer platform.file.delete(sidecar);
+    const scene = try fbx.loadFile(&f.arena, path, .{ .load_images = false });
+    const m = scene.materials[0];
+    try testing.expectEqual(@as(f32, 0.85), m.transmission);
+    try testing.expectEqual(@as(f32, 0.2), m.roughness_factor);
+    try testing.expectEqual(@as(f32, 1.45), m.ior);
+    try testing.expectEqual(@as(f32, 0.03), m.thickness);
+    try testing.expect(m.needsTransparentPass());
+    try testing.expectEqual(@as(f32, 0), scene.materials[1].transmission);
+}
+
 test "face materials split primitives; textures found by file name" {
     var f = try Fixture.init();
     defer f.deinit();

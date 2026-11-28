@@ -4,8 +4,8 @@
 #ifndef USE_RAY_QUERY
 #define USE_RAY_QUERY 0
 #endif
-#ifndef ENABLE_RT_GLASS
-#define ENABLE_RT_GLASS 0
+#ifndef TRANSPARENT_PASS
+#define TRANSPARENT_PASS 0
 #endif
 #ifndef ENABLE_RT_REFLECT
 #define ENABLE_RT_REFLECT 0
@@ -74,9 +74,10 @@ float3 sampleGGXVNDF(float3 V, float3 N, float alpha, float2 u)
     return normalize(T * Ne.x + B * Ne.y + N * Ne.z);
 }
 
-// Exact unpolarized dielectric Fresnel reflectance with Total Internal Reflection (TIR) detection.
+// Exact unpolarized dielectric Fresnel reflectance with Total Internal Reflection.
 float fresnelDielectric(float cosThetaI, float etaI, float etaT)
 {
+    if (etaI == etaT) return 0.0;
     cosThetaI = clamp(cosThetaI, 0.0, 1.0);
     float sinThetaI2 = max(0.0, 1.0 - cosThetaI * cosThetaI);
     float eta = etaI / etaT;
@@ -88,13 +89,13 @@ float fresnelDielectric(float cosThetaI, float etaI, float etaT)
     return saturate(0.5 * (rs * rs + rp * rp));
 }
 
-// Beer-Lambert Law absorption: T = exp(-sigma_a * pathLength).
-// Combines authored glass tint with realistic soda-lime architectural iron-glass absorption (crisp emerald edges).
-float3 beerLambertTransmittance(float3 baseRgb, float pathLength)
+// A positive inverse attenuation distance applies Beer-Lambert absorption in
+// world units. An absent distance is infinite and leaves transmission untinted.
+float3 volumeAttenuation(float4 attenuation, float path)
 {
-    float3 tint = clamp(baseRgb, 0.16, 0.985);
-    float3 sigmaA = -log(tint) * 3.2 + float3(2.4, 0.95, 1.35);
-    return exp(-sigmaA * max(pathLength, 0.0));
+    float exponent = attenuation.w * path;
+    if (exponent <= 0.0) return float3(1.0);
+    return pow(saturate(attenuation.rgb), exponent);
 }
 
 float4 rtSampleVoxelTrilinear(float4* mip, uint3 dims, float3 p)
@@ -254,7 +255,7 @@ float rtTraceShadowOpaque(float3 origin, float3 dir, float tMin, float tMax)
 }
 #endif
 
-#if USE_RAY_QUERY && (ENABLE_RT_GLASS || ENABLE_RT_REFLECT)
+#if USE_RAY_QUERY && (TRANSPARENT_PASS || ENABLE_RT_REFLECT)
 
 bool rtAlphaTest(SceneStreams* streams, uint instanceId, uint primIdx, float2 bary)
 {
@@ -344,7 +345,7 @@ float3 rtShadeHit(
     }
 
     float3 diffuseCol = albedo * (1.0 - metal);
-    float3 f0 = lerp(float3(0.04), albedo, metal);
+    float3 f0 = lerp(float3(surf.dielectric_f0), albedo, metal);
 
     // Direct sun with 1-tap CSM shadow + Lambertian & fast Blinn-GGX lobe.
     float nl = saturate(dot(worldN, frame->sun));
@@ -446,115 +447,51 @@ float rtTraceShadow(SceneStreams* streams, float3 origin, float3 dir, float tMin
     return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0.0 : 1.0;
 }
 
-#if USE_RAY_QUERY && ENABLE_RT_GLASS
-// Pillar 5 (RTX): Physical Glass Reflection + Snell Refraction + Volumetric Thickness / TIR + Beer-Lambert Law.
-void rtTraceGlass(
-    LightingFrame* frame,
-    SceneStreams* streams,
-    uint4 shadowSlots,
-    float3 worldPos,
-    float3 N,
-    float3 V,
-    float3 baseRgb,
-    float rough,
-    out float3 outGlassRadiance)
+#if USE_RAY_QUERY && TRANSPARENT_PASS
+// Find the exit of the same authored volume. The ordinary opaque ray
+// cannot hit mask 0x04, and a nearby window or another material cannot
+// stand in for the back wall of this object.
+bool rtVolumeExit(
+    SceneStreams* streams, uint placementId, uint materialId,
+    float3 worldPos, float3 dir, float maxDistance,
+    out float path, out float3 exitNormal)
 {
-    const float ior = 1.52;
-    float nv = max(dot(N, V), 1e-4);
-    float fFront = fresnelDielectric(nv, 1.0, ior);
+    const float bias = 0.001;
+    path = 0.0;
+    exitNormal = float3(0.0);
+    RayDesc ray;
+    ray.Origin = worldPos + dir * bias;
+    ray.TMin = bias;
+    ray.Direction = dir;
+    ray.TMax = maxDistance;
 
-    // 1. Razor-sharp front-surface reflection ray.
-    float3 R = reflect(-V, N);
-    bool reflHit = false;
-    float3 reflRad = rtTraceReflection(frame, streams, shadowSlots, worldPos + N * 0.008, R, 0.015, 55.0, rough, reflHit);
-
-    // 2. Snell's law entry ray into glass medium.
-    float3 T_in = refract(-V, N, 1.0 / ior);
-    if (dot(T_in, T_in) < 1e-5) T_in = -V;
-    else T_in = normalize(T_in);
-
-    // 3. Probe glass volume (mask 0x04) to distinguish solid volumetric glass (glasses/bottles/globes)
-    //    from thin single-sheet architectural window panes.
-    RayDesc volRay;
-    volRay.Origin = worldPos - N * 0.003;
-    volRay.TMin = 0.002;
-    volRay.Direction = T_in;
-    volRay.TMax = 0.28;
-
-    RayQuery<RAY_FLAG_NONE> qVol;
-    qVol.TraceRayInline(sceneTlas, RAY_FLAG_NONE, 0x04u, volRay);
-    while (qVol.Proceed())
+    RayQuery<RAY_FLAG_NONE> q;
+    q.TraceRayInline(sceneTlas, RAY_FLAG_NONE, 0x04u, ray);
+    while (q.Proceed())
     {
-        if (qVol.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
-            qVol.CommitNonOpaqueTriangleHit();
+        if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE || q.CandidateTriangleFrontFace()) continue;
+        uint id = q.CandidateInstanceID();
+        if (id >= streams->rt_instance_count) continue;
+        RtInstance candidate = streams->rt_instances[id];
+        if (candidate.placement_id == placementId && candidate.material_id == materialId &&
+            rtAlphaTest(streams, id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics()))
+            q.CommitNonOpaqueTriangleHit();
     }
+    if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
 
-    float3 refrRad = float3(0, 0, 0);
-    float3 beerT = float3(1, 1, 1);
-    float internalReflFrac = 0.0;
-
-    if (qVol.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
-    {
-        // Volumetric glass (wine glass, bottle, lantern globe): compute exact interior distance & exit TIR!
-        float thickness = max(qVol.CommittedRayT(), 0.004);
-        float3 exitPos = worldPos + T_in * thickness;
-        beerT = beerLambertTransmittance(baseRgb, thickness);
-
-        // Fetch exit triangle normal oriented back into glass interior.
-        float3 N_exit = -N;
-        uint exitInstId = qVol.CommittedInstanceID();
-        if (exitInstId < streams->rt_instance_count)
-        {
-            RtInstance ei = streams->rt_instances[exitInstId];
-            Placement ep = streams->placements[ei.placement_id];
-            uint tb = ei.first_index + qVol.CommittedPrimitiveIndex() * 3;
-            uint i0 = streams->indices[tb + 0] + ei.vertex_base;
-            uint i1 = streams->indices[tb + 1] + ei.vertex_base;
-            uint i2 = streams->indices[tb + 2] + ei.vertex_base;
-            float2 b = qVol.CommittedTriangleBarycentrics();
-            float w0 = 1.0 - b.x - b.y;
-            float3 ln = rtLoadVec3(streams->normals, i0) * w0 + rtLoadVec3(streams->normals, i1) * b.x + rtLoadVec3(streams->normals, i2) * b.y;
-            N_exit = normalize(applyMatrix(ep.normal, float4(ln, 0.0)).xyz);
-            if (dot(N_exit, -T_in) < 0.0) N_exit = -N_exit;
-        }
-
-        float cosExit = saturate(dot(-T_in, N_exit));
-        float fExit = fresnelDielectric(cosExit, ior, 1.0);
-        float3 T_out = refract(T_in, N_exit, ior);
-        bool tir = (fExit >= 0.999) || (dot(T_out, T_out) < 1e-5);
-
-        bool bgHit = false;
-        if (tir)
-        {
-            // Total Internal Reflection: bounce cleanly inside glass and exit along internal reflection direction.
-            float3 R_int = normalize(reflect(T_in, N_exit));
-            refrRad = rtTraceReflection(frame, streams, shadowSlots, exitPos + R_int * 0.006, R_int, 0.015, 45.0, rough, bgHit);
-            beerT *= beerT; // Double interior path length on internal bounce.
-        }
-        else
-        {
-            T_out = normalize(T_out);
-            refrRad = rtTraceReflection(frame, streams, shadowSlots, exitPos + T_out * 0.006, T_out, 0.015, 55.0, rough, bgHit);
-            internalReflFrac = fExit;
-        }
-    }
-    else
-    {
-        // Thin panes can be backed by menu paper less than 15 mm away. The origin offset and
-        // the ray's lower bound both count against that gap. The solid-hit mask already
-        // excludes the glass itself, so use a 1 mm lower bound for this transmission ray.
-        float slabPath = 0.014 / max(abs(dot(T_in, -N)), 0.16);
-        beerT = beerLambertTransmittance(baseRgb, slabPath);
-        float3 exitPos = worldPos + T_in * 0.002;
-        float3 T_out = normalize(lerp(-V, T_in, 0.14));
-        bool bgHit = false;
-        refrRad = rtTraceReflection(frame, streams, shadowSlots, exitPos, T_out, 0.001, 32.0, rough, bgHit);
-        internalReflFrac = fFront;
-    }
-
-    float3 transmitted = (1.0 - fFront) * (1.0 - internalReflFrac) * beerT * refrRad;
-    float3 totalRefl = (fFront + (1.0 - fFront) * (1.0 - fFront) * internalReflFrac * beerT * beerT) * reflRad;
-    outGlassRadiance = totalRefl + transmitted;
+    path = q.CommittedRayT() + bias;
+    RtInstance hit = streams->rt_instances[q.CommittedInstanceID()];
+    Placement placement = streams->placements[hit.placement_id];
+    uint triangle = hit.first_index + q.CommittedPrimitiveIndex() * 3;
+    uint i0 = streams->indices[triangle] + hit.vertex_base;
+    uint i1 = streams->indices[triangle + 1] + hit.vertex_base;
+    uint i2 = streams->indices[triangle + 2] + hit.vertex_base;
+    float2 b = q.CommittedTriangleBarycentrics();
+    float3 localNormal = rtLoadVec3(streams->normals, i0) * (1.0 - b.x - b.y)
+        + rtLoadVec3(streams->normals, i1) * b.x + rtLoadVec3(streams->normals, i2) * b.y;
+    exitNormal = normalize(applyMatrix(placement.normal, float4(localNormal, 0.0)).xyz);
+    if (dot(exitNormal, dir) > 0.0) exitNormal = -exitNormal;
+    return true;
 }
 #endif
 
@@ -618,45 +555,6 @@ float gtxTraceShadow(LightingFrame* frame, uint depthSlot, float3 origin, float3
     }
 
     return saturate(vis);
-}
-
-// GTX Fallback: Hi-Z Screen-Space Refraction along Snell-refracted direction T_in.
-void gtxTraceGlassRefraction(
-    LightingFrame* frame,
-    ReflectionInfo* refl,
-    float3 worldPos,
-    float3 T_in,
-    float slabPath,
-    out float3 outRad,
-    out float outConf)
-{
-    outRad = float3(0, 0, 0);
-    outConf = 0.0;
-    if ((refl->flags & 1u) == 0u || refl->color_image == 0xffffffff || refl->depth_image == 0xffffffff) return;
-
-    // Gentle physical slab refraction offset so shallow framed displays (menu glass) stay sharp without blowing out.
-    float3 sampleWorld = worldPos + T_in * clamp(slabPath * 0.55, 0.008, 0.08);
-    // The Hi-Z descriptor contains current-frame linear depth. Compare its
-    // sample in the current view, then separately reproject HDR history.
-    // Using history UVs for current depth allowed foreground geometry to
-    // leak into refracted panes while the camera moved.
-    float4 cClip = applyMatrix(frame->vp, float4(sampleWorld, 1.0));
-    float4 pClip = applyMatrix(frame->prev_vp, float4(sampleWorld, 1.0));
-    if (cClip.w <= 1e-5 || pClip.w <= 1e-5) return;
-    float2 cUv = (cClip.xy / cClip.w) * 0.5 + 0.5;
-    float2 pUv = (pClip.xy / pClip.w) * 0.5 + 0.5;
-    if (any(cUv <= 0.005) || any(cUv >= 0.995) || any(pUv <= 0.005) || any(pUv >= 0.995)) return;
-
-    float2 sizeF = float2(frame->viewport.width, frame->viewport.height);
-    int2 maxCoord = int2(frame->viewport.width, frame->viewport.height) - 1;
-    int2 px = clamp(int2(cUv * sizeF), int2(0, 0), maxCoord);
-    float bgViewZ = sampledImages[refl->depth_image].Load(int3(px, 0)).r;
-    float glassViewZ = dot(worldPos - frame->eye, frame->view_direction);
-    if (bgViewZ < glassViewZ - 0.03) return;
-
-    float edge = min(min(pUv.x, 1.0 - pUv.x), min(pUv.y, 1.0 - pUv.y));
-    outRad = max(sampledImages[refl->color_image].SampleLevel(globalSamplers[2], pUv, 0).rgb, 0.0) * hdrUnit;
-    outConf = smoothstep(0.0, 0.06, edge);
 }
 
 #endif
