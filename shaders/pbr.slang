@@ -203,7 +203,7 @@ float3 applyLocalAtmosphere(LightingFrame* frame, float4* env, float2 pixel, flo
     float3 delta = world - frame->eye;
     float totalDist = length(delta);
     // Keep foreground crystal clear; subtle atmospheric depth begins beyond 3.5m.
-    const float startDist = 3.5;
+    const float startDist = 4.0;
     if (totalDist <= startDist) return radiance;
     float3 rayDir = delta / totalDist;
     float marchDist = min(totalDist, 48.0) - startDist;
@@ -213,7 +213,7 @@ float3 applyLocalAtmosphere(LightingFrame* frame, float4* env, float2 pixel, flo
     float jitter = ignPbr(pixel + float2(17.0, 31.0));
 
     float cosTheta = dot(rayDir, frame->sun);
-    float phase = lerp(0.25 / pi, phaseHG(cosTheta, 0.68), 0.78);
+    float phase = lerp(0.25 / pi, phaseHG(cosTheta, 0.72), 0.85);
     float3 sunLight = env[9].rgb;
     float3 skyAmbient = sampleDiffuse(env, float3(0, 1, 0)) * hdrUnit;
 
@@ -224,12 +224,12 @@ float3 applyLocalAtmosphere(LightingFrame* frame, float4* env, float2 pixel, flo
     {
         float t = startDist + (float(i) + jitter) * dt;
         float3 pos = frame->eye + rayDir * t;
-        // Subtle architectural air density: preserves deep shadows while adding distant sunlit depth.
+        // Clear architectural air: near-zero ambient fog lift keeps blacks deep while sunlit shafts glow.
         float heightFade = exp(-max(pos.y - 0.5, 0.0) * 0.10);
-        float sigmaT = 0.0022 * heightFade;
+        float sigmaT = 0.0014 * heightFade;
         float sunVis = (frame->sun.y > 0.01) ? sunVisibilityVolumetric(frame, pos) : 0.0;
 
-        float3 scatter = sigmaT * (sunLight * (sunVis * phase * 0.34) + skyAmbient * 0.055);
+        float3 scatter = sigmaT * (sunLight * (sunVis * phase * 0.42) + skyAmbient * 0.008);
         float stepT = exp(-sigmaT * dt);
         inScatter += transmittance * scatter * ((1.0 - stepT) / max(sigmaT, 1e-5));
         transmittance *= stepT;
@@ -238,11 +238,42 @@ float3 applyLocalAtmosphere(LightingFrame* frame, float4* env, float2 pixel, flo
     return radiance * transmittance + inScatter;
 }
 
-float3 directBrdf(float3 incident, float3 l, float3 n, float3 v, float nv,
-    float rough, float a2, float3 f0, float3 diffuse, float3 compensation)
+float hash21(float2 p)
 {
-    float nl = saturate(dot(n, l));
-    if (nl <= 0) return 0;
+    p = frac(p * float2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return frac(p.x * p.y);
+}
+
+float valueNoise2D(float2 p)
+{
+    float2 i = floor(p);
+    float2 f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + float2(1, 0));
+    float c = hash21(i + float2(0, 1));
+    float d = hash21(i + float2(1, 1));
+    return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+}
+
+float3 directBrdf(float3 incident, float3 l, float3 n, float3 v, float nv,
+    float rough, float a2, float3 f0, float3 diffuse, float3 compensation, float clothMask)
+{
+    float rawNl = dot(n, l);
+    float nl = saturate(rawNl);
+    float3 outColor = float3(0, 0, 0);
+
+    // Soft wrap diffuse & view-dependent backlit subsurface translucency for fabric/velvet curtains.
+    if (clothMask > 0.01)
+    {
+        float wrapNl = saturate((rawNl + 0.32) / 1.32);
+        float backLight = pow(saturate(dot(v, -l + n * 0.40)), 3.0);
+        float3 sss = diffuse * (backLight * 0.24 + max(wrapNl - nl, 0.0) * 0.55) / pi;
+        outColor += sss * incident * clothMask;
+    }
+
+    if (nl <= 0) return outColor;
     float3 h = normalize(v + l);
     float nh = saturate(dot(n, h));
     float vh = saturate(dot(v, h));
@@ -254,7 +285,7 @@ float3 directBrdf(float3 incident, float3 l, float3 n, float3 v, float nv,
     float3 diffuseBRDF = (1.0 - fresnel) * diffuse * (fl * fv / pi);
     // Turquin / Fdez-Aguera multiple-scattering GGX specular compensation.
     float3 specular = fresnel * compensation * (ggx(nh, a2) * smithVisibility(nv, nl, a2));
-    return (diffuseBRDF + specular) * incident * nl;
+    return outColor + (diffuseBRDF + specular) * incident * nl;
 }
 
 [shader("fragment")]
@@ -312,6 +343,15 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
         emission = 0;
     }
 
+    // Subtle world-space micro-roughness variation on stone floors adds realistic wear & reflection depth.
+    float floorMask = saturate((abs(geometricNormal.y) - 0.78) / 0.22) * (1.0 - metal);
+    if (floorMask > 0.01)
+    {
+        float n1 = valueNoise2D(input.world.xz * 0.65);
+        float n2 = valueNoise2D(input.world.xz * 2.85 + 13.7);
+        float wear = (n1 * 0.65 + n2 * 0.35) - 0.5;
+        rough = clamp(rough + wear * 0.26 * floorMask, 0.16, 0.92);
+    }
     rough = clamp(rough, 0.045, 1);
     float a2 = rough * rough * rough * rough;
     float3 v = push.frame->orthographic != 0 ? -push.frame->view_direction : normalize(push.frame->eye - input.world);
@@ -381,26 +421,30 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
     float3 fmsEms = fms * ems;
     float3 kD = diffuse * max(1.0 - (fssEss + fmsEms), 0.0);
 
-    float3 ambientDiffuse = indirectIrr * kD;
+    // Chiaroscuro balance: restrain ambient GI floor (0.65x) & boost direct sunlight (1.55x)
+    // so shadowed colonnades anchor deeply in rich dark tones against golden sunlit bands.
+    float3 giIrr = indirectIrr * 0.65;
+    float3 ambientDiffuse = giIrr * kD;
     float3 specDir = normalize(lerp(reflect(-v, n), bentN, rough * (1.0 - gtaoVis) * 0.5));
     float3 skySpec = sampleSpecular(environment, specDir, rough) * hdrUnit;
     // Replace occluded sky reflection with local bounced GI radiance so shaded metals & stone reflect warm bounce.
-    float3 indirectSpecRadiance = lerp(indirectIrr * lerp(0.55, 1.0, rough), skySpec, skyVis);
-    float3 ambientSpecular = indirectSpecRadiance * fssEss + indirectIrr * fmsEms;
+    float3 indirectSpecRadiance = lerp(giIrr * lerp(0.55, 1.0, rough), skySpec * 0.85, skyVis);
+    float3 ambientSpecular = indirectSpecRadiance * fssEss + giIrr * fmsEms;
     float specOcclusion = saturate(pow(nv + combinedAo, exp2(-16 * rough - 1)) - 1 + combinedAo);
     float3 result = emission + diffuseAo * ambientDiffuse + specOcclusion * ambientSpecular;
-    result += directBrdf(environment[9].rgb * (visibility * contactShadow), frame->sun, n, v, nv, rough, a2, f0, diffuse, compensation);
+
+    // Identify soft cloth/fabric surfaces (rough non-metallic vertical/draped geometry) for wrap + SSS + sheen.
+    float clothMask = saturate((rough - 0.62) / 0.30) * (1.0 - metal) * (1.0 - floorMask);
+    result += directBrdf(environment[9].rgb * (1.55 * visibility * contactShadow), frame->sun, n, v, nv, rough, a2, f0, diffuse, compensation, clothMask);
     for (uint i = 0; i < push.streams->light_count; ++i)
     {
         float3 l;
         float3 incident = irradiance(push.streams->lights[i], input.world, l);
-        result += directBrdf(incident, l, n, v, nv, rough, a2, f0, diffuse, compensation);
+        result += directBrdf(incident, l, n, v, nv, rough, a2, f0, diffuse, compensation, clothMask);
     }
-    // Subtle microfiber grazing sheen on rough dielectrics (velvet curtains & weathered stone)
-    // softens hard polygonal silhouettes into tactile materials.
-    float sheenMask = saturate((rough - 0.55) / 0.45) * (1.0 - metal);
-    float sheenFresnel = pow(saturate(1.0 - nv), 4.0);
-    result += diffuseAo * indirectIrr * lerp(base.rgb, float3(1.0), 0.35) * (sheenMask * sheenFresnel * 0.16);
+    // Charlie microfiber grazing sheen softens hard polygonal curtain folds into plush velvet.
+    float sheenFresnel = pow(saturate(1.0 - nv), 3.5);
+    result += diffuseAo * giIrr * lerp(base.rgb, float3(1.0), 0.30) * (clothMask * sheenFresnel * 0.22);
 
     result = applyAerial(frame, input.clip.xy, input.world, result);
     if (push.debug_view == 0)

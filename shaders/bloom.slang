@@ -11,6 +11,18 @@ float3 tap(float2 uv, float2 offset)
     return max(sampledImages[bloom.source].SampleLevel(globalSamplers[2], uv + offset / size, 0).rgb, 0.0);
 }
 
+float3 prefilterBloom(float3 c)
+{
+    // Soft-knee physical highlight threshold so shadows & midtones never wash out into milky haze.
+    float brightness = max(c.r, max(c.g, c.b));
+    const float threshold = 1.05;
+    const float knee = 0.65;
+    float soft = clamp(brightness - threshold + knee, 0.0, 2.0 * knee);
+    soft = (soft * soft) / (4.0 * knee + 1e-4);
+    float contrib = max(soft, brightness - threshold) / max(brightness, 1e-4);
+    return c * contrib;
+}
+
 float karisWeight(float3 c)
 {
     float luma = dot(c, float3(0.2126, 0.7152, 0.0722));
@@ -46,11 +58,11 @@ void bloomCompute(uint3 id : SV_DispatchThreadID)
         float3 m = tap(uv, float2( 2,  2));
 
         // 5 overlapping 4-tap boxes with partial Karis average (anti-firefly energy conservation).
-        float3 g0 = (d + e + i + j) * 0.25;
-        float3 g1 = (a + b + f + g) * 0.25;
-        float3 g2 = (b + c + g + h) * 0.25;
-        float3 g3 = (f + g + k + l) * 0.25;
-        float3 g4 = (g + h + l + m) * 0.25;
+        float3 g0 = prefilterBloom((d + e + i + j) * 0.25);
+        float3 g1 = prefilterBloom((a + b + f + g) * 0.25);
+        float3 g2 = prefilterBloom((b + c + g + h) * 0.25);
+        float3 g3 = prefilterBloom((f + g + k + l) * 0.25);
+        float3 g4 = prefilterBloom((g + h + l + m) * 0.25);
 
         float w0 = karisWeight(g0) * 0.5;
         float w1 = karisWeight(g1) * 0.125;
