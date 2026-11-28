@@ -202,16 +202,18 @@ float3 applyLocalAtmosphere(LightingFrame* frame, float4* env, float2 pixel, flo
 {
     float3 delta = world - frame->eye;
     float totalDist = length(delta);
-    if (totalDist < 0.25) return radiance;
+    // Keep foreground crystal clear; subtle atmospheric depth begins beyond 3.5m.
+    const float startDist = 3.5;
+    if (totalDist <= startDist) return radiance;
     float3 rayDir = delta / totalDist;
-    float marchDist = min(totalDist, 44.0);
+    float marchDist = min(totalDist, 48.0) - startDist;
 
     const int steps = 12;
     float dt = marchDist / float(steps);
     float jitter = ignPbr(pixel + float2(17.0, 31.0));
 
     float cosTheta = dot(rayDir, frame->sun);
-    float phase = lerp(0.25 / pi, phaseHG(cosTheta, 0.62), 0.72);
+    float phase = lerp(0.25 / pi, phaseHG(cosTheta, 0.68), 0.78);
     float3 sunLight = env[9].rgb;
     float3 skyAmbient = sampleDiffuse(env, float3(0, 1, 0)) * hdrUnit;
 
@@ -220,14 +222,14 @@ float3 applyLocalAtmosphere(LightingFrame* frame, float4* env, float2 pixel, flo
 
     [unroll] for (int i = 0; i < steps; ++i)
     {
-        float t = (float(i) + jitter) * dt;
+        float t = startDist + (float(i) + jitter) * dt;
         float3 pos = frame->eye + rayDir * t;
-        // Subtle Mediterranean dust/mist density: richer near ground, tapering gently with height.
-        float heightFade = exp(-max(pos.y - 0.5, 0.0) * 0.085);
-        float sigmaT = 0.0072 * heightFade;
+        // Subtle architectural air density: preserves deep shadows while adding distant sunlit depth.
+        float heightFade = exp(-max(pos.y - 0.5, 0.0) * 0.10);
+        float sigmaT = 0.0022 * heightFade;
         float sunVis = (frame->sun.y > 0.01) ? sunVisibilityVolumetric(frame, pos) : 0.0;
 
-        float3 scatter = sigmaT * (sunLight * (sunVis * phase * 0.55) + skyAmbient * 0.22);
+        float3 scatter = sigmaT * (sunLight * (sunVis * phase * 0.34) + skyAmbient * 0.055);
         float stepT = exp(-sigmaT * dt);
         inScatter += transmittance * scatter * ((1.0 - stepT) / max(sigmaT, 1e-5));
         transmittance *= stepT;
