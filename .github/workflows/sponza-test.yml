@@ -77,10 +77,11 @@ jobs:
           Write-Host "Executable: $exe"
 
           $shots = @(
-            @{ name = 'courtyard'; eye = '-11,1.7,0'; target = '4,3,0'; fov = '58'; w = '2560'; h = '1440'; frames = '16' },
-            @{ name = 'gallery';   eye = '-9,1.6,-4'; target = '10,2,-4'; fov = '56'; w = '2560'; h = '1440'; frames = '8' },
-            @{ name = 'curtains';  eye = '-3,3.2,-2'; target = '0,3,-4'; fov = '57'; w = '2560'; h = '1440'; frames = '8' },
-            @{ name = 'overhead';  eye = '-4,10,0';   target = '4,0,0'; fov = '65'; w = '2560'; h = '1440'; frames = '8' }
+            @{ name = 'courtyard-dlaa-tony';  eye = '-11,1.7,0'; target = '4,3,0'; fov = '58'; w = '2560'; h = '1440'; frames = '16'; upscaler = 'dlaa'; quality = 'native';  tm = 'tony' },
+            @{ name = 'courtyard-fsr-agxp';   eye = '-11,1.7,0'; target = '4,3,0'; fov = '58'; w = '2560'; h = '1440'; frames = '16'; upscaler = 'fsr';  quality = 'quality'; tm = 'agx_punchy' },
+            @{ name = 'courtyard-xess-agx';   eye = '-11,1.7,0'; target = '4,3,0'; fov = '58'; w = '2560'; h = '1440'; frames = '16'; upscaler = 'xess'; quality = 'quality'; tm = 'agx' },
+            @{ name = 'gallery-dlaa-tony';    eye = '-9,1.6,-4'; target = '10,2,-4'; fov = '56'; w = '2560'; h = '1440'; frames = '16'; upscaler = 'dlaa'; quality = 'native';  tm = 'tony' },
+            @{ name = 'curtains-dlaa-agxp';   eye = '-3,3.2,-2'; target = '0,3,-4'; fov = '57'; w = '2560'; h = '1440'; frames = '16'; upscaler = 'dlaa'; quality = 'native';  tm = 'agx_punchy' }
           )
 
           $failed = 0
@@ -95,10 +96,11 @@ jobs:
               '--texture-dir', $tex1, '--texture-dir', $tex2,
               '--camera-eye', $s.eye, '--camera-target', $s.target, '--camera-fov', $s.fov,
               '--shadow-distance', '44', '--sun-elevation', '65', '--sun-azimuth', '105',
+              '--upscaler', $s.upscaler, '--upscaler-quality', $s.quality, '--tone-map', $s.tm,
               '--screenshot', "zig-out/sponza-results/sponza-$($s.name).png"
             )
-            if ($s.name -eq 'courtyard') {
-              $argsList += @('--metrics-out', 'zig-out/sponza-results/metrics-courtyard-1080p')
+            if ($s.name -like 'courtyard-*') {
+              $argsList += @('--metrics-out', "zig-out/sponza-results/metrics-$($s.name)")
             }
             & $exe @argsList
             $code = $LASTEXITCODE
