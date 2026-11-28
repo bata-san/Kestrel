@@ -77,10 +77,10 @@ jobs:
           Write-Host "Executable: $exe"
 
           $shots = @(
-            @{ name = 'courtyard'; eye = '-11,1.7,0'; target = '4,3,0'; fov = '58'; w = '1920'; h = '1080'; frames = '16' },
-            @{ name = 'gallery';   eye = '-9,1.6,-4'; target = '10,2,-4'; fov = '56'; w = '960'; h = '540'; frames = '8' },
-            @{ name = 'curtains';  eye = '-3,3.2,-2'; target = '0,3,-4'; fov = '57'; w = '960'; h = '540'; frames = '8' },
-            @{ name = 'overhead';  eye = '-4,10,0';   target = '4,0,0'; fov = '65'; w = '960'; h = '540'; frames = '8' }
+            @{ name = 'courtyard'; eye = '-11,1.7,0'; target = '4,3,0'; fov = '58'; w = '2560'; h = '1440'; frames = '16' },
+            @{ name = 'gallery';   eye = '-9,1.6,-4'; target = '10,2,-4'; fov = '56'; w = '2560'; h = '1440'; frames = '8' },
+            @{ name = 'curtains';  eye = '-3,3.2,-2'; target = '0,3,-4'; fov = '57'; w = '2560'; h = '1440'; frames = '8' },
+            @{ name = 'overhead';  eye = '-4,10,0';   target = '4,0,0'; fov = '65'; w = '2560'; h = '1440'; frames = '8' }
           )
 
           $failed = 0
@@ -91,7 +91,7 @@ jobs:
               '--frames', $s.frames, '--width', $s.w, '--height', $s.h,
               '--check-zero-alloc', '--check-no-sync-pipeline',
               '--model', $body, '--model', $curtains,
-              '--two-sided', '--compress', 'bc', '--asset-cache', $cache,
+              '--two-sided', '--compress', 'bc', '--max-texture-size', '4096', '--asset-cache', $cache,
               '--texture-dir', $tex1, '--texture-dir', $tex2,
               '--camera-eye', $s.eye, '--camera-target', $s.target, '--camera-fov', $s.fov,
               '--shadow-distance', '44', '--sun-elevation', '65', '--sun-azimuth', '105',
