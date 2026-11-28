@@ -1,0 +1,268 @@
+name: Kestrel Intel New Sponza GPU Test
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: kestrel-sponza-test
+  cancel-in-progress: true
+jobs:
+  sponza-gpu-test:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Configure Zig and Vulkan SDK
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zig = Join-Path $env:RUNNER_TOOL_CACHE 'kestrel-zig/0.16.0/x64/zig-x86_64-windows-0.16.0/zig.exe'
+          if (-not (Test-Path $zig)) {
+            $cmd = Get-Command zig -ErrorAction SilentlyContinue
+            if (-not $cmd) { throw 'zig 0.16.0 not found.' }
+            $zig = $cmd.Source
+          }
+          Split-Path -Parent $zig | Out-File $env:GITHUB_PATH -Encoding utf8 -Append
+
+          $sdkCandidates = @(
+            (Join-Path $env:ProgramFiles 'Kestrel\VulkanSDK\1.4.363.0'),
+            (Join-Path $env:RUNNER_TOOL_CACHE 'kestrel-vulkan/1.4.363.0/x64'),
+            $env:VULKAN_SDK
+          ) | Where-Object { $_ -and (Test-Path (Join-Path $_ 'Bin/slangc.exe')) }
+          $sdk = $sdkCandidates[0]
+          $bin = Join-Path $sdk 'Bin'
+          $manifest = Get-ChildItem -LiteralPath $sdk -Recurse -File -Filter 'VkLayer_khronos_validation.json' | Select-Object -First 1
+          "VULKAN_SDK=$sdk" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          "VK_LAYER_PATH=$($manifest.DirectoryName)" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          "VK_ADD_LAYER_PATH=$($manifest.DirectoryName)" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          $bin | Out-File $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Build Kestrel (ReleaseFast)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          zig build -Doptimize=ReleaseFast -j4
+
+      - name: Render Other Models + Multi-Angle Sponza Showcase
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $base = 'C:/ProgramData/kenji/workspace/admin/Kestrel-Sponza-AO-20261128'
+          $cache = "$base/cache"
+          $extractRoot = "$base/extracted"
+          New-Item -ItemType Directory -Force -Path $cache | Out-Null
+          New-Item -ItemType Directory -Force -Path $extractRoot | Out-Null
+          New-Item -ItemType Directory -Force -Path 'zig-out/sponza-results' | Out-Null
+
+          $exe = (Get-ChildItem 'zig-out/bin/*.exe' | Where-Object { $_.Name -like 'kestrel*' } | Select-Object -First 1).FullName
+
+          # Extract Intel-Sponza-Flood.zip if not already extracted
+          $floodZip = Join-Path $base 'Intel-Sponza-Flood.zip'
+          $floodDest = Join-Path $extractRoot 'Intel-Sponza-Flood'
+          if ((Test-Path $floodZip) -and (-not (Test-Path $floodDest))) {
+            Write-Host "Extracting Intel-Sponza-Flood.zip ..."
+            Expand-Archive -LiteralPath $floodZip -DestinationPath $floodDest -Force
+          }
+
+          # ---------------------------------------------------------------
+          # PART A: OTHER MODELS (Knight, Candles Standalone, Flood, Spheres)
+          # ---------------------------------------------------------------
+
+          # A1) PBR Spheres Material Grid (Multiple-Scattering PBR verification)
+          Write-Host "================ MODEL: pbr-spheres ================"
+          & $exe --headless --scene spheres --frames 16 --width 2560 --height 1440 `
+            --check-zero-alloc --check-no-sync-pipeline `
+            --upscaler dlaa --tone-map agx_punchy `
+            --sun-elevation 38 --sun-azimuth 125 `
+            --screenshot 'zig-out/sponza-results/model-pbr-spheres.png' `
+            --metrics-out 'zig-out/sponza-results/metrics-pbr-spheres'
+          Write-Host "MODEL_spheres_EXIT=$LASTEXITCODE"
+
+          # A2) Animated Knight (pick largest mesh FBX/glTF excluding Animation_Data_Only)
+          $knightDir = Join-Path $extractRoot 'Intel-Sponza-Animated-Knight'
+          if (Test-Path $knightDir) {
+            Write-Host "--- Knight files ---"
+            Get-ChildItem -LiteralPath $knightDir -Recurse -File | Where-Object { $_.Extension -in @('.fbx', '.glb', '.gltf') } | Select-Object FullName,Length | Format-Table -AutoSize
+            $km = Get-ChildItem -LiteralPath $knightDir -Recurse -File | Where-Object {
+              $_.Extension -in @('.fbx', '.glb', '.gltf') -and $_.Name -notlike '*Animation_Data_Only*' -and $_.Name -notlike '*ZUp*'
+            } | Sort-Object Length -Descending | Select-Object -First 1
+            if ($km) {
+              Write-Host "================ MODEL: knight ($($km.FullName)) ================"
+              $kArgs = @(
+                '--headless', '--scene', 'model',
+                '--frames', '16', '--width', '2560', '--height', '1440',
+                '--check-zero-alloc', '--check-no-sync-pipeline',
+                '--model', $km.FullName,
+                '--compress', 'bc', '--texture-max-size', '4096', '--asset-cache', $cache,
+                '--upscaler', 'dlaa', '--tone-map', 'agx_punchy', '--exposure-compensation', '-0.15',
+                '--sun-elevation', '35', '--sun-azimuth', '135',
+                '--screenshot', 'zig-out/sponza-results/model-knight.png',
+                '--metrics-out', 'zig-out/sponza-results/metrics-knight'
+              )
+              $kTexDirs = Get-ChildItem -LiteralPath $knightDir -Recurse -Directory | Where-Object { $_.Name -like '*tex*' }
+              foreach ($kt in $kTexDirs) { $kArgs += @('--texture-dir', $kt.FullName) }
+              & $exe @kArgs
+              Write-Host "MODEL_knight_EXIT=$LASTEXITCODE"
+            }
+          }
+
+          # A3) Emissive Candles Standalone (loaded WITHOUT duplicate main_sponza!)
+          $candlesDir = Join-Path $extractRoot 'Intel-Sponza-Emissive-Candles'
+          if (Test-Path $candlesDir) {
+            $cm = Get-ChildItem -LiteralPath $candlesDir -Recurse -File | Where-Object {
+              $_.Extension -in @('.fbx', '.glb', '.gltf') -and $_.Name -notlike '*ZUp*'
+            } | Sort-Object Length -Descending | Select-Object -First 1
+            if ($cm) {
+              Write-Host "================ MODEL: candles-standalone ($($cm.FullName)) ================"
+              $cArgs = @(
+                '--headless', '--scene', 'model',
+                '--frames', '16', '--width', '2560', '--height', '1440',
+                '--check-zero-alloc', '--check-no-sync-pipeline',
+                '--model', $cm.FullName, '--two-sided',
+                '--compress', 'bc', '--texture-max-size', '4096', '--asset-cache', $cache,
+                '--upscaler', 'fsr', '--upscaler-quality', 'quality',
+                '--tone-map', 'agx_punchy', '--exposure-compensation', '-0.45',
+                '--camera-eye', '-11,1.7,0', '--camera-target', '4,3,0', '--camera-fov', '58',
+                '--shadow-distance', '44', '--sun-elevation', '18', '--sun-azimuth', '120',
+                '--screenshot', 'zig-out/sponza-results/model-candles-twilight.png',
+                '--metrics-out', 'zig-out/sponza-results/metrics-candles'
+              )
+              $cTexDirs = Get-ChildItem -LiteralPath $candlesDir -Recurse -Directory | Where-Object { $_.Name -like '*tex*' }
+              foreach ($ct in $cTexDirs) { $cArgs += @('--texture-dir', $ct.FullName) }
+              $cArgs += @('--texture-dir', "$base/main_sponza/textures", '--texture-dir', "$base/pkg_a_curtains/textures")
+              & $exe @cArgs
+              Write-Host "MODEL_candles_EXIT=$LASTEXITCODE"
+            }
+          }
+
+          # A4) Flood Sponza pack (check contents & render with Sponza if FBX/glTF exists)
+          if (Test-Path $floodDest) {
+            Write-Host "--- Flood files ---"
+            $fm = Get-ChildItem -LiteralPath $floodDest -Recurse -File | Where-Object {
+              $_.Extension -in @('.fbx', '.glb', '.gltf') -and $_.Name -notlike '*ZUp*'
+            } | Sort-Object Length -Descending | Select-Object -First 1
+            if ($fm) {
+              Write-Host "================ MODEL: sponza-flood ($($fm.FullName)) ================"
+              $fArgs = @(
+                '--headless', '--scene', 'model',
+                '--frames', '16', '--width', '2560', '--height', '1440',
+                '--check-zero-alloc', '--check-no-sync-pipeline',
+                '--model', "$base/main_sponza/NewSponza_Main_Yup_003.fbx",
+                '--model', "$base/pkg_a_curtains/NewSponza_Curtains_FBX_YUp.fbx", '--two-sided',
+                '--model', $fm.FullName,
+                '--texture-dir', "$base/main_sponza/textures",
+                '--texture-dir', "$base/pkg_a_curtains/textures",
+                '--compress', 'bc', '--texture-max-size', '4096', '--asset-cache', $cache,
+                '--upscaler', 'fsr', '--upscaler-quality', 'quality',
+                '--tone-map', 'agx_punchy', '--exposure-compensation', '-0.30',
+                '--camera-eye', '-10,1.4,0', '--camera-target', '4,2.2,0', '--camera-fov', '58',
+                '--shadow-distance', '44', '--sun-elevation', '50', '--sun-azimuth', '112',
+                '--screenshot', 'zig-out/sponza-results/model-sponza-flood.png',
+                '--metrics-out', 'zig-out/sponza-results/metrics-flood'
+              )
+              $fTexDirs = Get-ChildItem -LiteralPath $floodDest -Recurse -Directory | Where-Object { $_.Name -like '*tex*' }
+              foreach ($ft in $fTexDirs) { $fArgs += @('--texture-dir', $ft.FullName) }
+              & $exe @fArgs
+              Write-Host "MODEL_flood_EXIT=$LASTEXITCODE"
+            }
+          }
+
+          # ---------------------------------------------------------------
+          # PART B: SPONZA MULTI-VIEWPOINT SHOWCASE (4 New Cinematic Angles!)
+          # ---------------------------------------------------------------
+          $body = "$base/main_sponza/NewSponza_Main_Yup_003.fbx"
+          $curtains = "$base/pkg_a_curtains/NewSponza_Curtains_FBX_YUp.fbx"
+          $tex1 = "$base/main_sponza/textures"
+          $tex2 = "$base/pkg_a_curtains/textures"
+
+          $angles = @(
+            @{ name = 'sponza-sunband-courtyard'; eye = '-11,1.7,0';    target = '4,3,0';     fov = '58'; elev = '54'; azim = '108'; ev = '-0.35' },
+            @{ name = 'sponza-upper-balcony';     eye = '-8.5,6.2,-3.5'; target = '4.5,1.8,2.5'; fov = '60'; elev = '52'; azim = '112'; ev = '-0.30' },
+            @{ name = 'sponza-low-angle-arches';  eye = '7.5,0.9,2.2';  target = '-6.0,4.8,-1.5'; fov = '62'; elev = '52'; azim = '112'; ev = '-0.30' },
+            @{ name = 'sponza-upper-corridor';    eye = '-10.0,6.2,4.2'; target = '8.0,5.6,4.0'; fov = '58'; elev = '48'; azim = '115'; ev = '-0.30' }
+          )
+
+          foreach ($a in $angles) {
+            Write-Host "================ SPONZA ANGLE: $($a.name) ================"
+            & $exe --headless --scene model --frames 16 --width 2560 --height 1440 `
+              --check-zero-alloc --check-no-sync-pipeline `
+              --model $body --model $curtains --two-sided `
+              --texture-dir $tex1 --texture-dir $tex2 `
+              --compress bc --texture-max-size 4096 --asset-cache $cache `
+              --upscaler fsr --upscaler-quality quality `
+              --tone-map agx_punchy --exposure-compensation $a.ev `
+              --camera-eye $a.eye --camera-target $a.target --camera-fov $a.fov `
+              --shadow-distance 44 --sun-elevation $a.elev --sun-azimuth $a.azim `
+              --screenshot "zig-out/sponza-results/$($a.name).png" `
+              --metrics-out "zig-out/sponza-results/metrics-$($a.name)"
+            Write-Host "ANGLE_$($a.name)_EXIT=$LASTEXITCODE"
+          }
+
+
+          # ---------------------------------------------------------------
+          # PART C: AUTO-DISCOVER ANY OTHER 3D ASSETS ON KENJI WORKSPACE
+          # ---------------------------------------------------------------
+          Write-Host "================ SCANNING OTHER 3D ASSETS ================"
+          $scanRoots = @(
+            'C:/ProgramData/kenji/workspace/admin/Kestrel-Sponza-AO-20261128',
+            'C:/ProgramData/kenji/workspace/admin'
+          )
+          $otherModels = @()
+          foreach ($root in $scanRoots) {
+            if (Test-Path $root) {
+              $found = Get-ChildItem -LiteralPath $root -Recurse -Depth 4 -File -ErrorAction SilentlyContinue | Where-Object {
+                $_.Extension -in @('.glb', '.gltf', '.fbx') -and
+                $_.FullName -notlike '*\cache\*' -and
+                $_.FullName -notlike '*before-intel-refresh*' -and
+                $_.FullName -notlike '*engine-src*' -and
+                $_.FullName -notlike '*main_sponza*' -and
+                $_.FullName -notlike '*pkg_a_curtains*' -and
+                $_.FullName -notlike '*Animation_Data_Only*' -and
+                $_.Name -notlike '*ZUp*' -and
+                $_.Length -gt 50000
+              }
+              $otherModels += $found
+            }
+          }
+          $otherModels = $otherModels | Sort-Object FullName -Unique | Select-Object -First 8
+          Write-Host "Found $($otherModels.Count) additional 3D assets:"
+          $otherModels | Select-Object FullName,Length | Format-Table -AutoSize
+          foreach ($om in $otherModels) {
+            $safe = ($om.BaseName -replace '[^A-Za-z0-9_-]', '_')
+            $outPng = "zig-out/sponza-results/other-$safe.png"
+            if (Test-Path $outPng) { continue }
+            Write-Host "================ OTHER ASSET: $safe ($($om.FullName)) ================"
+            $oArgs = @(
+              '--headless', '--scene', 'model',
+              '--frames', '16', '--width', '2560', '--height', '1440',
+              '--check-zero-alloc', '--check-no-sync-pipeline',
+              '--model', $om.FullName, '--two-sided',
+              '--compress', 'bc', '--texture-max-size', '4096', '--asset-cache', $cache,
+              '--upscaler', 'fsr', '--upscaler-quality', 'quality',
+              '--tone-map', 'agx_punchy', '--exposure-compensation', '-0.20',
+              '--sun-elevation', '38', '--sun-azimuth', '125',
+              '--screenshot', $outPng,
+              '--metrics-out', "zig-out/sponza-results/metrics-other-$safe"
+            )
+            $td = Join-Path $om.DirectoryName 'textures'
+            if (Test-Path $td) { $oArgs += @('--texture-dir', $td) }
+            & $exe @oArgs
+            Write-Host "OTHER_${safe}_EXIT=$LASTEXITCODE"
+          }
+
+          Write-Host "================ OUTPUT FILES ================"
+          Get-ChildItem 'zig-out/sponza-results' -Recurse -File | Select-Object Name,Length | Format-Table
+          exit 0
+
+      - name: Upload Sponza screenshots and metrics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sponza-gpu-test-results
+          path: zig-out/sponza-results
+          if-no-files-found: warn
+          retention-days: 3
