@@ -187,8 +187,6 @@ pub const TonePush = extern struct {
     tone_map: u32,
     srgb_attachment: u32,
     debug_view: u32,
-    apply_fxaa: u32,
-    padding: u32 = 0,
 };
 pub const UpscalePush = extern struct {
     prev_vp: Matrix,

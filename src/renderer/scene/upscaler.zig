@@ -35,14 +35,14 @@ pub const State = struct {
 
 pub fn isTemporal(mode: data.Upscaler) bool {
     return switch (mode) {
-        .fsr, .dlaa, .dlss, .xess => true,
-        .off, .fxaa => false,
+        .taa, .fsr, .dlaa, .dlss, .xess => true,
+        .off => false,
     };
 }
 
 pub fn scaleRatio(mode: data.Upscaler, quality: data.UpscalerQuality) f32 {
     if (!isTemporal(mode)) return 1.0;
-    if (mode == .dlaa) return 1.0;
+    if (mode == .taa or mode == .dlaa) return 1.0;
     return switch (quality) {
         .native => 1.0,
         .quality => 1.0 / 1.5, // 66.7% (FSR/DLSS/XeSS Quality standard)
@@ -188,7 +188,7 @@ pub fn add(
 fn modeCode(mode: data.Upscaler) u32 {
     return switch (mode) {
         .fsr => 0,
-        .dlaa => 1,
+        .taa, .dlaa => 1,
         .dlss => 2,
         .xess => 3,
         else => 0,
