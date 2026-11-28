@@ -39,6 +39,21 @@ fn halfExtent(e: rhi.Extent2D) rhi.Extent2D {
     };
 }
 
+pub fn addBackdrop(builder: *rg.Builder, extent: rhi.Extent2D, source: rg.Resource, pipeline: rhi.Pipeline) !rg.Resource {
+    const backdrop = try builder.create(.{ .image = .{
+        .width = extent.width,
+        .height = extent.height,
+        .format = .rgba16_float,
+        .usage = .{ .storage = true, .sampled = true },
+        .name = "Opaque transmission backdrop",
+    } });
+    try builder.addPass("Snapshot opaque transmission backdrop", DownBindings{
+        .source = source.bind(.compute_sampled),
+        .output = backdrop.bind(.compute_storage_write),
+    }, DispatchArgs{ .pipeline = pipeline, .input_size = extent, .output_size = extent }, recordDownsample);
+    return backdrop;
+}
+
 pub fn add(
     builder: *rg.Builder,
     extent: rhi.Extent2D,

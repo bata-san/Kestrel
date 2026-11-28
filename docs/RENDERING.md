@@ -26,7 +26,7 @@
 - **ジオメトリ・光源・影**: 深度プリパス + フォワード PBR（16× AF）、4 段 CSM（回転 Vogel PCF + 太陽光背面早期スキップ）+ 太陽接触影 + 8 ステップ・ボリューメトリックサンシャフト。さらに最大 128 灯のエミッシブ局所光源を `16×4×16` 128bit ビットマスクグリッド（`emissive.zig`）でシームレスに保持し、ソフト局所シャドウを適用。
 - **AO / ベントノーマル**: 距離適応ホライズンサンプリング GTAO + ワールド空間ベントノーマル + 3×3 Plane-to-Plane 距離・法線エッジ保持デノイザ（アルベド乗算前の純粋な遮蔽成分に適用）。
 - **ワールド空間 3D ボクセル GI**: `128×64×128`（mip0）+ `64×32×64`（mip1）の水密重心コンピュートボクセル化、境界ゼロボクセルによるブランチレス trilinear 6-cone VCT、空の可視性、3×3 Plane-to-Plane バイラテラルアップサンプル。
-- **マテリアル・ポスト**: Fdez-Agüera（2019）Multi-Scattering PBR + Burley 拡散 + 薄板ガラス透過/抑制反射（Bistro 対応）+ 布地 Wrap/SSS/Charlie Sheen + 石床マイクロラフネス + 暖色太陽光／寒色 GI 色温度対比。5-mip Karis PBR ブルーム、AgX / AgX Punchy / Tony McMapface / ACES、統一テンポラル AA / アップスケール（TAA+CAS 既定 `sharpness=0.72`・DLAA・FSR・DLSS・XeSS）。
+- **マテリアル・ポスト**: Fdez-Agüera（2019）Multi-Scattering PBR + Burley 拡散 + 材質の透過率・粗さ・IOR に基づく薄板／体積ガラス+ 布地 Wrap/SSS/Charlie Sheen + 石床マイクロラフネス + 暖色太陽光／寒色 GI 色温度対比。5-mip Karis PBR ブルーム、AgX / AgX Punchy / Tony McMapface / ACES、統一テンポラル AA / アップスケール（TAA+CAS 既定 `sharpness=0.72`・DLAA・FSR・DLSS・XeSS）。
 - **実測値**: RTX 2080 New Sponza（`c321561` 最適化後）`13.33 ms` @ 1080p / `14.77 ms` @ 1440p、RTX 5000 Ada New Sponza + Curtains（5.74M tris）`6.86 ms`（145.8 FPS）@ 1440p Native / `4.46 ms`（224.5 FPS）@ 1440p FSR Quality。
 
 ---

@@ -55,6 +55,9 @@ pub const Options = struct {
 pub const supported_extensions = [_][]const u8{
     "KHR_texture_transform",
     "KHR_materials_emissive_strength",
+    "KHR_materials_transmission",
+    "KHR_materials_ior",
+    "KHR_materials_volume",
     "KHR_lights_punctual",
     "KHR_mesh_quantization",
 };
@@ -328,6 +331,26 @@ const Loader = struct {
             m.emissive_factor = Vec3.init(def.emissiveFactor[0], def.emissiveFactor[1], def.emissiveFactor[2]);
             if (def.extensions) |ext| {
                 if (ext.KHR_materials_emissive_strength) |s| m.emissive_strength = s.emissiveStrength;
+                if (ext.KHR_materials_transmission) |t| {
+                    if (!std.math.isFinite(t.transmissionFactor) or t.transmissionFactor < 0 or t.transmissionFactor > 1) return error.InvalidMaterial;
+                    m.transmission = t.transmissionFactor;
+                    if (t.transmissionTexture) |info| m.transmission_map = try self.textureRef(info, .linear);
+                }
+                if (ext.KHR_materials_ior) |i| {
+                    if (!std.math.isFinite(i.ior) or (i.ior != 0 and i.ior < 1)) return error.InvalidMaterial;
+                    m.ior = i.ior;
+                }
+                if (ext.KHR_materials_volume) |v| {
+                    if (!std.math.isFinite(v.thicknessFactor) or v.thicknessFactor < 0) return error.InvalidMaterial;
+                    for (v.attenuationColor) |c| if (!std.math.isFinite(c) or c < 0 or c > 1) return error.InvalidMaterial;
+                    m.thickness = v.thicknessFactor;
+                    m.attenuation_color = Vec3.init(v.attenuationColor[0], v.attenuationColor[1], v.attenuationColor[2]);
+                    if (v.attenuationDistance) |d| {
+                        if (!std.math.isFinite(d) or d <= 0 or !std.math.isFinite(1 / d)) return error.InvalidMaterial;
+                        m.attenuation_inv_distance = 1 / d;
+                    }
+                    if (v.thicknessTexture) |info| m.thickness_map = try self.textureRef(info, .linear);
+                }
             }
             m.alpha_mode = if (std.mem.eql(u8, def.alphaMode, "OPAQUE"))
                 .@"opaque"

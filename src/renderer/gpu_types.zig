@@ -60,12 +60,20 @@ pub const Surface = extern struct {
     cutoff: f32 = 0.5,
     alpha: u32 = 0,
     two_sided: u32 = 0,
-    thin_glass: u32 = 0,
+    transmission: f32 = 0,
+    ior: f32 = 1.5,
+    thickness: f32 = 0,
+    /// Precomputed once from IOR for forward shading and secondary hits.
+    dielectric_f0: f32 = 0.04,
+    attenuation: [4]f32 = .{ 1, 1, 1, 0 },
+    thin_transmission_tint: [4]f32 = .{ 1, 1, 1, 1 },
     base_map: SurfaceMap = .{},
     mr_map: SurfaceMap = .{},
     normal_map: SurfaceMap = .{},
     ao_map: SurfaceMap = .{},
     emission_map: SurfaceMap = .{},
+    transmission_map: SurfaceMap = .{},
+    thickness_map: SurfaceMap = .{},
 };
 pub const Placement = extern struct { world: Matrix, normal: Matrix, flags: u32 };
 pub const Punctual = extern struct {
@@ -113,7 +121,8 @@ pub const ScenePush = extern struct {
     material_id: u32 = 0,
     debug_view: u32 = 0,
     vertex_base: u32 = 0,
-    gtao_image: u32 = 0xffffffff,
+    /// GTAO for the opaque permutation, current opaque HDR for the transparent permutation.
+    gtao_or_backdrop_image: u32 = 0xffffffff,
     gi_image: u32 = 0xffffffff,
 };
 pub const RtInstance = extern struct {

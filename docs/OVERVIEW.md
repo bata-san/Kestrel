@@ -39,7 +39,7 @@ M0〜M2c（基盤・RHI・レンダーグラフ）、R0 以降のモダン PBR �
   - **ハイブリッド反射・Hi-Z**: Hi-Z 深度ピラミッド（`hiz.zig`）＋ HDR ミップチェーン（`hdr_mip.slang`）＋ ハイブリッド鏡面反射（`ssr.zig` / `rt_common.slang`：Hi-Z SSR ＋ 選択的 RTX 反射 ＋ ボクセルフォールバック。`--rt-mode auto|rtx|gtx` で切替）。
   - **光源・影・大気**: CSM ＋ 太陽接触影 ＋ ボリューメトリックサンシャフト ＋ 物理ベース大気。加えて、エミッシブ幾何から最大 128 灯を抽出する `16×4×16` 128bit ビットマスクグリッド（`emissive.zig`：境界シームなし・16 KB L1 常駐）＋ ソフト局所シャドウ。
   - **AO / GI**: GTAO ＋ ワールド空間ベントノーマル ＋ 3×3 Plane-to-Plane エッジ保持デノイザ。ワールド空間 3D ボクセル GI（`128×64×128` mip0 + `64×32×64` mip1、水密重心ボクセル化、境界ゼロ保護付きブランチレス trilinear 6-cone VCT）。
-  - **マテリアル・ポスト**: Fdez-Agüera（2019）Multi-Scattering PBR ＋ Burley 拡散 ＋ 16× AF ＋ 薄板ガラス透過/抑制反射（Bistro 対応）＋ 布地 SSS/Sheen ＋ 石床マイクロラフネス ＋ 暖色太陽光／寒色 GI 対比。5-mip Karis ブルーム、AgX / AgX Punchy / Tony McMapface / ACES、統一テンポラル AA / アップスケール（TAA+CAS・DLAA・FSR・DLSS・XeSS）。
+  - **マテリアル・ポスト**: Fdez-Agüera（2019）Multi-Scattering PBR ＋ Burley 拡散 ＋ 16× AF ＋ 材質の透過率・粗さ・IOR に基づく薄板／体積ガラス＋ 布地 SSS/Sheen ＋ 石床マイクロラフネス ＋ 暖色太陽光／寒色 GI 対比。5-mip Karis ブルーム、AgX / AgX Punchy / Tony McMapface / ACES、統一テンポラル AA / アップスケール（TAA+CAS・DLAA・FSR・DLSS・XeSS）。
 - **エンジン・アセット基盤（T17〜T22）**: glTF 2.0 / FBX（ufbx・ORCA Bistro 内外装自動合成 & 重複メッシュ除去）、PNG / JPEG / DDS（BC1〜BC5・RGBA8・BGRA8）、BC7/BC5 圧縮 & KTX2 キャッシュ（上流 XXH3 互換）、ECS & Transform 階層、CPU ワイド BVH / BLAS / TLAS（T17）、Tracy（T18）、XInput & アクションマッピング & 決定論リプレイ（T19）、Jolt Physics（T20）、Recast/Detour（T21）、クッカー / pak / `kestrel build` 基盤（T22）。
 
 ### 実機ベンチマーク抜粋（確保 0・同期パイプライン生成 0・検証エラー 0）

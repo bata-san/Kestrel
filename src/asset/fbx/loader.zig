@@ -70,6 +70,17 @@ const scratch_reserve: usize = 16 << 30;
 /// Directory levels searched below each texture search directory.
 const max_search_depth = 8;
 
+/// Optional <file>.fbx.materials.json. Indices follow the FBX material table.
+/// This keeps explicit authoring available for legacy exporters that only write opacity.
+const MaterialOverride = struct {
+    material: u32,
+    transmission: ?f32 = null,
+    roughness: ?f32 = null,
+    ior: ?f32 = null,
+    thickness: ?f32 = null,
+    tint: ?[3]f32 = null,
+};
+
 pub fn loadFile(out: *Arena, path: []const u8, options: Options) !types.Scene {
     var scratch = try Arena.init(scratch_reserve);
     defer scratch.deinit() catch {};
@@ -77,7 +88,16 @@ pub fn loadFile(out: *Arena, path: []const u8, options: Options) !types.Scene {
     const bytes = try readFile(&scratch, path);
     const read_ns = time.ticksToNs(time.now() - start);
     const base_dir = std.fs.path.dirname(path) orelse ".";
-    var scene = try loadWithScratch(out, &scratch, bytes, path, base_dir, options);
+    const sidecar = try std.fmt.allocPrint(scratch.allocator(), "{s}.materials.json", .{path});
+    const override_bytes = readFile(&scratch, sidecar) catch |err| switch (err) {
+        error.FileNotFound => null,
+        else => return err,
+    };
+    const overrides = if (override_bytes) |json|
+        try std.json.parseFromSliceLeaky([]const MaterialOverride, scratch.allocator(), json, .{})
+    else
+        &.{};
+    var scene = try loadWithScratch(out, &scratch, bytes, path, base_dir, options, overrides);
     scene.stats.timings.buffers_ns += read_ns;
     scene.stats.timings.total_ns += read_ns;
     return scene;
@@ -88,7 +108,7 @@ pub fn loadFile(out: *Arena, path: []const u8, options: Options) !types.Scene {
 pub fn loadMemory(out: *Arena, bytes: []const u8, base_dir: ?[]const u8, options: Options) !types.Scene {
     var scratch = try Arena.init(scratch_reserve);
     defer scratch.deinit() catch {};
-    return loadWithScratch(out, &scratch, bytes, "memory.fbx", base_dir, options);
+    return loadWithScratch(out, &scratch, bytes, "memory.fbx", base_dir, options, &.{});
 }
 
 fn readFile(arena: *Arena, path: []const u8) ![]u8 {
@@ -101,7 +121,7 @@ fn readFile(arena: *Arena, path: []const u8) ![]u8 {
     return bytes;
 }
 
-fn loadWithScratch(out: *Arena, scratch: *Arena, bytes: []const u8, name: []const u8, base_dir: ?[]const u8, options: Options) !types.Scene {
+fn loadWithScratch(out: *Arena, scratch: *Arena, bytes: []const u8, name: []const u8, base_dir: ?[]const u8, options: Options, overrides: []const MaterialOverride) !types.Scene {
     var temp = try Arena.init(scratch_reserve);
     defer temp.deinit() catch {};
     const out_mark = out.mark();
@@ -113,7 +133,7 @@ fn loadWithScratch(out: *Arena, scratch: *Arena, bytes: []const u8, name: []cons
         .base_dir = base_dir,
         .options = options,
         .fbx = undefined,
-        .bistro_exterior = std.ascii.eqlIgnoreCase(std.fs.path.basename(name), "BistroExterior.fbx"),
+        .material_overrides = overrides,
     };
     return loader.run(bytes, name);
 }
@@ -194,7 +214,7 @@ const Loader = struct {
     base_dir: ?[]const u8,
     options: Options,
     fbx: *c.ufbx_scene,
-    bistro_exterior: bool,
+    material_overrides: []const MaterialOverride,
     stats: types.LoadStats = .{},
 
     meshes: std.ArrayList(types.Mesh) = .empty,
@@ -365,6 +385,28 @@ const Loader = struct {
         for (fbx_materials) |m| {
             self.materials.appendAssumeCapacity(try self.material(m));
         }
+        for (self.material_overrides) |entry| {
+            if (entry.material >= fbx_materials.len) return error.InvalidMaterialOverride;
+            const target = &self.materials.items[entry.material];
+            if (entry.transmission) |v| target.transmission = try unitMaterialValue(v);
+            if (entry.roughness) |v| target.roughness_factor = try unitMaterialValue(v);
+            if (entry.ior) |v| {
+                if (!std.math.isFinite(v) or v < 1) return error.InvalidMaterialOverride;
+                target.ior = v;
+            }
+            if (entry.thickness) |v| {
+                if (!std.math.isFinite(v) or v < 0) return error.InvalidMaterialOverride;
+                target.thickness = v;
+            }
+            if (entry.tint) |v| target.thin_transmission_tint = .{
+                try unitMaterialValue(v[0]), try unitMaterialValue(v[1]), try unitMaterialValue(v[2]), 0,
+            };
+        }
+    }
+
+    fn unitMaterialValue(value: f32) !f32 {
+        if (!std.math.isFinite(value) or value < 0 or value > 1) return error.InvalidMaterialOverride;
+        return value;
     }
 
     fn defaultMaterial(self: *Loader) !u32 {
@@ -547,27 +589,32 @@ const Loader = struct {
             }
         }
 
-        // The storefront panes and flat menu covers both have modeled opaque
-        // backgrounds. Use current-frame transmission for room geometry and
-        // for the paper sitting directly behind the menu cover.
-        if (self.bistro_exterior and
-            (std.mem.eql(u8, mat_name, "MASTER_Glass_Exterior") or
-                std.mem.eql(u8, mat_name, "MenuSign_02_Glass")))
-        {
-            result.alpha_mode = .blend;
-            result.thin_glass = 1;
-            result.base_color_factor.w = @min(result.base_color_factor.w, 0.055);
-        } else if (result.alpha_mode == .@"opaque" and std.mem.find(u8, mat_name, "Emissive") == null and
-            // These FBX materials can carry fully opaque BC textures even for volumetric glass.
-            (std.mem.indexOf(u8, mat_name, "LiquorBottle") != null or
-                std.mem.indexOf(u8, mat_name, "MenuSign_02_Glass") != null or
-                std.mem.indexOf(u8, mat_name, "Spotlight_Glass") != null or
-                std.mem.indexOf(u8, mat_name, "Odometer_Glass") != null or
-                std.mem.indexOf(u8, mat_name, "StatueGlass") != null))
-        {
-            result.alpha_mode = .blend;
-            result.base_color_factor.w = 0.16;
-            result.double_sided = 1;
+        // Classic Lambert/Phong multiply TransparencyFactor by TransparentColor.
+        // Some exporters write a factor of one on every material and omit the
+        // default black color. Modern PBR shaders author an independent weight.
+        // FBX has an independent transmission color. Diffuse maps on clear
+        // surfaces are often black because the material contributes no diffuse light.
+        result.thin_transmission_tint = .{ 1, 1, 1, 0 };
+        if (pbrHasValue(m, c.UFBX_MATERIAL_PBR_TRANSMISSION_FACTOR)) {
+            const weight = pbrValue(m, c.UFBX_MATERIAL_PBR_TRANSMISSION_FACTOR)[0];
+            const tint = pbrValue(m, c.UFBX_MATERIAL_PBR_TRANSMISSION_COLOR);
+            const has_tint = pbrHasValue(m, c.UFBX_MATERIAL_PBR_TRANSMISSION_COLOR);
+            const legacy = m.shader_type == c.UFBX_SHADER_FBX_LAMBERT or m.shader_type == c.UFBX_SHADER_FBX_PHONG;
+            const strength = if (legacy)
+                if (has_tint) @max(tint[0], @max(tint[1], tint[2])) else 0
+            else
+                1;
+            result.transmission = std.math.clamp(weight * strength, 0, 1);
+            if (has_tint and strength > 0) result.thin_transmission_tint = .{
+                std.math.clamp(tint[0] / strength, 0, 1),
+                std.math.clamp(tint[1] / strength, 0, 1),
+                std.math.clamp(tint[2] / strength, 0, 1),
+                0,
+            };
+        }
+        if (pbrHasValue(m, c.UFBX_MATERIAL_PBR_SPECULAR_IOR)) {
+            const ior = pbrValue(m, c.UFBX_MATERIAL_PBR_SPECULAR_IOR)[0];
+            if (std.math.isFinite(ior) and ior >= 1) result.ior = ior;
         }
 
         // Metallic-roughness: G = roughness, B = metalness (glTF).

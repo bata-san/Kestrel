@@ -215,17 +215,19 @@ fn report(file: []const u8, scene: *const gltf.Scene, out_bytes: u64, threads: u
 }
 
 fn slot(scene: *const gltf.Scene, ref: gltf.TextureRef) []const u8 {
-    if (ref.texture == gltf.none) return "-";
-    return @tagName(scene.images[scene.textures[ref.texture].image].format);
+    if (ref.texture >= scene.textures.len) return "-";
+    const index = scene.textures[ref.texture].image;
+    if (index >= scene.images.len) return "-";
+    return @tagName(scene.images[index].format);
 }
 
 fn printMaterials(scene: *const gltf.Scene) void {
     for (scene.materials, 0..) |m, i| {
-        print("material {d:>3}  base {s:<5} mr {s:<5} normal {s:<5} occl {s:<5} emis {s:<5}  color ({d:.2}, {d:.2}, {d:.2}, {d:.2}) metal {d:.2} rough {d:.2} emissive ({d:.2}, {d:.2}, {d:.2}) x{d:.2} alpha {s} {d:.2}{s}\n", .{
+        print("material {d:>3}  base {s:<5} mr {s:<5} normal {s:<5} occl {s:<5} emis {s:<5}  color ({d:.2}, {d:.2}, {d:.2}, {d:.2}) metal {d:.2} rough {d:.2} emissive ({d:.2}, {d:.2}, {d:.2}) x{d:.2} alpha {s} {d:.2}{s} transmission {d:.3} ior {d:.3} thickness {d:.3}\n", .{
             i,                                                slot(scene, m.base_color), slot(scene, m.metallic_roughness), slot(scene, m.normal), slot(scene, m.occlusion), slot(scene, m.emissive),
             m.base_color_factor.x,                            m.base_color_factor.y,     m.base_color_factor.z,             m.base_color_factor.w, m.metallic_factor,        m.roughness_factor,
             m.emissive_factor.x,                              m.emissive_factor.y,       m.emissive_factor.z,               m.emissive_strength,   @tagName(m.alpha_mode),   m.alpha_cutoff,
-            if (m.double_sided != 0) " double-sided" else "",
+            if (m.double_sided != 0) " double-sided" else "", m.transmission,            m.ior,                             m.thickness,
         });
     }
 }

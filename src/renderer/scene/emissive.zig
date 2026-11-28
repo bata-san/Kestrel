@@ -349,7 +349,7 @@ pub fn buildSceneRt(
         const mask: u8 = switch (draw.alpha) {
             .solid => 0x01,
             .mask => 0x02,
-            .blend => 0x04,
+            .blend => if (source.surfaces[draw.material].thickness > 0 and source.surfaces[draw.material].transmission > 0) 0x04 else 0,
         };
         as_instances[inst_count] = .{
             .blas_index = blas_idx.?,
