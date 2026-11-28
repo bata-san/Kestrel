@@ -130,7 +130,7 @@ pub fn build(allocator: std.mem.Allocator, inputs: []const Input) ![]u8 {
         put(u64, entry, 16, data_cursor);
         put(u64, entry, 24, input.bytes.len);
         @memcpy(entry[32..64], &digest);
-        put(u32, entry, 64, @intFromEnum(input.kind));
+        put(u32, entry, 64, @backingInt(input.kind));
         put(u32, entry, 68, @intCast(name_cursor));
         put(u32, entry, 72, @intCast(input.name.len));
         @memcpy(bytes[header_size + name_cursor ..][0..input.name.len], input.name);

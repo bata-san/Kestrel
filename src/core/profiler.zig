@@ -39,7 +39,7 @@ pub inline fn zone(comptime name: [:0]const u8) Zone {
     return .{};
 }
 
-pub inline fn zoneAt(comptime name: [:0]const u8, comptime source: std.builtin.SourceLocation) Zone {
+pub inline fn zoneAt(comptime name: [:0]const u8, comptime source: std.lang.SourceLocation) Zone {
     if (tracy_enabled) {
         const Static = struct {
             const location: SourceLocation = .{ .name = name.ptr, .function = source.fn_name.ptr, .file = source.file.ptr, .line = source.line };

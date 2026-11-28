@@ -41,7 +41,7 @@ pub const Depth = extern struct {
 /// Debug-only name. Up to 31 bytes.
 pub const DebugName = extern struct {
     len: u8 = 0,
-    bytes: [31]u8 = [_]u8{0} ** 31,
+    bytes: [31]u8 = @splat(0),
 
     pub fn init(name: []const u8) DebugName {
         var out: DebugName = .{};

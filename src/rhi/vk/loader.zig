@@ -132,7 +132,7 @@ fn Pfn(comptime name: [:0]const u8) type {
 fn Dispatch(comptime functions: []const Function) type {
     var names: [functions.len][]const u8 = undefined;
     var types: [functions.len]type = undefined;
-    var attrs: [functions.len]std.builtin.Type.StructField.Attributes = @splat(.{});
+    var attrs: [functions.len]std.lang.Type.Struct.FieldAttributes = @splat(.{});
     for (functions, 0..) |function, index| {
         names[index] = function.name;
         const P = Pfn(function.name);

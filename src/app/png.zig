@@ -13,7 +13,7 @@ const Adler32 = struct {
     }
 
     fn final(self: Adler32) u32 {
-        return self.b << 16 | self.a;
+        return (self.b << 16) | self.a;
     }
 };
 

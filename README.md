@@ -2,7 +2,7 @@
 
 Zig 製の極限最適化 3D ゲームエンジンのプロジェクト。M0〜M2c（レンダーグラフのエイリアシング・履歴・非同期コンピュート）、モダン PBR パイプライン（GTAO / ベントノーマル / 3D ボクセル GI / Multi-Scattering PBR / TAA+CAS・FSR・DLAA・XeSS / AgX・Tony McMapface / PBR ブルーム）、および T17〜T22 基盤まで実装済み。
 
-- 言語: Zig 0.16.0 固定(C23 は連携と退路)
+- 言語: Zig 0.18.0-dev を `.zig-version` の版に固定(C23 は連携と退路)
 - 対応 GPU: GTX 10(動作保証・機能凍結)/ GTX 16 / RTX 20 以降 / RDNA2 以降 / Arc
 - 描画: Vulkan のみ。まずはアップスケール・フレーム生成に頼らずネイティブ解像度で高性能を目指し、DLSS / FSR / XeSS・フレーム生成は任意オプション(既定オフ)として対応
 - 目標(仮置き): RTX 4070 級で WQHD 120fps(挑戦)、GTX 1060 級で 1080p 60fps
@@ -46,6 +46,7 @@ Zig 製の極限最適化 3D ゲームエンジンのプロジェクト。M0〜M
 
 ## ビルドと実行
 
+- [Zig の公式配布ページ](https://ziglang.org/download/)から `.zig-version` と一致する開発版を用意し、`zig version` で確認する。最適化モードは `-Doptimize=debug|safe|fast|small` で指定する。
 - Vulkan SDK の `slangc` と `spirv-val` が必要。`VULKAN_SDK` を設定するか、未設定の場合は両ツールを `PATH` に置く。`zig build` でシェーダをコンパイル・検証してビルドし、`zig build test` で単体テストを実行する。
 - `zig build smoke` でヘッドレスの 600 フレームを実行し、フレーム中の確保を検査する。計測結果は `zig-out/metrics` に出力する。
 - `zig build run` でウィンドウを開く。Esc キーまたはウィンドウを閉じて終了する。`zig build run -- --frames 300 --metrics-out zig-out/metrics-window` で 300 フレームを計測する。
@@ -63,5 +64,5 @@ Zig 製の極限最適化 3D ゲームエンジンのプロジェクト。M0〜M
 
 ## 注意
 
-- 設計文書は 2026-11 時点の調査に基づく。Zig 0.16、Vulkan 拡張、各社ドライバの状況は変わるので、実装前に再確認する。
+- 設計文書は 2026-11 時点の調査に基づく。Zig の開発版、Vulkan 拡張、各社ドライバの状況は変わるので、実装前に再確認する。
 - 参考にした外部実装(SHaRC、RTXGI、NVIDIA Flow、各種 Nanite 系実装など)は、**ライセンスを確認してから**取り込むこと。基本はアルゴリズムを参考に自前実装する方針。

@@ -101,7 +101,7 @@ pub fn checkSpirv(bytes: []const u8) !void {
         if (count == 0 or count > bytes.len / 4 - index) return error.InvalidSpirv;
         if (instruction & 0xffff == 10) { // OpExtension
             const text = bytes[(index + 1) * 4 .. (index + count) * 4];
-            const end = std.mem.indexOfScalar(u8, text, 0) orelse return error.InvalidSpirv;
+            const end = std.mem.findScalar(u8, text, 0) orelse return error.InvalidSpirv;
             if (!std.mem.eql(u8, text[0..end], "SPV_KHR_non_semantic_info") and
                 !std.mem.eql(u8, text[0..end], "SPV_KHR_physical_storage_buffer"))
                 return error.UnexpectedSpirvExtension;

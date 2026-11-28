@@ -139,7 +139,7 @@ pub const Arena = extern struct {
 };
 
 test "arena commits on demand and keeps allocations at stable addresses" {
-    if (builtin.os.tag != .windows) {
+    if (builtin.target.os.tag != .windows) {
         try std.testing.expectError(error.UnsupportedPlatform, Arena.init(null));
         return;
     }
@@ -169,7 +169,7 @@ test "arena commits on demand and keeps allocations at stable addresses" {
 }
 
 test "arena aligns allocations and restores marks" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     const alignment = 2 * try vmem.allocationGranularity();
     var arena = try Arena.init(2 * alignment);
     defer arena.deinit() catch unreachable;
@@ -185,7 +185,7 @@ test "arena aligns allocations and restores marks" {
 }
 
 test "arena enforces the requested reservation size" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     const page = try vmem.pageSize();
     const limit = @max(page, Arena.commit_unit) + 1;
     var arena = try Arena.init(limit);
@@ -200,7 +200,7 @@ test "arena enforces the requested reservation size" {
 }
 
 test "arena allocator supports ArrayList and only resizes the tail" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     var arena = try Arena.init(Arena.commit_unit);
     defer arena.deinit() catch unreachable;
     const gpa = arena.allocator();

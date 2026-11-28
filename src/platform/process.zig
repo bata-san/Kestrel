@@ -106,7 +106,7 @@ fn prepareCommandLine(args: []const []const u8, buffer: *[32768]u16) ![:0]u16 {
     var bytes: [32768]u8 = undefined;
     var writer = std.Io.Writer.fixed(&bytes);
     for (args, 0..) |arg, index| {
-        if (std.mem.indexOfScalar(u8, arg, 0) != null) return error.InvalidChildArgument;
+        if (std.mem.findScalar(u8, arg, 0) != null) return error.InvalidChildArgument;
         if (index != 0) try writer.writeByte(' ');
         try writer.writeByte('"');
         var backslashes: usize = 0;

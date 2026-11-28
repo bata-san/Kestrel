@@ -291,7 +291,7 @@ const Loader = struct {
     fn readUri(self: *Loader, allocator: std.mem.Allocator, uri: []const u8) ![]const u8 {
         if (std.mem.startsWith(u8, uri, "data:")) return decodeDataUri(allocator, uri);
         const base = self.base_dir orelse return error.UnsupportedUri;
-        if (std.mem.indexOf(u8, uri, "://") != null or uri.len == 0 or uri[0] == '/' or uri[0] == '\\' or
+        if (std.mem.find(u8, uri, "://") != null or uri.len == 0 or uri[0] == '/' or uri[0] == '\\' or
             (uri.len >= 2 and uri[1] == ':')) return error.UnsupportedUri;
         const decoded = try percentDecode(allocator, uri);
         const path = try std.mem.concat(allocator, u8, &.{ base, "/", decoded });
@@ -357,7 +357,7 @@ const Loader = struct {
             report(.warn, .{ .event = .texcoord_set_unsupported, .set = ref.texcoord });
             ref.texcoord = 0;
         }
-        const slot = info.index * 3 + @intFromEnum(kind);
+        const slot = info.index * 3 + @backingInt(kind);
         if (self.texture_map[slot] == none) {
             const def = self.doc.textures[info.index];
             const source = def.source orelse {
@@ -369,7 +369,7 @@ const Loader = struct {
                 if (s >= self.doc.samplers.len) return error.InvalidTexture;
                 break :blk try convertSampler(self.doc.samplers[s]);
             } else .{};
-            const image_slot = source * 3 + @intFromEnum(kind);
+            const image_slot = source * 3 + @backingInt(kind);
             if (self.image_map[image_slot] == none) {
                 self.image_map[image_slot] = @intCast(self.image_keys.items.len);
                 try self.image_keys.append(self.sa(), .{ .source = source, .kind = kind });
@@ -407,7 +407,7 @@ const Loader = struct {
 
     fn loadPrimitive(self: *Loader, prim: schema.Primitive) !void {
         const ta = self.temp.allocator();
-        const mode: geometry.Mode = @enumFromInt(prim.mode);
+        const mode: geometry.Mode = @fromBackingInt(@intCast(prim.mode));
         switch (mode) {
             .triangles, .triangle_strip, .triangle_fan => {},
             .points, .lines, .line_loop, .line_strip => {
@@ -548,7 +548,7 @@ const Loader = struct {
     fn readAttribute(self: *Loader, allocator: std.mem.Allocator, index: u32, n: usize, comps: []const u32) ![]f32 {
         const d = try accessor.read(f32, self.ctx, allocator, index);
         if (d.count != n) return error.InvalidPrimitive;
-        if (std.mem.indexOfScalar(u32, comps, d.components) == null) return error.InvalidPrimitive;
+        if (std.mem.findScalar(u32, comps, d.components) == null) return error.InvalidPrimitive;
         return d.values;
     }
 
@@ -760,7 +760,7 @@ fn lap(stage: *time.Ticks) u64 {
 }
 
 fn versionSupported(version: []const u8) bool {
-    const dot = std.mem.indexOfScalar(u8, version, '.') orelse return false;
+    const dot = std.mem.findScalar(u8, version, '.') orelse return false;
     const major = std.fmt.parseUnsigned(u32, version[0..dot], 10) catch return false;
     const minor = std.fmt.parseUnsigned(u32, version[dot + 1 ..], 10) catch return false;
     _ = minor;
@@ -839,7 +839,7 @@ fn convertWrap(w: u32) !types.Wrap {
 }
 
 fn decodeDataUri(allocator: std.mem.Allocator, uri: []const u8) ![]u8 {
-    const comma = std.mem.indexOfScalar(u8, uri, ',') orelse return error.InvalidDataUri;
+    const comma = std.mem.findScalar(u8, uri, ',') orelse return error.InvalidDataUri;
     const header = uri[5..comma];
     if (!std.mem.endsWith(u8, header, ";base64")) return error.UnsupportedUri;
     const payload = uri[comma + 1 ..];

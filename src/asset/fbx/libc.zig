@@ -92,7 +92,7 @@ export fn ufbx_memset(dst: ?*anyopaque, ch: c_int, count: usize) ?*anyopaque {
 export fn ufbx_memchr(ptr: ?*const anyopaque, value: c_int, count: usize) ?*const anyopaque {
     if (count == 0) return null;
     const bytes = @as([*]const u8, @ptrCast(ptr.?))[0..count];
-    const index = std.mem.indexOfScalar(u8, bytes, @truncate(@as(c_uint, @bitCast(value)))) orelse return null;
+    const index = std.mem.findScalar(u8, bytes, @truncate(@as(c_uint, @bitCast(value)))) orelse return null;
     return bytes.ptr + index;
 }
 export fn ufbx_memcmp(a: ?*const anyopaque, b: ?*const anyopaque, count: usize) c_int {

@@ -75,7 +75,7 @@ pub fn forEachEntry(path: []const u8, ctx: anytype, comptime func: fn (@TypeOf(c
     defer _ = FindClose(find);
     var name_buffer: [260 * 3]u8 = undefined;
     while (true) {
-        const name_len = std.mem.indexOfScalar(u16, &data.name, 0) orelse data.name.len;
+        const name_len = std.mem.findScalar(u16, &data.name, 0) orelse data.name.len;
         const wide = data.name[0..name_len];
         const is_dot = (name_len == 1 and wide[0] == '.') or (name_len == 2 and wide[0] == '.' and wide[1] == '.');
         if (!is_dot) {
@@ -159,7 +159,7 @@ pub const Directory = struct {
 };
 
 pub fn resolvePath(path: []const u8, buffer: *[path_capacity]u16) ![:0]u16 {
-    if (path.len == 0 or std.mem.indexOfScalar(u8, path, 0) != null) return error.InvalidPath;
+    if (path.len == 0 or std.mem.findScalar(u8, path, 0) != null) return error.InvalidPath;
     var wide: [path_capacity]u16 = undefined;
     const len = try std.unicode.calcWtf16LeLen(path);
     if (len >= wide.len) return error.PathTooLong;
@@ -174,7 +174,7 @@ pub fn resolvePath(path: []const u8, buffer: *[path_capacity]u16) ![:0]u16 {
 fn ensureDirectory(path: [:0]u16) error{DirectoryCreateFailed}!void {
     var end = path.len;
     while (!try makeDirectory(path[0..end :0])) {
-        const separator = std.mem.lastIndexOfScalar(u16, path[0..end], '\\') orelse return error.DirectoryCreateFailed;
+        const separator = std.mem.findScalarLast(u16, path[0..end], '\\') orelse return error.DirectoryCreateFailed;
         if (end != path.len) path[end] = '\\';
         end = separator;
         if (end <= 2) return error.DirectoryCreateFailed;
@@ -182,7 +182,7 @@ fn ensureDirectory(path: [:0]u16) error{DirectoryCreateFailed}!void {
     }
     while (end < path.len) {
         path[end] = '\\';
-        end += 1 + (std.mem.indexOfScalar(u16, path[end + 1 ..], '\\') orelse path.len - end - 1);
+        end += 1 + (std.mem.findScalar(u16, path[end + 1 ..], '\\') orelse (path.len - end - 1));
         const saved = path[end];
         path[end] = 0;
         const ready = try makeDirectory(path[0..end :0]);
@@ -208,7 +208,7 @@ pub const File = struct {
     pub fn create(path: []const u8) !File {
         var buffer: [path_capacity]u16 = undefined;
         const full = try resolvePath(path, &buffer);
-        const separator = std.mem.lastIndexOfScalar(u16, full, '\\') orelse return error.InvalidPath;
+        const separator = std.mem.findScalarLast(u16, full, '\\') orelse return error.InvalidPath;
         if (separator + 1 == full.len) return error.InvalidPath;
         // A drive root already exists. For other parents, reuse the directory creation path.
         if (separator != 2 or full[1] != ':') {

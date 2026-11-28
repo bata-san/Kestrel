@@ -151,7 +151,7 @@ test "names are searchable" {
 }
 
 test "parallel transform update matches the sequential one" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     var arena = try core.memory.Arena.init(16 * 1024 * 1024);
     defer arena.deinit() catch unreachable;
     const sched = try core.jobs.Scheduler.init(&arena, .{ .worker_count = 3, .pin_to_p_cores = false });

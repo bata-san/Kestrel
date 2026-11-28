@@ -33,7 +33,7 @@ pub fn add(b: *std.Build, engine: *std.Build.Module) void {
     const root = "src/platform/third_party/recastnavigation";
     const module = b.createModule(.{
         .target = engine.resolved_target.?,
-        .optimize = .ReleaseFast,
+        .optimize = .fast,
         .link_libc = true,
         .link_libcpp = true,
         .sanitize_c = .off,

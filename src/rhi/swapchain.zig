@@ -100,7 +100,7 @@ pub fn init(instance: Instance, physical: vk.VkPhysicalDevice, surface: vk.VkSur
     var available: [context.frames_in_flight]objects.Semaphore = undefined;
     for (&available, 0..) |*semaphore, index| {
         var name: [64]u8 = undefined;
-        semaphore.* = try objects.createBinarySemaphore(try std.fmt.bufPrintZ(&name, "Acquire semaphore {d}", .{index}));
+        semaphore.* = try objects.createBinarySemaphore(try std.mem.printSentinel(&name, "Acquire semaphore {d}", .{index}, 0));
     }
     current = .{ .surface = surface, .physical = physical, .dispatch = instance.dispatch, .format = format, .available = available };
 }
@@ -108,7 +108,7 @@ pub fn init(instance: Instance, physical: vk.VkPhysicalDevice, surface: vk.VkSur
 fn chooseFormat(formats: []const vk.VkSurfaceFormatKHR) !vk.VkSurfaceFormatKHR {
     for ([_]objects.Format{ .bgra8_srgb, .rgba8_srgb, .bgra8_unorm, .rgba8_unorm }) |preferred| {
         for (formats) |format| {
-            if (format.colorSpace == vk.VK_COLOR_SPACE_SRGB_NONLINEAR_KHR and format.format == @intFromEnum(preferred)) return format;
+            if (format.colorSpace == vk.VK_COLOR_SPACE_SRGB_NONLINEAR_KHR and format.format == @backingInt(preferred)) return format;
         }
     }
     return error.NoSupportedSurfaceFormat;
@@ -116,7 +116,7 @@ fn chooseFormat(formats: []const vk.VkSurfaceFormatKHR) !vk.VkSurfaceFormatKHR {
 
 pub fn colorFormat() !objects.Format {
     const state = current orelse return error.NoWindowSurface;
-    return @enumFromInt(state.format.format);
+    return @fromBackingInt(@intCast(state.format.format));
 }
 
 /// Called at structural changes, before opening the frame or acquiring an image.
@@ -167,7 +167,7 @@ pub fn configure(size: commands.Extent2D, mode: PresentMode) !?commands.Extent2D
     };
     const mark = generation.arena.mark();
     const modes = try loader.enumerate(vk.VkPresentModeKHR, &generation.arena, "vkGetPhysicalDeviceSurfacePresentModesKHR", state.dispatch.vkGetPhysicalDeviceSurfacePresentModesKHR.?, .{ state.physical, state.surface });
-    const selected: PresentMode = if (std.mem.indexOfScalar(vk.VkPresentModeKHR, modes, @intFromEnum(mode)) != null) mode else .fifo;
+    const selected: PresentMode = if (std.mem.findScalar(vk.VkPresentModeKHR, modes, @backingInt(mode)) != null) mode else .fifo;
     generation.arena.resetTo(mark);
 
     const old = state.active;
@@ -183,7 +183,7 @@ pub fn configure(size: commands.Extent2D, mode: PresentMode) !?commands.Extent2D
         .imageSharingMode = vk.VK_SHARING_MODE_EXCLUSIVE,
         .preTransform = caps.currentTransform,
         .compositeAlpha = composite,
-        .presentMode = @intFromEnum(selected),
+        .presentMode = @backingInt(selected),
         .clipped = vk.VK_TRUE,
         .oldSwapchain = if (old) |previous| previous.handle else null,
     };
@@ -207,16 +207,16 @@ pub fn configure(size: commands.Extent2D, mode: PresentMode) !?commands.Extent2D
     @memset(generation.images, .{});
     for (images, generation.images, 0..) |image, *slot, index| {
         var name: [64]u8 = undefined;
-        const image_name = try std.fmt.bufPrintZ(&name, "Swapchain color {d}", .{index});
+        const image_name = try std.mem.printSentinel(&name, "Swapchain color {d}", .{index}, 0);
         slot.image.texture = try objects.borrowSwapchainTexture(image, .{
             .width = extent.width,
             .height = extent.height,
-            .format = @enumFromInt(state.format.format),
+            .format = @fromBackingInt(@intCast(state.format.format)),
             .usage = usage,
             .name = image_name,
         });
         slot.image.view = try objects.createTextureView(.{ .texture = slot.image.texture, .name = image_name });
-        slot.finished = try objects.createBinarySemaphore(try std.fmt.bufPrintZ(&name, "Present semaphore {d}", .{index}));
+        slot.finished = try objects.createBinarySemaphore(try std.mem.printSentinel(&name, "Present semaphore {d}", .{index}, 0));
     }
     state.active = generation;
     state.client_extent = size;
@@ -228,7 +228,7 @@ pub fn configure(size: commands.Extent2D, mode: PresentMode) !?commands.Extent2D
         .width = extent.width,
         .height = extent.height,
         .images = images.len,
-        .format = @as(objects.Format, @enumFromInt(state.format.format)),
+        .format = @as(objects.Format, @fromBackingInt(@intCast(state.format.format))),
         .requested_mode = mode,
         .present_mode = selected,
     });

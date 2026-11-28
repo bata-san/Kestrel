@@ -49,7 +49,7 @@ const SkyKey = struct { sun: math.Vec3, altitude: f32 };
 const AerialKey = struct { sun: math.Vec3, camera: data.Camera, aspect: f32 };
 
 pub const State = struct {
-    buffers: [@typeInfo(Table).@"enum".fields.len]rhi.Buffer = @splat(.none),
+    buffers: [@typeInfo(Table).@"enum".field_names.len]rhi.Buffer = @splat(.none),
     transmittance_ready: bool = false,
     scattering_ready: bool = false,
     sky_key: ?SkyKey = null,
@@ -63,7 +63,7 @@ pub const State = struct {
         var state: State = .{};
         errdefer state.retire();
         inline for (comptime std.meta.tags(Table)) |table|
-            state.buffers[@intFromEnum(table)] = try rhi.createBuffer(desc(table));
+            state.buffers[@backingInt(table)] = try rhi.createBuffer(desc(table));
         return state;
     }
 
@@ -97,7 +97,7 @@ pub const State = struct {
         };
         var resources: Resources = undefined;
         inline for (comptime std.meta.tags(Table)) |table|
-            @field(resources, @tagName(table)) = try builder.import(.{ .buffer = desc(table) }, .{ .buffer = self.buffers[@intFromEnum(table)] }, initial);
+            @field(resources, @tagName(table)) = try builder.import(.{ .buffer = desc(table) }, .{ .buffer = self.buffers[@backingInt(table)] }, initial);
 
         const params: Params = .{ .state = self, .sun = sunDirection(view), .view = view, .extent = extent };
         try addUpdate(builder, "Transmittance LUT", .{ .transmittance = resources.transmittance.bind(.compute_storage_write) }, params, handles.get("transmittance"), .transmittance);
@@ -182,8 +182,8 @@ fn addUpdate(builder: *rg.Builder, name: [:0]const u8, bindings: anytype, params
                 .aerial => same(state.aerial_key, aerial_key),
             }) return;
             var push: gpu.AtmospherePush = .{ .sun = data.xyz(p.sun), .altitude = if (stage == .ibl_sky) 0.002 else height };
-            inline for (@typeInfo(Bindings).@"struct".fields) |field|
-                @field(push, field.name).value = try rhi.bufferDeviceAddress(ctx.buffer(comptime std.meta.stringToEnum(std.meta.FieldEnum(Bindings), field.name).?, 0));
+            inline for (@typeInfo(Bindings).@"struct".field_names) |field|
+                @field(push, field).value = try rhi.bufferDeviceAddress(ctx.buffer(comptime std.meta.stringToEnum(std.meta.FieldEnum(Bindings), field).?, 0));
             const groups = switch (stage) {
                 .transmittance => .{ 32, 8, 1 },
                 .scattering => .{ 4, 4, 1 },
@@ -220,8 +220,8 @@ fn recordFrame(ctx: rg.Context(FrameBindings), p: Params) anyerror!void {
     const camera = p.view.camera;
     const split = shadows.cascades(camera, p.aspect(), p.sun, p.view.shadow_distance);
     const constants: gpu.LightingFrame = .{
-        .environment = .{ .value = try rhi.bufferDeviceAddress(p.state.buffers[@intFromEnum(Table.environment)]) },
-        .aerial = .{ .value = try rhi.bufferDeviceAddress(p.state.buffers[@intFromEnum(Table.aerial)]) },
+        .environment = .{ .value = try rhi.bufferDeviceAddress(p.state.buffers[@backingInt(Table.environment)]) },
+        .aerial = .{ .value = try rhi.bufferDeviceAddress(p.state.buffers[@backingInt(Table.aerial)]) },
         .inverse_vp = .from((camera.viewProjection(p.aspect()).inverse() orelse return error.InvalidCameraProjection).m),
         .shadow0 = .from(split[0].matrix.m),
         .shadow1 = .from(split[1].matrix.m),
@@ -267,7 +267,7 @@ fn recordSky(ctx: rg.Context(SkyBindings), draw: SkyDraw) anyerror!void {
         .sky = .{ .value = try rhi.bufferDeviceAddress(ctx.buffer(.sky, 0)) },
         .sun = data.xyz(sunDirection(draw.view)),
         .altitude = altitude(draw.view.camera),
-        .debug_view = @intFromEnum(draw.view.debug_view),
+        .debug_view = @backingInt(draw.view.debug_view),
     };
     try rhi.beginRenderingWithDepth(ctx.cmd, draw.extent, .{ .view = ctx.image(.color, 0).view, .layout = .color_attachment }, .{ .view = ctx.image(.depth, 0).view, .load = true });
     try rhi.bindGraphicsPipeline(ctx.cmd, draw.pipeline);
@@ -295,8 +295,8 @@ pub fn verify(self: *const State, pipeline: rhi.Pipeline) !void {
     const readback = try rhi.createBuffer(sample_desc);
     defer rhi.destroyBuffer(readback) catch {};
     var graph: rg.Graph = .{};
-    const lut = try graph.builder.import(.{ .buffer = desc(.transmittance) }, .{ .buffer = self.buffers[@intFromEnum(Table.transmittance)] }, .after(.compute_storage_write));
-    const sky = try graph.builder.import(.{ .buffer = desc(.sky_view) }, .{ .buffer = self.buffers[@intFromEnum(Table.sky_view)] }, .after(.compute_storage_write));
+    const lut = try graph.builder.import(.{ .buffer = desc(.transmittance) }, .{ .buffer = self.buffers[@backingInt(Table.transmittance)] }, .after(.compute_storage_write));
+    const sky = try graph.builder.import(.{ .buffer = desc(.sky_view) }, .{ .buffer = self.buffers[@backingInt(Table.sky_view)] }, .after(.compute_storage_write));
     const samples = try graph.builder.import(.{ .buffer = sample_desc }, .{ .buffer = readback }, .{});
     try graph.builder.addPass("Probe atmosphere LUT", ProbeBindings{
         .lut = lut.bind(.compute_storage_read),

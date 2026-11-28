@@ -84,12 +84,12 @@ pub const Caps = extern struct {
 
     pub fn jsonStringify(self: Caps, json: anytype) !void {
         try json.beginObject();
-        inline for (@typeInfo(Caps).@"struct".fields) |field| {
-            try json.objectField(field.name);
-            if (comptime std.mem.eql(u8, field.name, "device_name")) {
+        inline for (@typeInfo(Caps).@"struct".field_names) |field| {
+            try json.objectField(field);
+            if (comptime std.mem.eql(u8, field, "device_name")) {
                 try json.write(std.mem.sliceTo(&self.device_name, 0));
             } else {
-                try json.write(@field(self, field.name));
+                try json.write(@field(self, field));
             }
         }
         try json.endObject();
@@ -255,8 +255,8 @@ fn query(dispatch: loader.Instance.Type, handle: vk.VkPhysicalDevice, surface: v
         .queues = try queryQueues(dispatch, handle, surface, scratch),
         .subgroup_size = subgroup.subgroupSize,
     };
-    inline for (@typeInfo(DescriptorLimits).@"struct".fields) |field| {
-        @field(caps.update_after_bind, field.name) = @field(indexing, field.name);
+    inline for (@typeInfo(DescriptorLimits).@"struct".field_names) |field| {
+        @field(caps.update_after_bind, field) = @field(indexing, field);
     }
     inline for (required_12) |field| {
         @field(caps, field[1]) = @field(features_12, field[0]) != 0;

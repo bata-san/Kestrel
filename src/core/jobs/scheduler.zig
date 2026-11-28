@@ -15,7 +15,7 @@ pub const JobFn = *const fn (data: *anyopaque) void;
 /// Value-typed job descriptor with up to 64 bytes of inline payload (16-byte aligned).
 pub const JobDesc = struct {
     func: JobFn,
-    data: [max_inline_bytes]u8 align(16) = [_]u8{0} ** max_inline_bytes,
+    data: [max_inline_bytes]u8 align(16) = @splat(0),
 
     /// Construct a typed job descriptor storing `payload` inline.
     pub fn init(comptime T: type, comptime func: fn (*T) void, payload: T) JobDesc {
@@ -494,7 +494,7 @@ pub const Scheduler = struct {
         const self = worker.scheduler;
         if (profiler.tracy_enabled) {
             var name: [40]u8 = undefined;
-            const text = std.fmt.bufPrintZ(&name, "Kestrel worker {d}", .{worker.index}) catch unreachable;
+            const text = std.mem.printSentinel(&name, "Kestrel worker {d}", .{worker.index}, 0) catch unreachable;
             profiler.threadName(text);
         }
 
@@ -543,7 +543,7 @@ pub const Scheduler = struct {
 };
 
 test "dependency counter: parent waits for 1000 children" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     const testing = std.testing;
 
     var arena = try Arena.init(8 * 1024 * 1024);
@@ -581,7 +581,7 @@ test "dependency counter: parent waits for 1000 children" {
 }
 
 test "dependency counter: nested children spawning grandchildren" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     const testing = std.testing;
 
     var arena = try Arena.init(8 * 1024 * 1024);
@@ -635,7 +635,7 @@ test "dependency counter: nested children spawning grandchildren" {
 }
 
 test "parallelFor matches sequential computation" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     const testing = std.testing;
 
     var arena = try Arena.init(8 * 1024 * 1024);
@@ -677,7 +677,7 @@ test "parallelFor matches sequential computation" {
 }
 
 test "zero heap allocations during job execution" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     const testing = std.testing;
 
     var arena = try Arena.init(8 * 1024 * 1024);
@@ -691,7 +691,7 @@ test "zero heap allocations during job execution" {
     const before_alloc_count = counting.allocationCount();
 
     const n: usize = 4096;
-    var values: [n]u32 = [_]u32{0} ** n;
+    var values: [n]u32 = @splat(0);
 
     const Ctx = struct {
         values: []u32,

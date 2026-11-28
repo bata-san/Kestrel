@@ -176,8 +176,8 @@ pub const Desc = union(Kind) {
     // Compare descriptor fields individually through a canonical key with no pointer or padding bytes.
     fn key(self: Desc) [8]u64 {
         return switch (self) {
-            .image => |d| .{ 1, d.width, d.height, d.depth, d.layers, d.mip_count, @as(u32, @bitCast(d.usage)), @as(u64, @intFromEnum(d.format)) | (@as(u64, @intFromEnum(d.kind)) << 32) | (@as(u64, @intFromBool(d.cube_compatible)) << 63) },
-            .buffer => |d| .{ 2, d.size, @as(u32, @bitCast(d.usage)), @intFromEnum(d.memory), @intFromBool(d.device_address), 0, 0, 0 },
+            .image => |d| .{ 1, d.width, d.height, d.depth, d.layers, d.mip_count, @as(u32, @bitCast(d.usage)), @as(u64, @backingInt(d.format)) | (@as(u64, @backingInt(d.kind)) << 32) | (@as(u64, @intFromBool(d.cube_compatible)) << 63) },
+            .buffer => |d| .{ 2, d.size, @as(u32, @bitCast(d.usage)), @backingInt(d.memory), @intFromBool(d.device_address), 0, 0, 0 },
         };
     }
 };
@@ -191,7 +191,7 @@ pub const Image = struct {
 
 pub const Physical = union(Kind) { image: Image, buffer: rhi.Buffer };
 
-pub const Resource = packed struct(u32) {
+pub const Resource = bitpack struct(u32) {
     index: u16,
     generation: u16,
 
@@ -404,9 +404,10 @@ pub const Builder = struct {
         };
         comptime if (@sizeOf(Invocation) > @sizeOf(Payload)) @compileError("Graph pass payload exceeds fixed capacity");
         var pass: Pass = .{ .name = name, .record = Invocation.call, .queue = queue };
-        inline for (@typeInfo(Bindings).@"struct".fields) |field| {
-            const value = @field(bindings, field.name);
-            if (@typeInfo(field.type) == .array) {
+        const info = @typeInfo(Bindings).@"struct";
+        inline for (info.field_names, info.field_types) |field_name, field_type| {
+            const value = @field(bindings, field_name);
+            if (@typeInfo(field_type) == .array) {
                 for (value) |ref| try self.declare(&pass, ref);
             } else try self.declare(&pass, value);
         }
@@ -806,7 +807,7 @@ const Plan = struct {
         var compute_started = false;
         for (self.order[0..self.count]) |p| {
             const queue = self.queue[p];
-            const q = @intFromEnum(queue);
+            const q = @backingInt(queue);
             var need: i16 = -1;
             var sources = self.dependencies[p];
             while (sources != 0) {
@@ -832,8 +833,8 @@ const Plan = struct {
                 open[q] = unused;
             }
         }
-        const g = @intFromEnum(Queue.graphics);
-        const c = @intFromEnum(Queue.compute);
+        const g = @backingInt(Queue.graphics);
+        const c = @backingInt(Queue.compute);
         if (open[c] != unused) self.close(open[c]);
         // The caller's batch waits for all compute work, so its signal completes the frame.
         const last: i16 = @as(i16, ordinals[c]) - 1;
@@ -865,8 +866,8 @@ const Plan = struct {
     fn newBatch(self: *Plan, queue: Queue, ordinals: *[2]Index, wait: Index) !Index {
         if (self.batch_count == max_batches) return error.ScheduleOverBudget;
         const index = self.batch_count;
-        self.batches[index] = .{ .queue = queue, .ordinal = ordinals[@intFromEnum(queue)], .wait = wait };
-        ordinals[@intFromEnum(queue)] += 1;
+        self.batches[index] = .{ .queue = queue, .ordinal = ordinals[@backingInt(queue)], .wait = wait };
+        ordinals[@backingInt(queue)] += 1;
         self.batch_count += 1;
         return index;
     }
@@ -1221,7 +1222,7 @@ const Signature = struct {
             hash.update(name);
             hash.update(&.{0});
             hash.update(std.mem.asBytes(&key));
-            hash.update(&.{ @intFromEnum(resource.role), @intFromBool(resource.output) });
+            hash.update(&.{ @backingInt(resource.role), @intFromBool(resource.output) });
         }
         for (builder.passes[0..builder.pass_count], 0..) |*pass, i| {
             signature.passes[i] = .{ .name = pass.name, .record = pass.record, .uses = pass.uses, .count = pass.count, .queue = pass.queue };
@@ -1229,7 +1230,7 @@ const Signature = struct {
             hash.update(&.{0});
             const address = @intFromPtr(pass.record);
             hash.update(std.mem.asBytes(&address));
-            hash.update(&.{ pass.count, @intFromEnum(pass.queue) });
+            hash.update(&.{ pass.count, @backingInt(pass.queue) });
             hash.update(std.mem.sliceAsBytes(pass.uses[0..pass.count]));
         }
         signature.hash = hash.final();
@@ -1491,17 +1492,17 @@ pub const Graph = struct {
             const batch = &plan.batches[b];
             var wait: [1]rhi.SubmitWait = undefined;
             const count: usize = @intFromBool(commands[b].bits != rhi.CommandBuffer.none.bits);
-            values[@intFromEnum(batch.queue)][batch.ordinal] = try rhi.submit(batch.queue.native(), commands[b..][0..count], waitFor(batch, &values, &wait));
+            values[@backingInt(batch.queue)][batch.ordinal] = try rhi.submit(batch.queue.native(), commands[b..][0..count], waitFor(batch, &values, &wait));
         }
         if (caller.wait != unused)
-            try rhi.setCommandDependency(cmd, .compute, values[@intFromEnum(Queue.compute)][caller.wait]);
+            try rhi.setCommandDependency(cmd, .compute, values[@backingInt(Queue.compute)][caller.wait]);
         self.recorded_paranoid = self.paranoid;
     }
 
     fn waitFor(batch: *const Batch, values: *const [2][max_batches]u64, storage: *[1]rhi.SubmitWait) []const rhi.SubmitWait {
         if (batch.wait == unused) return &.{};
         const source: Queue = if (batch.queue == .graphics) .compute else .graphics;
-        storage[0] = .{ .queue = source.native(), .value = values[@intFromEnum(source)][batch.wait] };
+        storage[0] = .{ .queue = source.native(), .value = values[@backingInt(source)][batch.wait] };
         return storage;
     }
 
@@ -1558,7 +1559,7 @@ pub const Graph = struct {
             var dst = barrier.after.scope;
             var ownership: rhi.Ownership = .{};
             if (barrier.transfer != .none) {
-                ownership = .{ .source = families[@intFromEnum(barrier.source)], .destination = families[@intFromEnum(barrier.destination)] };
+                ownership = .{ .source = families[@backingInt(barrier.source)], .destination = families[@backingInt(barrier.destination)] };
                 if (barrier.transfer == .release) dst = .{} else src = .{};
             }
             switch (physical[id]) {
@@ -1639,7 +1640,7 @@ pub const Graph = struct {
             try json.write(.{
                 .id = p,
                 .name = pass.name,
-                .order = std.mem.indexOfScalar(Index, self.plan.order[0..self.plan.count], p),
+                .order = std.mem.findScalar(Index, self.plan.order[0..self.plan.count], p),
                 .requested_queue = pass.queue,
                 .queue = self.plan.queue[p],
                 .batch = if (batch == unused) null else @as(?Index, batch),

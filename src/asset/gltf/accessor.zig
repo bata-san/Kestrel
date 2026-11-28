@@ -151,7 +151,7 @@ pub fn read(comptime T: type, ctx: Context, allocator: std.mem.Allocator, index:
     const acc = ctx.doc.accessors[index];
     const element = ElementType.parse(acc.type) orelse return error.InvalidAccessor;
     if (element.columns != 1) return error.InvalidAccessor;
-    const ct: ComponentType = @enumFromInt(acc.componentType);
+    const ct: ComponentType = @fromBackingInt(@intCast(acc.componentType));
     const component_size = ct.size() orelse return error.InvalidAccessor;
     if (acc.normalized and (ct == .f32 or ct == .u32)) return error.InvalidAccessor;
     if (T == u32) {
@@ -181,7 +181,7 @@ pub fn read(comptime T: type, ctx: Context, allocator: std.mem.Allocator, index:
 
     if (acc.sparse) |sparse| {
         if (sparse.count == 0 or sparse.count > acc.count) return error.InvalidAccessor;
-        const index_ct: ComponentType = @enumFromInt(sparse.indices.componentType);
+        const index_ct: ComponentType = @fromBackingInt(@intCast(sparse.indices.componentType));
         if (index_ct != .u8 and index_ct != .u16 and index_ct != .u32) return error.InvalidAccessor;
         const index_span = try resolveView(ctx, sparse.indices.bufferView, sparse.indices.byteOffset, sparse.count, index_ct.size().?, false);
         const value_span = try resolveView(ctx, sparse.values.bufferView, sparse.values.byteOffset, sparse.count, element_size, false);

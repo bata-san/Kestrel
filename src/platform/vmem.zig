@@ -25,7 +25,7 @@ extern "kernel32" fn VirtualAlloc(address: ?[*]u8, size: usize, allocation_type:
 extern "kernel32" fn VirtualFree(address: [*]u8, size: usize, free_type: u32) callconv(.winapi) i32;
 
 fn systemInfo() error{UnsupportedPlatform}!SystemInfo {
-    if (builtin.os.tag != .windows) return error.UnsupportedPlatform;
+    if (builtin.target.os.tag != .windows) return error.UnsupportedPlatform;
     var info: SystemInfo = undefined;
     GetSystemInfo(&info);
     return info;
@@ -40,32 +40,32 @@ pub fn allocationGranularity() error{UnsupportedPlatform}!usize {
 }
 
 pub fn reserve(size: usize) error{ UnsupportedPlatform, OutOfMemory }![*]u8 {
-    if (builtin.os.tag != .windows) return error.UnsupportedPlatform;
+    if (builtin.target.os.tag != .windows) return error.UnsupportedPlatform;
     return VirtualAlloc(null, size, mem_reserve, page_noaccess) orelse error.OutOfMemory;
 }
 
 /// Make the pages covering a range within a reservation readable and writable.
 pub fn commit(ptr: [*]u8, size: usize) error{ UnsupportedPlatform, OutOfMemory }!void {
-    if (builtin.os.tag != .windows) return error.UnsupportedPlatform;
+    if (builtin.target.os.tag != .windows) return error.UnsupportedPlatform;
     _ = VirtualAlloc(ptr, size, mem_commit, page_readwrite) orelse return error.OutOfMemory;
 }
 
 /// Discard the pages covering a range while keeping their addresses reserved.
 pub fn decommit(ptr: [*]u8, size: usize) error{ UnsupportedPlatform, DecommitFailed }!void {
-    if (builtin.os.tag != .windows) return error.UnsupportedPlatform;
+    if (builtin.target.os.tag != .windows) return error.UnsupportedPlatform;
     if (size == 0) return;
     if (VirtualFree(ptr, size, mem_decommit) == 0) return error.DecommitFailed;
 }
 
 /// Release the whole reservation. ptr must be the original base address.
 pub fn release(ptr: [*]u8) error{ UnsupportedPlatform, ReleaseFailed }!void {
-    if (builtin.os.tag != .windows) return error.UnsupportedPlatform;
+    if (builtin.target.os.tag != .windows) return error.UnsupportedPlatform;
     if (VirtualFree(ptr, 0, mem_release) == 0) return error.ReleaseFailed;
 }
 
 test "virtual memory reserve, commit, decommit, and release" {
     const testing = @import("std").testing;
-    if (builtin.os.tag != .windows) {
+    if (builtin.target.os.tag != .windows) {
         var byte: u8 = 0;
         const ptr: [*]u8 = @ptrCast(&byte);
         try testing.expectError(error.UnsupportedPlatform, pageSize());

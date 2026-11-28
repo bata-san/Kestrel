@@ -14,7 +14,12 @@ pub const Summary = struct {
     max_ms: f64 = 0,
     max_allocations_per_frame: u64,
     total_frame_allocations: u64,
-    build_mode: []const u8 = @tagName(builtin.mode),
+    build_mode: []const u8 = switch (builtin.optimize) {
+        .debug => "Debug",
+        .safe => "ReleaseSafe",
+        .fast => "ReleaseFast",
+        .small => "ReleaseSmall",
+    },
     headless: bool,
 };
 
@@ -102,13 +107,13 @@ pub const Metrics = extern struct {
         var writer = std.Io.Writer.fixed(&buffer);
         var json: std.json.Stringify = .{ .writer = &writer, .options = .{ .whitespace = .indent_2 } };
         try json.beginObject();
-        inline for (@typeInfo(Summary).@"struct".fields) |field| {
-            try json.objectField(field.name);
-            try json.write(@field(summary, field.name));
+        inline for (@typeInfo(Summary).@"struct".field_names) |field| {
+            try json.objectField(field);
+            try json.write(@field(summary, field));
         }
-        inline for (@typeInfo(@TypeOf(extra)).@"struct".fields) |field| {
-            try json.objectField(field.name);
-            try json.write(@field(extra, field.name));
+        inline for (@typeInfo(@TypeOf(extra)).@"struct".field_names) |field| {
+            try json.objectField(field);
+            try json.write(@field(extra, field));
         }
         if (transient_memory) |memory| {
             try json.objectField("rendergraph_memory");

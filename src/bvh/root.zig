@@ -265,7 +265,7 @@ pub const Tree = struct {
         var frontier: [8]u32 = undefined;
         frontier[0] = binary_root;
         var n: usize = 1;
-        while (n < @intFromEnum(self.width)) {
+        while (n < @backingInt(self.width)) {
             var selected: ?usize = null;
             var best: f64 = -1;
             for (frontier[0..n], 0..) |index, slot| {

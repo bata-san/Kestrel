@@ -1,4 +1,4 @@
-//! `zig build bench-ecs -Doptimize=ReleaseFast`
+//! `zig build bench-ecs -Doptimize=fast`
 //! LocalTransform -> WorldTransform update for 100k scene nodes in three
 //! hierarchy levels, sequential and on the job system.
 
@@ -114,7 +114,7 @@ pub fn main() !void {
     var seen_len: usize = 0;
     std.mem.sort(u32, &configs, {}, std.sort.asc(u32));
     for (configs) |workers| {
-        if (std.mem.indexOfScalar(u32, seen[0..seen_len], workers) != null) continue;
+        if (std.mem.findScalar(u32, seen[0..seen_len], workers) != null) continue;
         seen[seen_len] = workers;
         seen_len += 1;
         if (workers + 1 > topo.logical_cores) continue;

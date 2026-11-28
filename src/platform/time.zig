@@ -97,7 +97,7 @@ fn waitOnTimer(timer: Handle, ticks: Ticks, hz: u64) bool {
 }
 
 test "QPC is monotonic and converts elapsed ticks" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     initSleep();
     defer deinitSleep();
 

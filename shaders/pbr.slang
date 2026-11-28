@@ -149,18 +149,36 @@ float sunVisibility(uint cascade, float3 world, float3 geometricNormal, float2 p
     float2 uv = clip.xy * 0.5 + 0.5;
     if (any(uv < 0) || any(uv >= 1) || clip.z < 0 || clip.z > 1) return 1;
 
-    // 8-tap rotated Vogel-disk soft PCF (converges cleanly with TAA at half the texture fetch cost).
+    // The unrotated Vogel disk is a constant: for index i, radius is
+    // sqrt((i + 0.5) / 8) and angle is i * 2.39996323. Rotate this disk once
+    // per fragment instead of evaluating sin and cos separately at each tap.
+    // The sample order, count, reversed-Z comparison and cascade-specific
+    // radius remain part of the filter. Float reassociation can move a tap
+    // across a texel edge after floor(), so compare shadow silhouettes with
+    // TAA settled whenever changing the table or rotation.
+    const float2 disk[8] = {
+        float2( 0.250000000,  0.000000000),
+        float2(-0.319290064,  0.292495906),
+        float2( 0.048872366, -0.556876550),
+        float2( 0.402444619,  0.524917449),
+        float2(-0.738535161, -0.130636199),
+        float2( 0.699604733, -0.445031703),
+        float2(-0.234003692,  0.870483930),
+        float2(-0.446271844, -0.859267968),
+    };
     float sizeF = float(frame->shadow_size);
     int maxTexel = int(frame->shadow_size) - 1;
     float radiusTexels = lerp(1.85, 1.15, saturate(float(cascade) * 0.35));
     float rotAngle = ignPbr(pixelPos) * 2.0 * pi;
+    float2 dx = float2(cos(rotAngle), sin(rotAngle)) * radiusTexels;
+    float2 dy = float2(-dx.y, dx.x);
+    float2 center = uv * sizeF;
     float visible = 0.0;
     uint slot = NonUniformResourceIndex(push.shadows[cascade]);
     [unroll] for (int i = 0; i < 8; ++i)
     {
-        float r = sqrt((float(i) + 0.5) / 8.0) * radiusTexels;
-        float theta = float(i) * 2.39996323 + rotAngle;
-        int2 p = clamp(int2(floor(uv * sizeF + float2(cos(theta), sin(theta)) * r)), int2(0, 0), int2(maxTexel, maxTexel));
+        float2 offset = disk[i].x * dx + disk[i].y * dy;
+        int2 p = clamp(int2(floor(center + offset)), int2(0, 0), int2(maxTexel, maxTexel));
         float depth = sampledImages[slot].Load(int3(p, 0)).x;
         visible += float(clip.z + 0.000035 >= depth);
     }
@@ -216,12 +234,15 @@ float3 applyLocalAtmosphere(LightingFrame* frame, float4* env, float2 pixel, flo
     float phase = lerp(0.25 / pi, phaseHG(cosTheta, 0.72), 0.85);
     const float3 warmSunTint = float3(1.08, 0.99, 0.86);
     float3 sunLight = env[9].rgb * warmSunTint;
-    float3 skyAmbient = sampleDiffuse(env, float3(0, 1, 0)) * hdrUnit;
-
     float transmittance = 1.0;
     float3 inScatter = float3(0, 0, 0);
 
-    [unroll] for (int i = 0; i < steps; ++i)
+    // These steps are dependent: each uses the transmittance left by the
+    // preceding sample. Keep the loop rolled so the cascade selector and
+    // matrix/texture lookup do not expand eight times in the pixel shader.
+    // Rolling keeps the original jitter and sample order. The extinction
+    // still applies with the sun down, when inScatter remains zero.
+    [loop] for (int i = 0; i < steps; ++i)
     {
         float t = startDist + (float(i) + jitter) * dt;
         float3 pos = frame->eye + rayDir * t;
@@ -405,7 +426,7 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
 
     float combinedAo = ao * gtaoVis;
     float3 diffuseAo = multiBounceAo(combinedAo, base.rgb);
-    float3 indirectIrr = sampleDiffuse(environment, bentN) * hdrUnit;
+    float3 indirectIrr;
     float skyVis = 1.0;
     if (push.gi_image != 0xffffffff)
     {
@@ -413,8 +434,19 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
         indirectIrr = giData.rgb * hdrUnit;
         skyVis = saturate(giData.a);
     }
+    else
+    {
+        // Evaluate the spherical-harmonic sky only as the fallback for
+        // views without the traced GI texture. giData already includes sky
+        // visibility, so adding the fallback here would count it twice.
+        indirectIrr = sampleDiffuse(environment, bentN) * hdrUnit;
+    }
     // Fdez-Aguera (2019) Multiple-Scattering PBR for IBL & Indirect GI:
     // recovers lost microfacet energy on rough metals/stone and conserves specular-diffuse coupling.
+    // The forward pass mixes local voxel radiance with sky reflection using
+    // skyVis. Diffuse and specular intentionally share the local GI scale.
+    // Check glossy floors and curtains independently when testing changes:
+    // a negligible average error can hide a localized shadow-edge shift.
     float3 fssEss = f0 * dfg.x + dfg.y;
     float ess = dfg.x + dfg.y;
     float ems = max(1.0 - ess, 0.0);

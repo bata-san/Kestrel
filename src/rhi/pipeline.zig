@@ -85,7 +85,7 @@ fn buildGraphics(ctx: *context.Context, desc: GraphicsPipelineDesc) !objects.Pip
         .dynamicStateCount = if (desc.dynamic_cull) dynamic_states.len else 2,
         .pDynamicStates = &dynamic_states,
     };
-    const format: vk.VkFormat = if (desc.format) |value| @intFromEnum(value) else vk.VK_FORMAT_UNDEFINED;
+    const format: vk.VkFormat = if (desc.format) |value| @backingInt(value) else vk.VK_FORMAT_UNDEFINED;
     const depth: vk.VkPipelineDepthStencilStateCreateInfo = .{
         .sType = vk.VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
         .depthTestEnable = vk.VK_TRUE,
@@ -351,7 +351,7 @@ fn keyFor(desc: Desc) !Digest {
             state[1] = @intFromBool(graphics.bindless);
             state[2] = @intFromBool(graphics.depth);
             state[3] = @intFromBool(graphics.depth_read_only);
-            std.mem.writeInt(u32, state[4..8], if (graphics.format) |format| @intFromEnum(format) else 0, .little);
+            std.mem.writeInt(u32, state[4..8], if (graphics.format) |format| @backingInt(format) else 0, .little);
             std.mem.writeInt(u32, state[8..12], graphics.push_bytes, .little);
             state[12] = @as(u8, @intFromBool(graphics.dynamic_cull)) |
                 (@as(u8, @intFromBool(graphics.alpha_blend)) << 1) |

@@ -282,7 +282,7 @@ pub const Pass = struct {
         }, frame, recordDepth);
         const gtao_tex = try gtao.add(builder, extent, depth, air.frame, self.view, self.pipelines);
         const sun_dir = atmosphere.sunDirection(self.view);
-        const gi_tex = try gi.add(self.gi_state, builder, extent, scene, indices, depth, gtao_tex, air.frame, air.environment, self.draws, .{ sun_dir.x, sun_dir.y, sun_dir.z }, self.pipelines);
+        const gi_tex = try gi.add(self.gi_state, builder, extent, scene, indices, depth, air.frame, air.environment, self.draws, .{ sun_dir.x, sun_dir.y, sun_dir.z }, self.pipelines);
         try atmosphere.addSky(builder, air, hdr, depth, self.view, extent, self.pipelines.get("sky_draw"));
         const color: ColorBindings = .{
             .scene = scene.bind(.graphics_storage_read),
@@ -366,7 +366,7 @@ pub const Pass = struct {
             .streams = .{ .value = try rhi.bufferDeviceAddress(scene) },
             .dfg = .{ .value = 0 },
             .frame = .{ .value = 0 },
-            .debug_view = @intFromEnum(frame.pass.view.debug_view),
+            .debug_view = @backingInt(frame.pass.view.debug_view),
         };
     }
 
@@ -465,9 +465,9 @@ pub const Pass = struct {
             .automatic = @intFromBool(frame.pass.view.exposure == .auto),
             .image = ctx.image(.hdr, 0).sampled.?,
             .ev100 = frame.pass.view.ev100,
-            .tone_map = @intFromEnum(frame.pass.view.tone_map),
+            .tone_map = @backingInt(frame.pass.view.tone_map),
             .srgb_attachment = @intFromBool(frame.pass.srgb_attachment),
-            .debug_view = @intFromEnum(frame.pass.view.debug_view),
+            .debug_view = @backingInt(frame.pass.view.debug_view),
         };
         for (&push.shadows, 0..) |*slot, i| slot.* = ctx.image(.shadow_maps, i).sampled.?;
         try rhi.beginRendering(ctx.cmd, frame.extent, .{ .view = ctx.image(.color, 0).view, .layout = .color_attachment });

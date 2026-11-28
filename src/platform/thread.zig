@@ -72,7 +72,7 @@ pub const Thread = struct {
 
     /// Wait for the thread to exit and close its OS handle.
     pub fn join(self: *Thread) void {
-        if (builtin.os.tag != .windows) return;
+        if (builtin.target.os.tag != .windows) return;
         _ = WaitForSingleObject(self.handle, infinite);
         _ = CloseHandle(self.handle);
         self.* = undefined;
@@ -94,7 +94,7 @@ pub const CpuTopology = struct {
     logical_cores: u32 = 1,
     is_hybrid: bool = false,
     p_core_count: u32 = 1,
-    p_core_cpu_sets: [max_cpu_sets]u32 = [_]u32{0} ** max_cpu_sets,
+    p_core_cpu_sets: [max_cpu_sets]u32 = @splat(0),
     p_core_cpu_set_count: u32 = 0,
 
     pub fn pCoreCpuSets(self: *const CpuTopology) []const u32 {
@@ -103,7 +103,7 @@ pub const CpuTopology = struct {
 };
 
 pub fn spawn(entry: EntryFn, arg: ?*anyopaque, stack_size: usize) error{ UnsupportedPlatform, SpawnFailed }!Thread {
-    if (builtin.os.tag != .windows) return error.UnsupportedPlatform;
+    if (builtin.target.os.tag != .windows) return error.UnsupportedPlatform;
     var id: u32 = 0;
     const handle = CreateThread(null, stack_size, entry, arg, 0, &id) orelse return error.SpawnFailed;
     return .{ .handle = handle, .id = id };
@@ -118,7 +118,7 @@ pub fn setName(thread: Thread, name: []const u8) void {
 }
 
 pub fn setCurrentName(name: []const u8) void {
-    if (builtin.os.tag != .windows) return;
+    if (builtin.target.os.tag != .windows) return;
     setNameHandle(GetCurrentThread(), name);
 }
 
@@ -127,42 +127,42 @@ pub fn setSelectedCpuSets(thread: Thread, cpu_set_ids: []const u32) bool {
 }
 
 pub fn setCurrentSelectedCpuSets(cpu_set_ids: []const u32) bool {
-    if (builtin.os.tag != .windows) return false;
+    if (builtin.target.os.tag != .windows) return false;
     return setSelectedCpuSetsHandle(GetCurrentThread(), cpu_set_ids);
 }
 
 pub fn currentId() u32 {
-    if (builtin.os.tag != .windows) return 0;
+    if (builtin.target.os.tag != .windows) return 0;
     return GetCurrentThreadId();
 }
 
 pub fn yield() void {
-    if (builtin.os.tag != .windows) return;
+    if (builtin.target.os.tag != .windows) return;
     _ = SwitchToThread();
 }
 
 /// Block while `*address == *compare_address` up to `timeout_ms` (or `infinite`).
 /// `address_size` must be 1, 2, 4, or 8 bytes.
 pub fn waitOnAddress(address: *const anyopaque, compare_address: *const anyopaque, address_size: usize, timeout_ms: u32) bool {
-    if (builtin.os.tag != .windows) return false;
+    if (builtin.target.os.tag != .windows) return false;
     std.debug.assert(address_size == 1 or address_size == 2 or address_size == 4 or address_size == 8);
     return WaitOnAddress(address, compare_address, address_size, timeout_ms) != 0;
 }
 
 pub fn wakeByAddressSingle(address: *const anyopaque) void {
-    if (builtin.os.tag != .windows) return;
+    if (builtin.target.os.tag != .windows) return;
     WakeByAddressSingle(address);
 }
 
 pub fn wakeByAddressAll(address: *const anyopaque) void {
-    if (builtin.os.tag != .windows) return;
+    if (builtin.target.os.tag != .windows) return;
     WakeByAddressAll(address);
 }
 
 /// Query physical core count and performance-core CPU set IDs.
 /// Uses GetSystemCpuSetInformation first, falling back to GetLogicalProcessorInformationEx.
 pub fn queryCpuTopology() CpuTopology {
-    if (builtin.os.tag != .windows) return .{};
+    if (builtin.target.os.tag != .windows) return .{};
     if (queryViaCpuSets()) |topo| return topo;
     if (queryViaLogicalProcessorInfo()) |physical| {
         return .{
@@ -176,7 +176,7 @@ pub fn queryCpuTopology() CpuTopology {
 }
 
 fn setNameHandle(handle: Handle, name: []const u8) void {
-    if (builtin.os.tag != .windows) return;
+    if (builtin.target.os.tag != .windows) return;
     var wide_buf: [128]u16 = undefined;
     var out_len: usize = 0;
     var view = std.unicode.Utf8View.initUnchecked(name);
@@ -199,7 +199,7 @@ fn setNameHandle(handle: Handle, name: []const u8) void {
 }
 
 fn setSelectedCpuSetsHandle(handle: Handle, cpu_set_ids: []const u32) bool {
-    if (builtin.os.tag != .windows) return false;
+    if (builtin.target.os.tag != .windows) return false;
     if (cpu_set_ids.len == 0) {
         return SetThreadSelectedCpuSets(handle, null, 0) != 0;
     }
@@ -301,7 +301,7 @@ fn containsU32(slice: []const u32, value: u32) bool {
 }
 
 test "thread spawn, join, currentId, setName, and WaitOnAddress" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     const testing = std.testing;
 
     const State = struct {
@@ -340,7 +340,7 @@ test "thread spawn, join, currentId, setName, and WaitOnAddress" {
 }
 
 test "queryCpuTopology returns valid core counts" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     const testing = std.testing;
 
     const topo = queryCpuTopology();

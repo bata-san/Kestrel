@@ -34,7 +34,7 @@ pub fn extract(arena: *Arena, source: asset.Scene) !render.Data {
         .normal_scale = material.normal_scale,
         .occlusion_strength = material.occlusion_strength,
         .cutoff = material.alpha_cutoff,
-        .alpha = @intFromEnum(material.alpha_mode),
+        .alpha = @backingInt(material.alpha_mode),
         .two_sided = material.double_sided,
         .base_map = map(source, material.base_color),
         .mr_map = map(source, material.metallic_roughness),
@@ -70,7 +70,7 @@ pub fn extract(arena: *Arena, source: asset.Scene) !render.Data {
         const center = instance.world.transformPoint(bounds.center());
         for (primitives) |primitive| {
             const material = surfaces[primitive.material];
-            const alpha: render.Alpha = @enumFromInt(material.alpha);
+            const alpha: render.Alpha = @fromBackingInt(@intCast(material.alpha));
             draws[next_draw] = .{
                 .first = primitive.index_offset,
                 .count = primitive.index_count,
@@ -96,7 +96,7 @@ pub fn extract(arena: *Arena, source: asset.Scene) !render.Data {
     const lights = try arena.allocSlice(render.Punctual, source.lights.len);
     for (source.lights, lights) |light, *out| out.* = .{
         .position = render.xyz(light.position),
-        .kind = @intFromEnum(light.kind),
+        .kind = @backingInt(light.kind),
         .direction = render.xyz(light.direction),
         .range = light.range,
         .color = render.xyz(light.color),
@@ -143,14 +143,14 @@ pub fn merge(arena: *Arena, parts: []const render.Data) !render.Data {
     if (parts.len == 1) return parts[0];
     var result: render.Data = undefined;
     result.bounds = parts[0].bounds;
-    const fields = @typeInfo(render.Data).@"struct".fields;
-    inline for (fields) |field| {
-        if (field.type == math.Aabb) continue;
+    const info = @typeInfo(render.Data).@"struct";
+    inline for (info.field_names, info.field_types) |field_name, field_type| {
+        if (field_type == math.Aabb) continue;
         var count: usize = 0;
-        for (parts) |part| count = try std.math.add(usize, count, @field(part, field.name).len);
-        @field(result, field.name) = try arena.allocSlice(std.meta.Elem(field.type), count);
+        for (parts) |part| count = try std.math.add(usize, count, @field(part, field_name).len);
+        @field(result, field_name) = try arena.allocSlice(std.meta.Elem(field_type), count);
     }
-    var starts = [_]usize{0} ** fields.len;
+    var starts: [info.field_names.len]usize = @splat(0);
     var vertices: u32 = 0;
     var indices: u32 = 0;
     var placements: u32 = 0;
@@ -161,30 +161,30 @@ pub fn merge(arena: *Arena, parts: []const render.Data) !render.Data {
     for (parts) |part| {
         result.bounds.min = result.bounds.min.min(part.bounds.min);
         result.bounds.max = result.bounds.max.max(part.bounds.max);
-        inline for (fields, &starts) |field, *start| {
-            if (field.type == math.Aabb) continue;
-            const source = @field(part, field.name);
-            const dest = @constCast(@field(result, field.name)[start.*..][0..source.len]);
+        inline for (info.field_names, info.field_types, &starts) |field_name, field_type, *start| {
+            if (field_type == math.Aabb) continue;
+            const source = @field(part, field_name);
+            const dest = @constCast(@field(result, field_name)[start.*..][0..source.len]);
             @memcpy(dest, source);
-            if (field.type == []const render.Surface) {
+            if (field_type == []const render.Surface) {
                 for (dest) |*surface| {
                     inline for (.{ &surface.base_map, &surface.mr_map, &surface.normal_map, &surface.ao_map, &surface.emission_map }) |ref| {
                         if (ref.image != asset.none) ref.image += images;
                     }
                 }
-            } else if (field.type == []const render.Draw) {
+            } else if (field_type == []const render.Draw) {
                 for (dest) |*draw| {
                     draw.first += indices;
                     draw.base += vertices;
                     draw.placement += placements;
                     draw.material += surfaces;
                 }
-            } else if (field.type == []const render.Transparent) {
+            } else if (field_type == []const render.Transparent) {
                 for (dest) |*item| {
                     item.draw += draws;
                     item.placement += placements;
                 }
-            } else if (field.type == []const render.Image) {
+            } else if (field_type == []const render.Image) {
                 for (dest) |*img| {
                     const mips = try arena.allocator().dupe(render.Mip, img.mips);
                     for (mips) |*mip| mip.offset += pixels;
@@ -228,8 +228,8 @@ fn map(scene: asset.Scene, ref: asset.TextureRef) render.SurfaceMap {
     return .{
         .image = texture.image,
         .sampler_index = rhi.textureSampler(
-            @intFromEnum(sampler.mag_filter),
-            @intFromEnum(sampler.min_filter),
+            @backingInt(sampler.mag_filter),
+            @backingInt(sampler.min_filter),
             if (sampler.use_mips == 0) 0 else if (sampler.mipmap_mode == .nearest) 1 else 2,
             wrap(sampler.wrap_u),
             wrap(sampler.wrap_v),

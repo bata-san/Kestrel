@@ -1,4 +1,4 @@
-//! `zig build gltf-info -Doptimize=ReleaseFast -- <path.gltf|path.glb> [--no-images] [--no-mips] [--single-thread]`
+//! `zig build gltf-info -Doptimize=fast -- <path.gltf|path.glb> [--no-images] [--no-mips] [--single-thread]`
 //! Loads a glTF file and prints scene statistics and the load time breakdown.
 
 const std = @import("std");
@@ -77,7 +77,7 @@ fn run(args: std.process.Args) !u8 {
         for (scene.primitives[mesh.first_primitive..][0..mesh.primitive_count]) |p| instanced_triangles += p.index_count / 3;
     }
     var lights = [_]usize{ 0, 0, 0 };
-    for (scene.lights) |l| lights[@intFromEnum(l.kind)] += 1;
+    for (scene.lights) |l| lights[@backingInt(l.kind)] += 1;
     const s = scene.stats;
     const t = s.timings;
 

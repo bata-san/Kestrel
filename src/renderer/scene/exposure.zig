@@ -61,7 +61,11 @@ fn record(comptime Bindings: type) fn (rg.Context(Bindings), Dispatch) anyerror!
 }
 
 test "trimmed log histogram rejects synthetic HDR outliers" {
-    const values = [_]f32{0.0001} ** 5 ++ [_]f32{ 64, 256 } ** 45 ++ [_]f32{1000000} ** 5;
+    const dark: [5]f32 = @splat(0.0001);
+    const bright: [5]f32 = @splat(1000000);
+    const pairs: [45][2]f32 = @splat(.{ 64, 256 });
+    const midtones: [90]f32 = @bitCast(pairs);
+    const values = dark ++ midtones ++ bright;
     var histogram: [bins]u32 = @splat(0);
     for (values) |value| {
         const normalized = std.math.clamp((@log2(value) + 12) / 32, 0, 1);

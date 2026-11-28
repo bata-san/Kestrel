@@ -15,7 +15,7 @@ pub const ActiveBackend = enum {
     intel_xess_sdk,
 };
 
-const Handle = if (builtin.os.tag == .windows) *anyopaque else std.DynLib;
+const Handle = if (builtin.target.os.tag == .windows) *anyopaque else std.DynLib;
 
 extern "kernel32" fn LoadLibraryA(name: [*:0]const u8) callconv(.winapi) ?*anyopaque;
 extern "kernel32" fn FreeLibrary(module: *anyopaque) callconv(.winapi) i32;
@@ -64,7 +64,7 @@ pub const Probe = struct {
 
     pub fn deinit(self: *Probe) void {
         if (self.lib) |*lib| {
-            if (builtin.os.tag == .windows) {
+            if (builtin.target.os.tag == .windows) {
                 _ = FreeLibrary(lib.*);
             } else {
                 lib.close();
@@ -74,24 +74,24 @@ pub const Probe = struct {
     }
 };
 
-const fsr_libs = if (builtin.os.tag == .windows)
+const fsr_libs = if (builtin.target.os.tag == .windows)
     [_][:0]const u8{ "ffx_fsr3upscaler_x64.dll", "amd_fidelityfx_vk.dll" }
 else
     [_][:0]const u8{ "libffx_fsr3upscaler_x64.so", "libamd_fidelityfx_vk.so" };
 
-const dlss_libs = if (builtin.os.tag == .windows)
+const dlss_libs = if (builtin.target.os.tag == .windows)
     [_][:0]const u8{ "sl.interposer.dll", "nvngx_dlss.dll" }
 else
     [_][:0]const u8{ "libnvidia-ngx-dlss.so", "libsl.interposer.so" };
 
-const xess_libs = if (builtin.os.tag == .windows)
+const xess_libs = if (builtin.target.os.tag == .windows)
     [_][:0]const u8{"libxess.dll"}
 else
     [_][:0]const u8{"libxess.so"};
 
 fn tryOpenAny(names: []const [:0]const u8) ?Handle {
     for (names) |name| {
-        if (builtin.os.tag == .windows) {
+        if (builtin.target.os.tag == .windows) {
             if (LoadLibraryA(name.ptr)) |h| return h;
         } else {
             if (std.DynLib.open(name)) |lib| return lib else |_| {}

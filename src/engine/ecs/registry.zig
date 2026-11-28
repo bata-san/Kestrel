@@ -43,7 +43,7 @@ pub const ComponentInfo = struct {
 
 pub fn Mask(comptime words: usize) type {
     return extern struct {
-        w: [words]u64 = [_]u64{0} ** words,
+        w: [words]u64 = @splat(0),
 
         const Self = @This();
         pub const empty: Self = .{};

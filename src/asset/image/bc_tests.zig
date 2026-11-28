@@ -56,7 +56,7 @@ test "BC7 mode 6 known-answer decode" {
     try testing.expectEqualSlices(u8, &.{ 0, 254, 128, 254 }, out[60..64]);
 
     // Other modes are rejected (mode 0 = lowest bit set).
-    var mode0 = [_]u8{0} ** 16;
+    var mode0: [16]u8 = @splat(0);
     mode0[0] = 1;
     try testing.expectError(error.UnsupportedBc7Mode, bc.decodeBc7Block(&mode0, &out));
 }

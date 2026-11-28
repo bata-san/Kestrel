@@ -1,14 +1,12 @@
-const zig_version = @import("builtin").zig_version;
+const std = @import("std");
 
 comptime {
-    if (zig_version.major != 0 or zig_version.minor != 16 or zig_version.patch != 0 or
-        zig_version.pre != null or zig_version.build != null)
-    {
-        @compileError("Kestrel requires Zig 0.16.0");
+    const expected = std.mem.trim(u8, @embedFile(".zig-version"), "\r\n");
+    if (!std.mem.eql(u8, @import("builtin").zig_version_string, expected)) {
+        @compileError("Kestrel requires Zig " ++ expected);
     }
 }
 
-const std = @import("std");
 const shaders = @import("shaders/manifest.zig");
 const gpu_types = @import("src/renderer/gpu_types.zig");
 
@@ -46,7 +44,7 @@ pub fn build(b: *std.Build) void {
     app_options.addOption(bool, "update_golden", update_golden);
     const shader_step = b.step("shaders", "Compile and validate scene SPIR-V");
     const shader_debug_info = b.option(bool, "shader-debug-info", "Include SPIR-V debug information for RenderDoc") orelse false;
-    const shader_reload = b.option(bool, "shader-reload", "Enable development shader hot reload") orelse (optimize == .Debug);
+    const shader_reload = b.option(bool, "shader-reload", "Enable development shader hot reload") orelse (optimize == .debug);
     const shader_tool = b.addExecutable(.{ .name = "shader-build", .root_module = b.createModule(.{
         .root_source_file = b.path("src/renderer/shader_build.zig"),
         .target = b.graph.host,
@@ -59,21 +57,23 @@ pub fn build(b: *std.Build) void {
     }) });
     test_step.dependOn(&b.addRunArtifact(manifest_tests).step);
     const vulkan_options = b.addOptions();
-    vulkan_options.addOption(bool, "vk_validation", b.option(bool, "vk-validation", "Enable Vulkan validation") orelse (optimize == .Debug));
+    vulkan_options.addOption(bool, "vk_validation", b.option(bool, "vk-validation", "Enable Vulkan validation") orelse (optimize == .debug));
 
     const headers = "src/platform/third_party/vulkan-headers";
     const translate_vulkan = b.addTranslateC(.{
         .root_source_file = b.path(headers ++ "/vulkan/vulkan.h"),
         .target = target,
-        // Optimized MinGW headers expose CRT inline wrappers that Zig 0.16 cannot translate.
-        .optimize = .Debug,
+        .optimize = optimize,
     });
     translate_vulkan.addIncludePath(b.path(headers));
     translate_vulkan.defineCMacro("WIN32_LEAN_AND_MEAN", null);
     translate_vulkan.defineCMacro("VK_USE_PLATFORM_WIN32_KHR", null);
     translate_vulkan.defineCMacro("VK_NO_PROTOTYPES", null);
+    // This translator cannot parse the bundled Clang AVX-512 BMM intrinsics.
+    translate_vulkan.defineCMacro("_AVX512BMMINTRIN_H", null);
+    translate_vulkan.defineCMacro("__BMMVLINTRIN_H", null);
     const vulkan_c = translate_vulkan.createModule();
-    vulkan_c.link_libc = false; // The declarations only need libc headers during translation.
+    vulkan_c.link_libc = null; // Require libc headers only during translation.
 
     // Order modules from lowest to highest. Each module can import only earlier
     // entries. Insert new layers in dependency order before the app entry.
@@ -123,10 +123,11 @@ pub fn build(b: *std.Build) void {
     });
     executable.step.dependOn(shader_step);
     b.installArtifact(executable);
+    b.installFile("src/platform/third_party/xxhash/LICENSE", "licenses/xxhash.txt");
 
     const run_step = b.step("run", "Run Kestrel");
     const run = b.addRunArtifact(executable);
-    if (b.args) |args| run.addArgs(args);
+    run.addPassthruArgs();
     run_step.dependOn(&run.step);
 
     const smoke_step = b.step("smoke", "Check frame allocations and synchronous pipeline creation over 600 headless frames");
@@ -270,7 +271,7 @@ pub fn build(b: *std.Build) void {
         .root_module = gltf_info_module,
     });
     const gltf_info_run = b.addRunArtifact(gltf_info_exe);
-    if (b.args) |args| gltf_info_run.addArgs(args);
+    gltf_info_run.addPassthruArgs();
     b.step("gltf-info", "Load a glTF file and print scene statistics and load timings (-- <path>)").dependOn(&gltf_info_run.step);
 
     const asset_info_exe = b.addExecutable(.{
@@ -287,7 +288,7 @@ pub fn build(b: *std.Build) void {
         }
     }
     const asset_info_run = b.addRunArtifact(asset_info_exe);
-    if (b.args) |args| asset_info_run.addArgs(args);
+    asset_info_run.addPassthruArgs();
     b.step("asset-info", "Load an FBX or glTF scene and print statistics and load timings (-- <path> [options])").dependOn(&asset_info_run.step);
 }
 
@@ -299,7 +300,11 @@ const ufbx_config = "\"kestrel_ufbx_config.h\"";
 /// Built as a static library so modules that import `asset` without using it
 /// do not pull in the objects (and their references to the Zig-side allocator).
 fn addSponzaTests(b: *std.Build, executable: *std.Build.Step.Compile, dir: []const u8, cache_dir: ?[]const u8, previous: *std.Build.Step) *std.Build.Step {
-    const handle = b.build_root.handle.openDir(b.graph.io, dir, .{}) catch |err| switch (err) {
+    b.graph.poisonCache();
+    const handle = (if (std.Io.Dir.path.isAbsolute(dir))
+        std.Io.Dir.openDirAbsolute(b.graph.io, dir, .{})
+    else
+        b.root.openDir(b.graph.io, dir, .{})) catch |err| switch (err) {
         error.FileNotFound => {
             std.log.info("Skipping optional Intel New Sponza GPU test: directory '{s}' is missing", .{dir});
             return previous;
@@ -349,6 +354,7 @@ fn addAssetCSources(b: *std.Build, asset: *std.Build.Module) void {
     const flags: []const []const u8 = &.{"-std=c99"};
     c_module.addCSourceFile(.{ .file = b.path(third_party ++ "/stb/stb_image.c"), .flags = flags });
     c_module.addCSourceFile(.{ .file = b.path(third_party ++ "/mikktspace/mikktspace.c"), .flags = flags });
+    c_module.addCSourceFile(.{ .file = b.path(third_party ++ "/xxhash/kestrel_xxhash.c"), .flags = &.{"-std=c11"} });
     c_module.addCSourceFile(.{ .file = b.path(third_party ++ "/ufbx/ufbx.c"), .flags = &.{ "-std=c11", "-DUFBX_CONFIG_HEADER=" ++ ufbx_config } });
     asset.linkLibrary(b.addLibrary(.{ .name = "kestrel-asset-c", .root_module = c_module }));
 
@@ -356,23 +362,23 @@ fn addAssetCSources(b: *std.Build, asset: *std.Build.Module) void {
     const translate_ufbx = b.addTranslateC(.{
         .root_source_file = b.path(third_party ++ "/ufbx/ufbx.h"),
         .target = asset.resolved_target.?,
-        .optimize = .Debug,
+        .optimize = .debug,
     });
     translate_ufbx.defineCMacro("UFBX_CONFIG_HEADER", ufbx_config);
     const ufbx_c = translate_ufbx.createModule();
-    ufbx_c.link_libc = false;
+    ufbx_c.link_libc = null;
     asset.addImport("ufbx_c", ufbx_c);
 }
 
 fn sdkTool(b: *std.Build, name: []const u8) ?[]const u8 {
+    b.graph.poisonCache();
     const sdk = b.graph.environ_map.get("VULKAN_SDK") orelse "";
     if (sdk.len != 0) {
         const path = b.pathJoin(&.{ sdk, "Bin", b.fmt("{s}.exe", .{name}) });
         if (!std.fs.path.isAbsolute(path)) return null;
-        std.Io.Dir.accessAbsolute(b.graph.io, path, .{}) catch return null;
-        return path;
+        return b.findProgram(.{ .names = &.{path} });
     }
-    return b.findProgram(&.{ b.fmt("{s}.exe", .{name}), name }, &.{}) catch null;
+    return b.findProgram(.{ .names = &.{ b.fmt("{s}.exe", .{name}), name } });
 }
 
 fn addShaders(b: *std.Build, renderer: *std.Build.Module, step: *std.Build.Step, checker: *std.Build.Step.Compile, debug_info: bool, reload: bool) void {

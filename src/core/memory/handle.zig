@@ -131,7 +131,7 @@ test "handles are 32-bit and distinct across tags" {
 }
 
 test "handle pool reuses slots and invalidates stale handles" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     const Pool = HandlePool(struct { value: u32 });
     var arena = try Arena.init(Arena.commit_unit);
     defer arena.deinit() catch unreachable;
@@ -158,7 +158,7 @@ test "handle pool reuses slots and invalidates stale handles" {
 }
 
 test "handle pool retires a slot before its generation wraps" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     var arena = try Arena.init(Arena.commit_unit);
     defer arena.deinit() catch unreachable;
     var pool = try HandlePool(u8).init(&arena, 1);
@@ -174,7 +174,7 @@ test "handle pool retires a slot before its generation wraps" {
 }
 
 test "handle pool allocation failure restores the arena mark" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     const Pool = HandlePool(u32);
     var arena = try Arena.init(16);
     defer arena.deinit() catch unreachable;

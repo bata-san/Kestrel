@@ -22,21 +22,29 @@ const accum_desc: rhi.BufferDesc = .{
     .name = "GI voxel albedo accum",
 };
 
+// The logical grid dimensions stay the same. giRelight and giBuildMip each
+// write a zero float4 after the last real cell. The cone tracer uses that
+// address for out-of-grid filter taps instead of branching per buffer load.
+// Keep both allocation sizes, GPU writers and sampling indices in sync.
 const mip0_desc: rhi.BufferDesc = .{
-    .size = total_voxels * @sizeOf([4]f32),
+    .size = (total_voxels + 1) * @sizeOf([4]f32),
     .usage = .{ .storage = true },
     .device_address = true,
     .name = "GI voxel radiance mip0",
 };
 
 const mip1_desc: rhi.BufferDesc = .{
-    .size = total_mip1 * @sizeOf([4]f32),
+    .size = (total_mip1 + 1) * @sizeOf([4]f32),
     .usage = .{ .storage = true },
     .device_address = true,
     .name = "GI voxel radiance mip1",
 };
 
 pub const State = struct {
+    // Geometry, radiance and screen-space GI have different lifetimes:
+    // these three buffers persist with the scene. The half/full screen
+    // textures below are graph transients and follow the render extent.
+    // Moving the camera should retrace screen GI without voxelizing again.
     albedo_accum: rhi.Buffer = .none,
     voxel_mip0: rhi.Buffer = .none,
     voxel_mip1: rhi.Buffer = .none,
@@ -103,7 +111,6 @@ const MipBindings = struct {
 
 const TraceBindings = struct {
     depth: rg.Ref(.compute_sampled),
-    gtao: rg.Ref(.compute_sampled),
     lighting: rg.Ref(.compute_storage_read),
     environment: rg.Ref(.compute_storage_read),
     mip0: rg.Ref(.compute_storage_read),
@@ -133,6 +140,10 @@ const TraceArgs = struct {
 };
 
 fn sunChanged(state: *const State, sun: [3]f32) bool {
+    // The cached radiance is keyed on sun direction. If another lighting
+    // input becomes dynamic independently of direction, include it in the
+    // invalidation key here. Leaving radiance stale changes both the local
+    // bounce and the sky/voxel blend seen by the forward shade.
     return @abs(sun[0] - state.lit_sun[0]) > 1e-4 or
         @abs(sun[1] - state.lit_sun[1]) > 1e-4 or
         @abs(sun[2] - state.lit_sun[2]) > 1e-4;
@@ -145,7 +156,6 @@ pub fn add(
     scene: rg.Resource,
     indices: rg.Resource,
     depth: rg.Resource,
-    gtao_tex: rg.Resource,
     lighting: rg.Resource,
     environment: rg.Resource,
     draws: []const data.Draw,
@@ -156,9 +166,11 @@ pub fn add(
     const mip0 = try builder.import(.{ .buffer = mip0_desc }, .{ .buffer = state.voxel_mip0 }, .after(.compute_storage_write));
     const mip1 = try builder.import(.{ .buffer = mip1_desc }, .{ .buffer = state.voxel_mip1 }, .after(.compute_storage_write));
 
-    // Always declare the build passes so the RenderGraph topology stays invariant across frames
-    // (100% compile cache hit rate) and state flags only flip when commands are actually recorded
-    // (never during dry-run prepare()).
+    // Keep the same pass topology across frames so Graph.prepare can reuse
+    // the compiled schedule. Records may skip dispatches when their inputs
+    // have not changed. The state flags are published by recordMip, after
+    // it records the final build command, never during dry-run prepare.
+    // Imported radiance buffers persist while these dispatches are skipped.
     try builder.addPass("GI clear", ClearBindings{
         .accum = accum.bind(.compute_storage_write),
         .mip0 = mip0.bind(.compute_storage_write),
@@ -221,9 +233,11 @@ pub fn add(
         .name = "GI upsampled",
     } });
 
+    // GI reconstructs its normals from depth. The opaque pass consumes
+    // both GI and GTAO, but the GI tracer never reads the GTAO texture.
+    // Declaring GTAO here would unnecessarily serialize those passes.
     try builder.addPass("GI trace (half-res)", TraceBindings{
         .depth = depth.bind(.compute_sampled),
-        .gtao = gtao_tex.bind(.compute_sampled),
         .lighting = lighting.bind(.compute_storage_read),
         .environment = environment.bind(.compute_storage_read),
         .mip0 = mip0.bind(.compute_storage_read),
@@ -315,22 +329,28 @@ fn recordMip(ctx: rg.Context(MipBindings), args: BuildArgs) anyerror!void {
     try rhi.bindComputePipeline(ctx.cmd, args.pipeline);
     try rhi.pushConstants(ctx.cmd, args.pipeline, std.mem.asBytes(&push));
     try rhi.dispatch(ctx.cmd, mip1_x / 4, mip1_y / 4, mip1_z / 4);
+    // These are recording-time flags, so a steady-state frame can skip
+    // relight and mip while still declaring their resource accesses.
     args.state.voxelized = true;
     args.state.lit_sun = args.sun;
 }
 
 fn recordTrace(ctx: rg.Context(TraceBindings), args: TraceArgs) anyerror!void {
+    // Use the completed radiance rather than adding a second copy for each
+    // frame in flight. The graph has both physical buffer reads declared,
+    // including the zero tap stored at the end of each buffer.
     var push = basePush(args.state);
     push.frame.value = try rhi.bufferDeviceAddress(ctx.buffer(.lighting, 0));
     push.voxel_mip0.value = try rhi.bufferDeviceAddress(ctx.buffer(.mip0, 0));
     push.voxel_mip1.value = try rhi.bufferDeviceAddress(ctx.buffer(.mip1, 0));
     push.depth_image = ctx.image(.depth, 0).sampled.?;
-    push.gtao_image = ctx.image(.gtao, 0).sampled.?;
     push.destination_image = ctx.image(.output, 0).storage.?;
     push.full_size = .{ .width = args.full.width, .height = args.full.height };
     push.half_size = .{ .width = args.half.width, .height = args.half.height };
     try rhi.bindComputePipeline(ctx.cmd, args.pipeline);
     try rhi.pushConstants(ctx.cmd, args.pipeline, std.mem.asBytes(&push));
+    // Match giTrace's 8x8 workgroup. Ceil division keeps odd-sized
+    // viewports covered. The shader checks the half-resolution bounds.
     try rhi.dispatch(ctx.cmd, (args.half.width + 7) / 8, (args.half.height + 7) / 8, 1);
 }
 

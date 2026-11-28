@@ -23,7 +23,7 @@ pub const Pool = struct {
         // Enabling calibrated timestamps guarantees a shared device time domain across queues.
         const caps = ctx.device.caps;
         return .{
-            .handle = @enumFromInt(@intFromPtr(pool)),
+            .handle = @fromBackingInt(@intCast(@intFromPtr(pool))),
             .period_ns = ctx.device.limits.timestampPeriod,
             .valid_bits = bits,
             .compute_bits = ctx.device.families.compute_only.timestamp_bits,
@@ -37,7 +37,7 @@ pub const Pool = struct {
     }
 
     fn native(self: Pool) vk.VkQueryPool {
-        return @ptrFromInt(@intFromEnum(self.handle));
+        return @ptrFromInt(@backingInt(self.handle));
     }
 
     pub fn reset(self: Pool, id: context.CommandBuffer, first: u32, count: u32) !void {

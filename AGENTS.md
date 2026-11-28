@@ -5,12 +5,15 @@ Codex・Gemini・Claude など、このリポジトリでコードや文書を�
 
 ## ツールチェーン
 
-- **Zig 0.16.0 固定**。`zig version` が `0.16.0` 以外なら作業を止めて報告する。リポジトリ直下の `.zig-version` が正。
-- Zig 0.16 は直近で大きな破壊的変更があった(`std.Io` の導入、`std.Thread.Pool` 削除、`std.fs` / `std.posix` / `std.os.windows` の改名・削除、`@Type` → `@Int` / `@Struct` 等、`@cImport` 非推奨 → `b.addTranslateC`)。**記憶にある API を信用せず、手元の std ソースで確かめる**。std の場所は `zig env` の `std_dir`。
+- **Zig 0.18.0-dev を `.zig-version` の版に固定**。`zig version` がコミット識別子まで一致することを確認する。
+- **API は固定版の std ソースで確かめる**。std の場所は `zig env` の `std_dir`。
 - コンパイルエラー駆動で直す。推測で書いた API が通らなければ std ソースを grep する。
-- Zig 本体の一次ソースは Codeberg(`https://codeberg.org/ziglang/zig`、タグ `0.16.0`)。GitHub のミラーはタグが 0.15.2 で止まっているので参照しない。
-- 0.16 で特に間違えやすい点(手元で確認済み):
-  - `extern struct` / `extern fn` で使う enum と packed 型は、バッキング型を必ず明示する(`enum(u32)`、`packed struct(u32)`)。省略するとコンパイルエラー。
+- Zig 本体の一次ソースは Codeberg(`https://codeberg.org/ziglang/zig`)。
+- 0.18-dev で使う API:
+  - 最適化モードの型は `std.lang.Optimize`。ビルド引数は `-Doptimize=debug|safe|fast|small`。
+  - struct のリフレクションには `field_names`、`field_types`、`field_attrs` を使う。
+  - C ヘッダは固定版に含まれる `b.addTranslateC` で変換する。実行ステップへの `--` 以降の引数は `addPassthruArgs()` で渡す。
+  - `extern struct` / `extern fn` で使う enum と bitpack 型は、バッキング型を明示する(`enum(u32)`、`bitpack struct(u32)`)。整数との変換には `@backingInt` / `@fromBackingInt` を使う。
   - `@Type` は廃止。`@Int` / `@Struct` / `@Enum` などを使う。`@Vector` は実行時の添字で読めない(配列に変換してから読む)。
   - 同期プリミティブは `std.Thread` から消えた(`std.Io` 側の `Mutex` / `Condition` / `RwLock` / `Semaphore` / `Group` / `Event` / `futexWait` 等で、どれも `Io` を要求する)。Kestrel では使わず、`src/platform/` で自前に持つ。
   - 実行ファイルの `subsystem` は既定(コンソール)のままにする。ログと CI が標準出力を読むため。

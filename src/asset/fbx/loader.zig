@@ -110,7 +110,7 @@ fn loadWithScratch(out: *Arena, scratch: *Arena, bytes: []const u8, name: []cons
 
 /// Texture slots read from a material.
 const Slot = enum { base_color, opacity, roughness, metalness, normal, emissive, occlusion };
-const slot_count = @typeInfo(Slot).@"enum".fields.len;
+const slot_count = @typeInfo(Slot).@"enum".field_names.len;
 
 /// File-name suffixes of the texture naming rule (`<stem>_BaseColor.png`, ...).
 const name_rule = [slot_count][]const u8{ "_BaseColor", "_Opacity", "_Roughness", "_Metalness", "_Normal", "_Emissive", "_AO" };
@@ -350,12 +350,12 @@ const Loader = struct {
 
     fn slotTexture(m: *c.ufbx_material, slot: Slot) ?*c.ufbx_texture {
         const maps: [*]const c.ufbx_material_map = @ptrCast(&m.pbr);
-        const map = maps[@intCast(pbr_maps[@intFromEnum(slot)])];
+        const map = maps[@intCast(pbr_maps[@backingInt(slot)])];
         if (fileTexture(map.texture)) |t| return t;
         for (parse.slice(m.textures)) |entry| {
             const prop = parse.string(entry.material_prop);
-            const leaf = if (std.mem.lastIndexOfScalar(u8, prop, '|')) |bar| prop[bar + 1 ..] else prop;
-            for (prop_names[@intFromEnum(slot)]) |candidate| {
+            const leaf = if (std.mem.findScalarLast(u8, prop, '|')) |bar| prop[bar + 1 ..] else prop;
+            for (prop_names[@backingInt(slot)]) |candidate| {
                 if (std.ascii.eqlIgnoreCase(leaf, candidate)) {
                     if (fileTexture(entry.texture)) |t| return t;
                 }
@@ -404,7 +404,7 @@ const Loader = struct {
         var stems: [slot_count + 1][]const u8 = undefined;
         var stem_count: usize = 0;
         for (&resolved, 0..) |*r, s| {
-            const tex = slotTexture(m, @enumFromInt(s)) orelse continue;
+            const tex = slotTexture(m, @fromBackingInt(@intCast(s))) orelse continue;
             r.tex = tex;
             r.name = textureFileName(tex);
             r.path = try self.findFile(r.name);
@@ -420,7 +420,7 @@ const Loader = struct {
         for (&resolved, 0..) |*r, s| {
             if (r.path != null) continue;
             // Only slots the material uses (or the core PBR set) are filled by the rule.
-            const slot: Slot = @enumFromInt(s);
+            const slot: Slot = @fromBackingInt(@intCast(s));
             if (r.tex == null and slot != .base_color and slot != .normal and slot != .roughness and slot != .metalness) continue;
             for (stems[0..stem_count]) |prefix| {
                 var buffer: [512]u8 = undefined;
@@ -457,13 +457,13 @@ const Loader = struct {
         }
         if (m.features.unnamed_0.unnamed_0.double_sided.enabled) result.double_sided = 1;
 
-        const r_base = resolved[@intFromEnum(Slot.base_color)];
-        const r_opacity = resolved[@intFromEnum(Slot.opacity)];
-        const r_rough = resolved[@intFromEnum(Slot.roughness)];
-        const r_metal = resolved[@intFromEnum(Slot.metalness)];
-        const r_normal = resolved[@intFromEnum(Slot.normal)];
-        const r_emissive = resolved[@intFromEnum(Slot.emissive)];
-        const r_occlusion = resolved[@intFromEnum(Slot.occlusion)];
+        const r_base = resolved[@backingInt(Slot.base_color)];
+        const r_opacity = resolved[@backingInt(Slot.opacity)];
+        const r_rough = resolved[@backingInt(Slot.roughness)];
+        const r_metal = resolved[@backingInt(Slot.metalness)];
+        const r_normal = resolved[@backingInt(Slot.normal)];
+        const r_emissive = resolved[@backingInt(Slot.emissive)];
+        const r_occlusion = resolved[@backingInt(Slot.occlusion)];
 
         // Base color (+ opacity map in alpha). A texture replaces the color value.
         if (r_base.path != null or r_opacity.path != null) {
@@ -986,13 +986,13 @@ fn shrink(s: geometry.Streams, n: usize) geometry.Streams {
 }
 
 fn baseName(path: []const u8) []const u8 {
-    const slash = std.mem.lastIndexOfAny(u8, path, "/\\") orelse return path;
+    const slash = std.mem.findLastAny(u8, path, "/\\") orelse return path;
     return path[slash + 1 ..];
 }
 
 /// File name without its extension.
 fn stem(name: []const u8) []const u8 {
-    const dot = std.mem.lastIndexOfScalar(u8, name, '.') orelse return name;
+    const dot = std.mem.findScalarLast(u8, name, '.') orelse return name;
     return name[0..dot];
 }
 

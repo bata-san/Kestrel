@@ -116,7 +116,7 @@ pub fn WorkStealingDeque(comptime T: type) type {
 }
 
 test "WorkStealingDeque single-threaded LIFO push/pop and wrap-around" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     const testing = std.testing;
 
     var arena = try Arena.init(Arena.commit_unit);
@@ -151,7 +151,7 @@ test "WorkStealingDeque single-threaded LIFO push/pop and wrap-around" {
 }
 
 test "WorkStealingDeque 1 owner + N thieves with 100k items: no duplicates, no losses" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     const testing = std.testing;
 
     const total_items: u32 = 100_000;

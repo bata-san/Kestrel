@@ -93,7 +93,7 @@ pub const Backend = struct {
         const variable_count: vk.VkDescriptorSetVariableDescriptorCountAllocateInfo = .{
             .sType = vk.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO,
             .descriptorSetCount = 1,
-            .pDescriptorCounts = &self.counts[@intFromEnum(Kind.sampled_image)],
+            .pDescriptorCounts = &self.counts[@backingInt(Kind.sampled_image)],
         };
         const allocate: vk.VkDescriptorSetAllocateInfo = .{
             .sType = vk.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
@@ -111,11 +111,11 @@ pub const Backend = struct {
     fn initSamplers(self: *Backend, device: *const Device) !void {
         for (&self.samplers, 0..) |*sampler, i| {
             const nearest = i % 2 == 1;
-            const address: vk.VkSamplerAddressMode = if (i / 2 % 2 == 0) vk.VK_SAMPLER_ADDRESS_MODE_REPEAT else vk.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+            const address: vk.VkSamplerAddressMode = if ((i / 2) % 2 == 0) vk.VK_SAMPLER_ADDRESS_MODE_REPEAT else vk.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
             const asset_sampler = i >= legacy_sampler_count;
             const config = i -| legacy_sampler_count;
-            const mip = config / 9 % 3;
-            const asset_linear_mip = asset_sampler and (config / 27 % 2 != 0) and (mip != 0);
+            const mip = (config / 9) % 3;
+            const asset_linear_mip = asset_sampler and ((config / 27) % 2 != 0) and (mip != 0);
             const anisotropy: f32 = if (device.caps.sampler_anisotropy and (asset_linear_mip or (!asset_sampler and i >= 4)))
                 @min(device.limits.maxSamplerAnisotropy, if (asset_linear_mip or i >= 8) @as(f32, 16) else 4)
             else
@@ -123,9 +123,9 @@ pub const Backend = struct {
             const info: vk.VkSamplerCreateInfo = .{
                 .sType = vk.VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
                 .magFilter = if (if (asset_sampler) config / 54 == 0 else nearest) vk.VK_FILTER_NEAREST else vk.VK_FILTER_LINEAR,
-                .minFilter = if (if (asset_sampler) config / 27 % 2 == 0 else nearest) vk.VK_FILTER_NEAREST else vk.VK_FILTER_LINEAR,
+                .minFilter = if (if (asset_sampler) (config / 27) % 2 == 0 else nearest) vk.VK_FILTER_NEAREST else vk.VK_FILTER_LINEAR,
                 .mipmapMode = if (if (asset_sampler) mip != 1 else nearest) vk.VK_SAMPLER_MIPMAP_MODE_NEAREST else vk.VK_SAMPLER_MIPMAP_MODE_LINEAR,
-                .addressModeU = if (asset_sampler) addresses[config / 3 % 3] else address,
+                .addressModeU = if (asset_sampler) addresses[(config / 3) % 3] else address,
                 .addressModeV = if (asset_sampler) addresses[config % 3] else address,
                 .addressModeW = address,
                 .anisotropyEnable = @intFromBool(anisotropy > 1),
@@ -135,7 +135,7 @@ pub const Backend = struct {
             };
             try check(device.dispatch.vkCreateSampler(device.handle, &info, null, sampler), "vkCreateSampler");
             var name: [48]u8 = undefined;
-            try device.setDebugName(vk.VK_OBJECT_TYPE_SAMPLER, @intFromPtr(sampler.*), try @import("std").fmt.bufPrintZ(&name, "Bindless sampler {d}", .{i}));
+            try device.setDebugName(vk.VK_OBJECT_TYPE_SAMPLER, @intFromPtr(sampler.*), try @import("std").mem.printSentinel(&name, "Bindless sampler {d}", .{i}, 0));
             const image: vk.VkDescriptorImageInfo = .{ .sampler = sampler.* };
             self.write(device, .sampler, @intCast(i), &image, null);
         }
@@ -158,7 +158,7 @@ pub const Backend = struct {
         image: ?*const vk.VkDescriptorImageInfo,
         buffer: ?*const vk.VkDescriptorBufferInfo,
     ) void {
-        const binding = @intFromEnum(kind);
+        const binding = @backingInt(kind);
         const info: vk.VkWriteDescriptorSet = .{
             .sType = vk.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
             .dstSet = self.set,

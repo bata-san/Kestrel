@@ -64,7 +64,7 @@ pub fn main() !void {
         const ray_ms = elapsed(t);
         if (arena.stats().used != before or hits != rays) return error.BenchmarkUnexpectedResult;
         print("BVH{d}: build_ms={d:.3}, refit_ms={d:.3}, tlas_ms={d:.3}, trace_ms={d:.3}, Mrays_s={d:.3}, packed_bytes={d}, reserved_bytes={d}, hits={d}\n", .{
-            @intFromEnum(width), build_ms, refit_ms, tlas_ms, ray_ms, @as(f64, @floatFromInt(rays)) / (ray_ms * 1000.0), packed_bytes, tree.reservedBytes(), hits,
+            @backingInt(width), build_ms, refit_ms, tlas_ms, ray_ms, @as(f64, @floatFromInt(rays)) / (ray_ms * 1000.0), packed_bytes, tree.reservedBytes(), hits,
         });
     }
 }

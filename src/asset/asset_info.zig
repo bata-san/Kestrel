@@ -1,4 +1,4 @@
-//! `zig build asset-info -Doptimize=ReleaseFast -- <scene.fbx|.gltf|.glb>... [options]`
+//! `zig build asset-info -Doptimize=fast -- <scene.fbx|.gltf|.glb>... [options]`
 //! Loads one or more scenes and prints statistics and the load time breakdown.
 //!
 //! Options:
@@ -169,12 +169,12 @@ fn report(file: []const u8, scene: *const gltf.Scene, out_bytes: u64, threads: u
     var format_bytes = [_]u64{ 0, 0, 0 };
     var srgb_images: usize = 0;
     for (scene.images) |img| {
-        format_count[@intFromEnum(img.format)] += 1;
-        format_bytes[@intFromEnum(img.format)] += img.data_size;
+        format_count[@backingInt(img.format)] += 1;
+        format_bytes[@backingInt(img.format)] += img.data_size;
         if (img.color_space == .srgb) srgb_images += 1;
     }
     var lights = [_]usize{ 0, 0, 0 };
-    for (scene.lights) |l| lights[@intFromEnum(l.kind)] += 1;
+    for (scene.lights) |l| lights[@backingInt(l.kind)] += 1;
     const s = scene.stats;
     const t = s.timings;
 
@@ -258,7 +258,7 @@ fn bcQuality(arena: *Arena, scene: *const gltf.Scene) !void {
             }
         }
         const samples: f64 = @floatFromInt(rgba.len / 4 * channels.len);
-        const a = &acc[@intFromEnum(img.kind)];
+        const a = &acc[@backingInt(img.kind)];
         a.images += 1;
         a.texels += @as(u64, mip.width) * mip.height;
         a.ns += ns;

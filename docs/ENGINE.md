@@ -1,7 +1,7 @@
 # Kestrel — エンジン設計(RHI / レンダーグラフ / シェーダ / リソース / 周辺)v0
 
 作成日: 2026-11-27 / 親文書: [DESIGN.md](DESIGN.md)(全体)・[RENDERING.md](RENDERING.md)(描画アルゴリズム)
-本書は「それを支えるエンジン基盤」の設計。前提: Zig 0.16.0 固定、Vulkan 専用、個人開発・AI 全保守、GTX 10 から RTX/RDNA まで動作保証、ネイティブ解像度基準(アップスケール・フレーム生成は任意オプション)、WQHD 120fps 挑戦。
+本書は「それを支えるエンジン基盤」の設計。前提: Zig 0.18.0-dev を `.zig-version` の版に固定、Vulkan 専用、個人開発・AI 全保守、GTX 10 から RTX/RDNA まで動作保証、ネイティブ解像度基準(アップスケール・フレーム生成は任意オプション)、WQHD 120fps 挑戦。
 
 ---
 
@@ -100,7 +100,7 @@ platform/   Win32(→ Linux)/ window / input / time / files / threads / vmem
 
 ### 2.9 Zig 実装の要点
 - Vulkan バインディングは **vulkan-zig(`vk.xml` から生成)**を基本に検討。ローダーは `volk` 相当のデバイス別ディスパッチテーブル(関数ポインタ直呼び)にする。
-- 記述子は `extern struct`、ビットフラグは `packed struct`。**comptime で `Desc` から Vulkan 構造体を生成**。
+- 記述子は `extern struct`、ビットフラグは `bitpack struct`。**comptime で `Desc` から Vulkan 構造体を生成**。
 - 重要: `std` に依存しない(DESIGN.md §1.3)。
 
 ---

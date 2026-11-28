@@ -132,12 +132,14 @@ pub fn add(b: *std.Build, engine: *std.Build.Module) void {
     const root = "src/platform/third_party/jolt";
     const module = b.createModule(.{
         .target = engine.resolved_target.?,
-        .optimize = .ReleaseFast,
+        .optimize = .fast,
         .link_libc = true,
         .link_libcpp = true,
         .sanitize_c = .off,
     });
-    const flags: []const []const u8 = &.{ "-std=c++17", "-fno-exceptions", "-fno-rtti", "-ffp-contract=off", "-DJPH_CROSS_PLATFORM_DETERMINISTIC", "-DNDEBUG" };
+    // Jolt uses std::is_trivial without including its standard header.
+    const traits_header = b.root.joinString(b.allocator, "src/platform/jolt_c/type_traits.h") catch @panic("OOM");
+    const flags: []const []const u8 = &.{ "-std=c++17", "-include", traits_header, "-fno-exceptions", "-fno-rtti", "-ffp-contract=off", "-DJPH_CROSS_PLATFORM_DETERMINISTIC", "-DNDEBUG" };
     module.addIncludePath(b.path(root));
     module.addCSourceFiles(.{ .root = b.path(root), .files = &sources, .flags = flags });
     module.addCSourceFile(.{ .file = b.path("src/platform/jolt_c/physics.cpp"), .flags = flags });

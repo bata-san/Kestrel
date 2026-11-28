@@ -168,7 +168,7 @@ pub fn encode(out: []u8, desc: Description, levels: []const []const u8, entries:
     @memset(out, 0);
     @memcpy(out[0..12], &identifier);
     const header = [9]u32{
-        @intFromEnum(desc.format), 1, desc.width, desc.height, 0, 0, 1, @intCast(levels.len), 0,
+        @backingInt(desc.format), 1, desc.width, desc.height, 0, 0, 1, @intCast(levels.len), 0,
     };
     for (header, 0..) |word, i| std.mem.writeInt(u32, out[12 + i * 4 ..][0..4], word, .little);
     const index = 12 + 36;
@@ -219,7 +219,7 @@ pub const Parsed = struct {
             const len = std.mem.readInt(u32, kv[0..4], .little);
             if (len > kv.len - 4) return null;
             const entry = kv[4..][0..len];
-            const nul = std.mem.indexOfScalar(u8, entry, 0) orelse return null;
+            const nul = std.mem.findScalar(u8, entry, 0) orelse return null;
             if (std.mem.eql(u8, entry[0..nul], key)) return entry[nul + 1 ..];
             const step = 4 + align4(len);
             if (step > kv.len) return null;
@@ -251,7 +251,7 @@ pub fn parse(bytes: []const u8) Error!Parsed {
         if (offset > bytes.len or len > bytes.len - offset) return error.InvalidKtx2;
     }
     return .{
-        .desc = .{ .format = @enumFromInt(h[0]), .width = h[2], .height = h[3] },
+        .desc = .{ .format = @fromBackingInt(@intCast(h[0])), .width = h[2], .height = h[3] },
         .level_count = level_count,
         .bytes = bytes,
         .kvd = bytes[kvd_offset..][0..kvd_len],
@@ -262,7 +262,8 @@ pub fn parse(bytes: []const u8) Error!Parsed {
 test "KTX2 round trip with key/value data and level alignment" {
     var base: [64]u8 = undefined;
     for (&base, 0..) |*b, i| b.* = @intCast(i);
-    const small = [_]u8{ 0xAA, 0xBB, 0xCC, 0xDD } ** 4;
+    const blocks: [4][4]u8 = @splat(.{ 0xAA, 0xBB, 0xCC, 0xDD });
+    const small: [16]u8 = @bitCast(blocks);
     const levels = [_][]const u8{ &base, &small };
     const entries = [_]KeyValue{ .{ .key = "KTXwriter", .value = "Kestrel\x00" }, .{ .key = "KestrelCache", .value = "abc" } };
     const desc: Description = .{ .format = .bc7_srgb_block, .width = 7, .height = 5 };

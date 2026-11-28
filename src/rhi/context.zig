@@ -113,11 +113,11 @@ pub const Context = struct {
         const indices = [_]u32{ families.graphics.index, families.compute_only.index, families.transfer_only.index };
         for (handles, 0..) |handle, q| {
             if (handle == null) continue;
-            const queue: Queue = @enumFromInt(q);
+            const queue: Queue = @fromBackingInt(@intCast(q));
             var name: [96]u8 = undefined;
             ctx.queues[q] = .{
                 .handle = handle,
-                .timeline = try objects.createTimeline(&device, try std.fmt.bufPrintZ(&name, "{s} queue timeline", .{@tagName(queue)}), 0),
+                .timeline = try objects.createTimeline(&device, try std.mem.printSentinel(&name, "{s} queue timeline", .{@tagName(queue)}, 0), 0),
             };
             for (&ctx.frames, 0..) |*frame, slot| {
                 for (&frame.queues[q], 0..) |*pool, thread| {
@@ -140,7 +140,7 @@ pub const Context = struct {
         };
         try check(d.vkCreateCommandPool(device, &info, null, &pool.handle), "vkCreateCommandPool");
         var name: [96]u8 = undefined;
-        try self.device.setDebugName(vk.VK_OBJECT_TYPE_COMMAND_POOL, @intFromPtr(pool.handle), try std.fmt.bufPrintZ(&name, "{s} pool {d}/{d}", .{ @tagName(queue), frame, thread }));
+        try self.device.setDebugName(vk.VK_OBJECT_TYPE_COMMAND_POOL, @intFromPtr(pool.handle), try std.mem.printSentinel(&name, "{s} pool {d}/{d}", .{ @tagName(queue), frame, thread }, 0));
         const allocate: vk.VkCommandBufferAllocateInfo = .{
             .sType = vk.VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
             .commandPool = pool.handle,
@@ -150,7 +150,7 @@ pub const Context = struct {
         var handles: [commands_per_pool]vk.VkCommandBuffer = undefined;
         try check(d.vkAllocateCommandBuffers(device, &allocate, &handles), "vkAllocateCommandBuffers");
         for (handles, 0..) |handle, index| {
-            try self.device.setDebugName(vk.VK_OBJECT_TYPE_COMMAND_BUFFER, @intFromPtr(handle), try std.fmt.bufPrintZ(&name, "{s} command buffer {d}/{d}/{d}", .{ @tagName(queue), frame, thread, index }));
+            try self.device.setDebugName(vk.VK_OBJECT_TYPE_COMMAND_BUFFER, @intFromPtr(handle), try std.mem.printSentinel(&name, "{s} command buffer {d}/{d}/{d}", .{ @tagName(queue), frame, thread, index }, 0));
             pool.commands[index] = try self.commands.add(.{ .handle = handle, .frame = frame, .queue = queue });
         }
     }
@@ -295,7 +295,7 @@ pub fn beginCommands(queue: Queue, thread: u32) !CommandBuffer {
     const ctx = try get();
     if (!ctx.frame_open) return error.NoOpenFrame;
     if (thread >= recording_threads) return error.InvalidRecordingThread;
-    const pool = &ctx.frames[ctx.frame_index].queues[@intFromEnum(queue)][thread];
+    const pool = &ctx.frames[ctx.frame_index].queues[@backingInt(queue)][thread];
     if (pool.handle == null) return error.VulkanQueueUnavailable;
     if (pool.used == commands_per_pool) return error.CommandPoolFull;
     const id = pool.commands[pool.used];
@@ -330,7 +330,7 @@ pub fn setCommandDependency(id: CommandBuffer, source: Queue, value: u64) !void 
     const ctx = try get();
     const command = try ctx.activeCommand(id);
     if (command.phase != .recording) return error.CommandBufferNotRecording;
-    const queue = ctx.queues[@intFromEnum(source)];
+    const queue = ctx.queues[@backingInt(source)];
     if (queue.timeline == null or value == 0 or value > queue.submitted) return error.ValueNotSubmitted;
     if (command.dependency_value != 0) return error.CommandDependencyAlreadySet;
     command.dependency_queue = source;
@@ -345,7 +345,7 @@ pub fn submit(queue: Queue, commands: []const CommandBuffer, waits: []const Subm
 pub fn submitWithBinarySignal(queue: Queue, commands: []const CommandBuffer, waits: []const SubmitWait, binary: objects.Semaphore) !u64 {
     const ctx = try get();
     if (!ctx.frame_open) return error.NoOpenFrame;
-    const q = @intFromEnum(queue);
+    const q = @backingInt(queue);
     const state = &ctx.queues[q];
     if (state.handle == null) return error.VulkanQueueUnavailable;
     if (commands.len > commands_per_pool * recording_threads or waits.len > max_submit_waits) return error.SubmitTooLarge;
@@ -365,7 +365,7 @@ pub fn submitWithBinarySignal(queue: Queue, commands: []const CommandBuffer, wai
     var wait_count: usize = 0;
     for (waits) |wait| {
         const semaphore = if (wait.queue) |source| native: {
-            const owner = ctx.queues[@intFromEnum(source)];
+            const owner = ctx.queues[@backingInt(source)];
             if (owner.timeline == null or wait.value > owner.submitted) return error.ValueNotSubmitted;
             break :native owner.timeline;
         } else native: {
@@ -385,7 +385,7 @@ pub fn submitWithBinarySignal(queue: Queue, commands: []const CommandBuffer, wai
         if (command.dependency_value == 0) continue;
         try appendWait(&native_waits, &wait_count, .{
             .sType = vk.VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
-            .semaphore = ctx.queues[@intFromEnum(command.dependency_queue)].timeline,
+            .semaphore = ctx.queues[@backingInt(command.dependency_queue)].timeline,
             .value = command.dependency_value,
             .stageMask = Stage.all_commands,
         });
@@ -440,7 +440,7 @@ fn appendWait(waits: *[max_submit_waits]vk.VkSemaphoreSubmitInfo, count: *usize,
 
 pub fn waitValue(queue: Queue, value: u64) !void {
     const ctx = try get();
-    const q = @intFromEnum(queue);
+    const q = @backingInt(queue);
     if (ctx.queues[q].handle == null) return error.VulkanQueueUnavailable;
     if (value > ctx.queues[q].submitted) return error.ValueNotSubmitted;
     var targets: Values = @splat(0);

@@ -1,6 +1,6 @@
 const std = @import("std");
 
-pub fn addTests(b: *std.Build, optimize: std.builtin.OptimizeMode) void {
+pub fn addTests(b: *std.Build, optimize: std.lang.Optimize) void {
     const math_only = b.createModule(.{
         .root_source_file = b.path("src/core/math/bvh_core.zig"),
         .target = b.graph.host,

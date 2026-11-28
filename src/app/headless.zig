@@ -107,7 +107,7 @@ pub const Offscreen = struct {
         errdefer for (pass.targets[0..initialized]) |target| target.retire() catch {};
         for (&pass.targets, 0..) |*target, index| {
             var name: [64]u8 = undefined;
-            target.* = try Target.init(try std.fmt.bufPrintZ(&name, "Headless color target {d}", .{index}), size);
+            target.* = try Target.init(try std.mem.printSentinel(&name, "Headless color target {d}", .{index}, 0), size);
             initialized += 1;
         }
         return pass;
@@ -303,7 +303,7 @@ pub fn verifyShaderReload(
     }
     const old_color = "1.0, 128.0 / 255.0, 0.0, 1.0";
     const new_color = "0.0, 1.0, 0.0, 1.0";
-    const offset = std.mem.indexOf(u8, original, old_color) orelse return error.ReloadFixtureColorMissing;
+    const offset = std.mem.find(u8, original, old_color) orelse return error.ReloadFixtureColorMissing;
     {
         const changed = try platform.file.File.create(shader);
         defer changed.close();

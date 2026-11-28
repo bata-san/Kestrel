@@ -5,11 +5,11 @@ const console = @import("platform").console;
 pub const Level = enum { debug, info, warn, err };
 
 pub fn write(comptime level: Level, comptime scope: @EnumLiteral(), fields: anytype) void {
-    if (builtin.mode != .Debug and level == .debug) return;
+    if (builtin.optimize != .debug and level == .debug) return;
     var buffer: [1024]u8 = undefined;
     const line = format(&buffer, level, scope, fields) catch
         format(&buffer, level, scope, .{ .truncated = true }) catch
-        "level=" ++ @tagName(level) ++ " scope=log truncated=true\n";
+        ("level=" ++ @tagName(level) ++ " scope=log truncated=true\n");
     console.write(line);
 }
 
@@ -17,11 +17,11 @@ fn format(buffer: []u8, comptime level: Level, comptime scope: @EnumLiteral(), f
     var writer = std.Io.Writer.fixed(buffer);
     try writer.writeAll("level=" ++ @tagName(level) ++ " scope=");
     try writeText(&writer, @tagName(scope));
-    inline for (@typeInfo(@TypeOf(fields)).@"struct".fields) |field| {
+    inline for (@typeInfo(@TypeOf(fields)).@"struct".field_names) |field| {
         try writer.writeByte(' ');
-        try writeText(&writer, field.name);
+        try writeText(&writer, field);
         try writer.writeByte('=');
-        try writeValue(&writer, @field(fields, field.name));
+        try writeValue(&writer, @field(fields, field));
     }
     try writer.writeByte('\n');
     return writer.buffered();

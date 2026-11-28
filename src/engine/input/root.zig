@@ -249,7 +249,7 @@ pub const Map = struct {
             const is_down = value.down != 0;
             // A press and release between two frame samples is not lost.
             const pressed = !was_down and (is_down or value.pressed != 0);
-            const released = !is_down and (was_down or value.released != 0 and pressed);
+            const released = !is_down and (was_down or (value.released != 0 and pressed));
             action.* = .{ .down = value.down, .pressed = @intFromBool(pressed), .released = @intFromBool(released) };
             latched.down = action.down;
             latched.pressed |= action.pressed;

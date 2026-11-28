@@ -160,8 +160,46 @@ const KeyFields = extern struct {
 
 const Key = [2]u64;
 
+const max_mips = 32;
+// Match the C wrapper layout explicitly. Zig slice layout is not a C ABI.
+// These hashes feed persisted cache keys and payload validation, so changing
+// seeds or concatenation would invalidate caches even if rendering matched.
+// Keep the two independent seeded XXH3-64 calls; XXH3-128 is a different
+// algorithm and is incompatible with the existing two-word key.
+const HashPart = extern struct { bytes: [*]const u8, len: usize };
+extern fn kestrel_xxh3(bytes: [*]const u8, len: usize, seed: u64) u64;
+extern fn kestrel_xxh3_parts(parts: [*]const HashPart, len: usize) u64;
+
 fn hash128(bytes: []const u8) [2]u64 {
-    return .{ std.hash.XxHash3.hash(0, bytes), std.hash.XxHash3.hash(0x9E37_79B9_7F4A_7C15, bytes) };
+    return .{
+        kestrel_xxh3(bytes.ptr, bytes.len, 0),
+        kestrel_xxh3(bytes.ptr, bytes.len, 0x9E37_79B9_7F4A_7C15),
+    };
+}
+
+fn hashMipData(level_data: []const []const u8) u64 {
+    // Hash mip bytes in logical mip order, ignoring KTX2 padding between
+    // levels. Hashing a raw file span would change the cache checksum.
+    // The C state stays on the stack and no contiguous copy is required.
+    var parts: [max_mips]HashPart = undefined;
+    for (level_data, parts[0..level_data.len]) |bytes, *part| {
+        part.* = .{ .bytes = bytes.ptr, .len = bytes.len };
+    }
+    return kestrel_xxh3_parts(&parts, level_data.len);
+}
+
+test "cache keys and split payload hashes match the existing XXH3 format" {
+    var bytes: [1039]u8 = undefined;
+    for (&bytes, 0..) |*byte, i| byte.* = @truncate(i);
+    for ([_]usize{ 0, 4, 16, 128, 240, bytes.len }) |len| {
+        const input = bytes[0..len];
+        try std.testing.expectEqual([2]u64{
+            std.hash.XxHash3.hash(0, input),
+            std.hash.XxHash3.hash(0x9E37_79B9_7F4A_7C15, input),
+        }, hash128(input));
+    }
+    const parts = [_][]const u8{ bytes[0..63], bytes[63..870], bytes[870..] };
+    try std.testing.expectEqual(std.hash.XxHash3.hash(0, &bytes), hashMipData(&parts));
 }
 
 const kvd_key = "KestrelCache";
@@ -232,7 +270,7 @@ const Jobs = struct {
             p.content[1] = .{ 0, 0 };
             // Channels of a missing second input become 1 (white, full metal / rough, opaque).
             for (&p.swizzle) |*pick| {
-                if (@intFromEnum(pick.*) >= @intFromEnum(Pick.r1) and @intFromEnum(pick.*) <= @intFromEnum(Pick.a1)) pick.* = .one;
+                if (@backingInt(pick.*) >= @backingInt(Pick.r1) and @backingInt(pick.*) <= @backingInt(Pick.a1)) pick.* = .one;
             }
         }
         p.width = sizes[0].width;
@@ -245,8 +283,8 @@ const Jobs = struct {
         const p = self.prepared[i];
         const img = self.images[i];
         var fields: KeyFields = .{
-            .kind = @intFromEnum(img.kind),
-            .format = @intFromEnum(img.format),
+            .kind = @backingInt(img.kind),
+            .format = @backingInt(img.format),
             .swizzle = undefined,
             .has_second = @intFromBool(p.has_second),
             .width = p.width,
@@ -256,7 +294,7 @@ const Jobs = struct {
             .bc7_refine = if (img.format == .bc7) self.settings.bc7.refine_passes else 0,
             .content = p.content,
         };
-        for (p.swizzle, &fields.swizzle) |pick, *byte| byte.* = @intFromEnum(pick);
+        for (p.swizzle, &fields.swizzle) |pick, *byte| byte.* = @backingInt(pick);
         return hash128(std.mem.asBytes(&fields));
     }
 
@@ -375,25 +413,25 @@ const Jobs = struct {
             parsed.desc.height != out_size.height or parsed.level_count != img.mip_count) return .invalid;
         const stored = parsed.value(kvd_key) orelse return .invalid;
         if (stored.len != 24 or !std.mem.eql(u8, stored[0..16], std.mem.asBytes(&k))) return .invalid;
-        var payload = std.hash.XxHash3.init(0);
+        var level_data: [max_mips][]const u8 = undefined;
         var offset: u64 = 0;
         var w = out_size.width;
         var h = out_size.height;
-        for (0..img.mip_count) |level| {
-            const src = parsed.level(@intCast(level));
+        for (level_data[0..levels.len], 0..) |*src, level| {
+            src.* = parsed.level(@intCast(level));
             if (src.len != levelBytes(img.format, w, h)) return .invalid;
-            payload.update(src);
             offset += src.len;
             w = @max(1, w / 2);
             h = @max(1, h / 2);
         }
         if (offset != data.len) return .invalid;
-        if (payload.final() != std.mem.readInt(u64, stored[16..24], .little)) return .invalid;
+        // Complete validation before writing the destination. A corrupt
+        // cache falls through to the cooker with no partial mip published.
+        if (hashMipData(level_data[0..levels.len]) != std.mem.readInt(u64, stored[16..24], .little)) return .invalid;
         offset = 0;
         w = out_size.width;
         h = out_size.height;
-        for (levels, 0..) |*level, index| {
-            const src = parsed.level(@intCast(index));
+        for (levels, level_data[0..levels.len]) |*level, src| {
             @memcpy(data[@intCast(offset)..][0..src.len], src);
             level.* = .{ .offset = img.data_offset + offset, .size = src.len, .width = w, .height = h };
             offset += src.len;
@@ -407,17 +445,15 @@ const Jobs = struct {
         const mark = temp.mark();
         defer temp.resetTo(mark);
         const img = self.images[i];
-        var level_data: [32][]const u8 = undefined;
-        var sizes: [32]u64 = undefined;
-        var payload = std.hash.XxHash3.init(0);
+        var level_data: [max_mips][]const u8 = undefined;
+        var sizes: [max_mips]u64 = undefined;
         for (levels, 0..) |level, index| {
             level_data[index] = data[@intCast(level.offset - img.data_offset)..][0..@intCast(level.size)];
             sizes[index] = level.size;
-            payload.update(level_data[index]);
         }
         var value: [24]u8 = undefined;
         @memcpy(value[0..16], std.mem.asBytes(&k));
-        std.mem.writeInt(u64, value[16..24], payload.final(), .little);
+        std.mem.writeInt(u64, value[16..24], hashMipData(level_data[0..levels.len]), .little);
         const entries = [_]ktx2.KeyValue{
             .{ .key = "KTXwriter", .value = "Kestrel asset cook\x00" },
             .{ .key = kvd_key, .value = &value },
@@ -464,7 +500,7 @@ fn compose(out: []u8, inputs: [2][]const u8, swizzle: [4]Pick) void {
                 .zero => 0,
                 .one => 255,
                 else => blk: {
-                    const n = @intFromEnum(pick);
+                    const n = @backingInt(pick);
                     break :blk inputs[n / 4][t + n % 4];
                 },
             };

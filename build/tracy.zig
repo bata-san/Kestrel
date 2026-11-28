@@ -1,6 +1,6 @@
 const std = @import("std");
 
-pub fn client(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Step.Compile {
+pub fn client(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize) *std.Build.Step.Compile {
     const root = "src/platform/third_party/tracy/public";
     const module = b.createModule(.{
         .target = target,
@@ -27,7 +27,7 @@ pub fn client(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     return b.addLibrary(.{ .name = "kestrel-tracy", .root_module = module });
 }
 
-pub fn addTests(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, options: *std.Build.Step.Options, lib: ?*std.Build.Step.Compile) void {
+pub fn addTests(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize, options: *std.Build.Step.Options, lib: ?*std.Build.Step.Compile) void {
     const module = b.createModule(.{
         .root_source_file = b.path("src/core/profiler.zig"),
         .target = target,

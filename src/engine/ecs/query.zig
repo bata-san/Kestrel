@@ -25,9 +25,9 @@ pub fn Query(comptime W: type, comptime spec: anytype, comptime filter: anytype)
     const R = W.Registry;
     const Mask = R.ComponentMask;
     const F = @TypeOf(filter);
-    inline for (@typeInfo(F).@"struct".fields) |field| {
-        if (!std.mem.eql(u8, field.name, "with") and !std.mem.eql(u8, field.name, "without") and !std.mem.eql(u8, field.name, "changed")) {
-            @compileError("unknown query filter field: " ++ field.name);
+    inline for (@typeInfo(F).@"struct".field_names) |field| {
+        if (!std.mem.eql(u8, field, "with") and !std.mem.eql(u8, field, "without") and !std.mem.eql(u8, field, "changed")) {
+            @compileError("unknown query filter field: " ++ field);
         }
     }
 

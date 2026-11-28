@@ -159,7 +159,7 @@ pub const GiPush = extern struct {
     instance_id: u32 = 0,
     material_id: u32 = 0,
     depth_image: u32 = 0,
-    gtao_image: u32 = 0,
+    reserved: u32 = 0,
     source_image: u32 = 0,
     destination_image: u32 = 0,
     padding: u32 = 0,
@@ -203,17 +203,14 @@ pub const UpscalePush = extern struct {
 };
 
 pub const types = .{
-    Vertex,       Instance,    CubePush,     Extent,    PostPush, Matrix,   SurfaceMap,    Surface,      Placement,
-    Punctual,     DebugVertex, SceneStreams, ScenePush, DfgPush,  TonePush, LightingFrame, AerialSample, AtmospherePush,
-    ExposurePush,
-    GtaoPush,
-    GiPush,
-    UpscalePush,
+    Vertex,       Instance,    CubePush,     Extent,      PostPush, Matrix,   SurfaceMap,    Surface,      Placement,
+    Punctual,     DebugVertex, SceneStreams, ScenePush,   DfgPush,  TonePush, LightingFrame, AerialSample, AtmospherePush,
+    ExposurePush, GtaoPush,    GiPush,       UpscalePush,
 };
 
 pub fn name(comptime T: type) []const u8 {
     const full = @typeName(T);
-    return full[(std.mem.lastIndexOfScalar(u8, full, '.') orelse unreachable) + 1 ..];
+    return full[(std.mem.findScalarLast(u8, full, '.') orelse unreachable) + 1 ..];
 }
 
 fn slangType(comptime T: type) []const u8 {
@@ -233,8 +230,9 @@ pub const declarations = result: {
     var source: []const u8 = std.fmt.comptimePrint("// Generated from Zig GPU types.\nstatic const float hdrUnit = {d}.0;\n", .{hdr_unit});
     for (types) |T| {
         source = source ++ "struct " ++ name(T) ++ "\n{\n";
-        for (@typeInfo(T).@"struct".fields) |field| {
-            source = source ++ "    " ++ slangType(field.type) ++ " " ++ field.name ++ ";\n";
+        const info = @typeInfo(T).@"struct";
+        for (info.field_names, info.field_types) |field_name, field_type| {
+            source = source ++ "    " ++ slangType(field_type) ++ " " ++ field_name ++ ";\n";
         }
         source = source ++ "};\n\n";
     }

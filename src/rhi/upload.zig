@@ -25,7 +25,7 @@ pub const State = struct {
     fn reclaim(self: *State, ctx: *context.Context, queue: context.Queue) !void {
         if (self.count == 0) return;
         var completed: u64 = 0;
-        const timeline = ctx.queues[@intFromEnum(queue)].timeline;
+        const timeline = ctx.queues[@backingInt(queue)].timeline;
         try @import("vk/loader.zig").check(
             ctx.device.dispatch.vkGetSemaphoreCounterValue(ctx.device.handle, timeline, &completed),
             "vkGetSemaphoreCounterValue",

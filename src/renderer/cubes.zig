@@ -74,7 +74,7 @@ pub const Pass = struct {
                     @as(f32, @floatFromInt(y)) - 49.5,
                     112.0 + @as(f32, @floatFromInt(phase)) * 0.125,
                 },
-                .image = material_indices[(x / 4 + y / 4 * 5 + x % 2 + y % 2 * 3) % material_count],
+                .image = material_indices[(x / 4 + (y / 4) * 5 + x % 2 + (y % 2) * 3) % material_count],
             };
         }
         try rhi.prepareUpload();
@@ -178,7 +178,7 @@ pub const Pass = struct {
             .instances = .{ .value = try rhi.bufferDeviceAddress(ctx.buffer(.instances, 0)) },
             .mesh_indices = .{ .value = (try rhi.bufferDeviceAddress(indices)) + @offsetOf(IndexData, "mesh") },
             .inverse_aspect = @as(f32, @floatFromInt(data.extent.height)) / @as(f32, @floatFromInt(data.extent.width)),
-            .sampler_index = @intFromEnum(rhi.PredefinedSampler.nearest_repeat),
+            .sampler_index = @backingInt(rhi.PredefinedSampler.nearest_repeat),
         };
         if (!try rhi.pipelineReady(data.pipeline)) return;
         try rhi.bindGraphicsPipeline(ctx.cmd, data.pipeline);

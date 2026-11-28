@@ -68,7 +68,7 @@ test "mip counts and sizes include non power of two" {
     var arena = try scratchArena();
     defer arena.deinit() catch unreachable;
     var pixels: [5 * 3 * 4]u8 = undefined;
-    for (&pixels, 0..) |*p, i| p.* = @intCast(i * 3 % 256);
+    for (&pixels, 0..) |*p, i| p.* = @intCast((i * 3) % 256);
     var out: [(15 + 2 + 1) * 4]u8 = undefined;
     var levels: [3]image.MipLevel = undefined;
     const used = arena.stats().used;

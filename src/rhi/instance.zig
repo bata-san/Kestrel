@@ -221,7 +221,7 @@ fn validationCallback(
         }
         _ = @atomicRmw(u32, &counters.warnings, .Add, 1, .monotonic);
         log.write(.warn, .vulkan, fields);
-    } else if (std.mem.indexOf(u8, id, "DEBUG-PRINTF") != null or std.mem.indexOf(u8, id, "DebugPrintf") != null) {
+    } else if (std.mem.find(u8, id, "DEBUG-PRINTF") != null or std.mem.find(u8, id, "DebugPrintf") != null) {
         _ = @atomicRmw(u32, &counters.info, .Add, 1, .monotonic);
         log.write(.info, .vulkan, .{ .event = .shader_debug_printf, .message = fields.message });
     }

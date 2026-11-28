@@ -260,7 +260,7 @@ test "structural changes through command buffers do not allocate within pool cap
 }
 
 test "parallel query visits every chunk once" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     var arena = try core.memory.Arena.init(16 * 1024 * 1024);
     defer arena.deinit() catch unreachable;
     const sched = try core.jobs.Scheduler.init(&arena, .{ .worker_count = 3, .pin_to_p_cores = false });
@@ -458,7 +458,7 @@ test "random operation sequence matches brute force (10k ops, fixed seed)" {
             if (deferred) try pending.append(testing.allocator, p) else applyModel(&model[e.index()], p);
         } else {
             const index = alive_list.items[rng.below(@intCast(alive_list.items.len))];
-            const kind: PendingKind = @enumFromInt(1 + rng.below(@typeInfo(PendingKind).@"enum".fields.len - 1));
+            const kind: PendingKind = @fromBackingInt(@intCast(1 + rng.below(@typeInfo(PendingKind).@"enum".field_names.len - 1)));
             const p: Pending = .{ .kind = kind, .e = model[index].e, .value = rng.below(3) };
             try record(world, model[index].e, p, deferred);
             if (deferred) try pending.append(testing.allocator, p) else applyModel(&model[index], p);

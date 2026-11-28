@@ -133,8 +133,8 @@ pub fn pipelineBarrier(
             .srcAccessMask = barrier.src.access,
             .dstStageMask = barrier.dst.stages,
             .dstAccessMask = barrier.dst.access,
-            .oldLayout = @intFromEnum(barrier.old_layout),
-            .newLayout = @intFromEnum(barrier.new_layout),
+            .oldLayout = @backingInt(barrier.old_layout),
+            .newLayout = @backingInt(barrier.new_layout),
             .srcQueueFamilyIndex = barrier.ownership.source,
             .dstQueueFamilyIndex = barrier.ownership.destination,
             .image = texture.handle,
@@ -209,7 +209,7 @@ pub fn beginRenderingWithDepth(id: CommandBuffer, extent: Extent2D, color: ?Colo
         attachment = .{
             .sType = vk.VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
             .imageView = view.handle,
-            .imageLayout = @intFromEnum(target.layout),
+            .imageLayout = @backingInt(target.layout),
             .loadOp = if (target.load) vk.VK_ATTACHMENT_LOAD_OP_LOAD else vk.VK_ATTACHMENT_LOAD_OP_CLEAR,
             .storeOp = vk.VK_ATTACHMENT_STORE_OP_STORE,
             .clearValue = .{ .color = .{ .float32 = target.clear } },
@@ -282,5 +282,5 @@ pub fn copyTextureToBuffer(
         .imageSubresource = .{ .aspectMask = vk.VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1 },
         .imageExtent = .{ .width = extent.width, .height = extent.height, .depth = 1 },
     };
-    ctx.device.dispatch.vkCmdCopyImageToBuffer(handle, texture.handle, @intFromEnum(layout), buffer.handle, 1, &region);
+    ctx.device.dispatch.vkCmdCopyImageToBuffer(handle, texture.handle, @backingInt(layout), buffer.handle, 1, &region);
 }

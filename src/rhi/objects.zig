@@ -24,7 +24,7 @@ const HeapPool = Pool(HeapObject, opaque {});
 /// Device memory shared by placed resources whose lifetimes the caller keeps disjoint.
 pub const AliasHeap = HeapPool.Id;
 
-pub const BufferUsage = packed struct(u32) {
+pub const BufferUsage = bitpack struct(u32) {
     transfer_src: bool = false,
     transfer_dst: bool = false,
     uniform_texel: bool = false,
@@ -37,7 +37,7 @@ pub const BufferUsage = packed struct(u32) {
     reserved: u23 = 0,
 };
 
-pub const TextureUsage = packed struct(u32) {
+pub const TextureUsage = bitpack struct(u32) {
     transfer_src: bool = false,
     transfer_dst: bool = false,
     sampled: bool = false,
@@ -59,7 +59,7 @@ pub const Format = enum(u32) {
     d32_float = vk.VK_FORMAT_D32_SFLOAT,
 };
 
-pub const Aspect = packed struct(u32) {
+pub const Aspect = bitpack struct(u32) {
     color: bool = false,
     depth: bool = false,
     stencil: bool = false,
@@ -303,8 +303,8 @@ fn textureInfo(ctx: *const context.Context, desc: TextureDesc) !vk.VkImageCreate
     return .{
         .sType = vk.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         .flags = if (desc.cube_compatible) vk.VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT else 0,
-        .imageType = @intFromEnum(desc.kind),
-        .format = @intFromEnum(desc.format),
+        .imageType = @backingInt(desc.kind),
+        .format = @backingInt(desc.format),
         .extent = .{ .width = desc.width, .height = desc.height, .depth = desc.depth },
         .mipLevels = desc.mip_count,
         .arrayLayers = desc.layers,
@@ -375,8 +375,8 @@ pub fn createTextureView(desc: TextureViewDesc) !TextureView {
     const info: vk.VkImageViewCreateInfo = .{
         .sType = vk.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
         .image = texture.handle,
-        .viewType = @intFromEnum(desc.kind),
-        .format = @intFromEnum(texture.format),
+        .viewType = @backingInt(desc.kind),
+        .format = @backingInt(texture.format),
         .subresourceRange = nativeRange(desc.range),
     };
     var handle: vk.VkImageView = null;

@@ -19,14 +19,14 @@ pub const Library = enum(usize) {
         @memcpy(path[len..][0..suffix.len], suffix);
         path[len + suffix.len] = 0;
         const handle = LoadLibraryW(path[0 .. len + suffix.len :0]) orelse return error.LibraryLoadFailed;
-        return @enumFromInt(@intFromPtr(handle));
+        return @fromBackingInt(@intCast(@intFromPtr(handle)));
     }
 
     pub fn symbol(self: Library, name: [*:0]const u8) ?Proc {
-        return GetProcAddress(@ptrFromInt(@intFromEnum(self)), name);
+        return GetProcAddress(@ptrFromInt(@backingInt(self)), name);
     }
 
     pub fn close(self: Library) void {
-        _ = FreeLibrary(@ptrFromInt(@intFromEnum(self)));
+        _ = FreeLibrary(@ptrFromInt(@backingInt(self)));
     }
 };

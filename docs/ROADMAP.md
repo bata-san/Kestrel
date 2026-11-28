@@ -133,9 +133,9 @@ flowchart LR
 | **CORTAO** | AO とベントノーマル(RENDERING.md §4.4) | M3a-1 の直後 | MIT | HLSL 版を Slang に移植して `shaders/third_party/cortao/` に置く。オクルーダの LUT も同梱 |
 | (済)stb_image・MikkTSpace・ufbx | 画像・接線・FBX | R0 | MIT / zlib / MIT | 取り込み済み |
 
-**zig-gamedev のバインディング**(ztracy・zphysics・zgui・zmesh・zaudio など、どれも MIT 表記)は、Zig から使う形の参考になる。ただし 2026-11-28 時点で、main ブランチの `build.zig.zon` は多くが `minimum_zig_version = "0.17.0"`(zphysics は 0.15.1)で、Kestrel が固定している **Zig 0.16.0 とは合わない**。採用時は次のどちらかにする。
+**zig-gamedev のバインディング**(ztracy・zphysics・zgui・zmesh・zaudio など、どれも MIT 表記)は、Zig から使う形の参考になる。ただし 2026-11-28 時点で、main ブランチの `build.zig.zon` は多くが `minimum_zig_version = "0.17.0"`(zphysics は 0.15.1)で、Kestrel が固定している **Zig 0.18.0-dev での互換性は個別に確認が必要**。採用時は次のどちらかにする。
 
-1. Zig 0.16.0 で通るタグ・コミットを固定して使う(`build.zig.zon` の依存として、ハッシュ固定)。
+1. `.zig-version` の版で通るタグ・コミットを固定して使う(`build.zig.zon` の依存として、ハッシュ固定)。
 2. C / C++ のソース(と C API)だけを `src/platform/third_party/` に取り込み、Zig 側の薄いバインディングは自前で書く(std の変動を局所化する AGENTS.md の方針に合う。既定はこちら)。
 
 Recast / Detour の Zig バインディングは zig-gamedev には見当たらない(一覧の一部のみ確認)。

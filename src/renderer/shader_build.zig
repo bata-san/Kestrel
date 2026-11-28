@@ -34,7 +34,7 @@ pub fn main(init: std.process.Init) !void {
 // Slang emits make-style escaped drive letters and backslashes. Zig accepts
 // quoted prerequisites with forward slashes, including paths containing spaces.
 fn normalizeDependencies(allocator: std.mem.Allocator, raw: []const u8) ![]const u8 {
-    const separator = std.mem.indexOf(u8, raw, ": ") orelse return error.InvalidShaderDepfile;
+    const separator = std.mem.find(u8, raw, ": ") orelse return error.InvalidShaderDepfile;
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(allocator, "shader:");
     var quoted = false;
@@ -96,11 +96,12 @@ fn verify(root: Value) !void {
         try expectInt(try get(size, "value"), @sizeOf(T), type_name, "size");
         try expectInt(try get(size, "alignment"), @alignOf(T), type_name, "alignment");
         const fields = try get(actual, "fields");
-        inline for (@typeInfo(T).@"struct".fields) |field| {
-            const reflected = try named(fields, "name", field.name);
+        const info = @typeInfo(T).@"struct";
+        inline for (info.field_names, info.field_types) |field_name, field_type| {
+            const reflected = try named(fields, "name", field_name);
             const binding = try get(reflected, "binding");
-            try expectInt(try get(binding, "offset"), @offsetOf(T, field.name), type_name, field.name ++ " offset");
-            try expectInt(try get(binding, "size"), @sizeOf(field.type), type_name, field.name ++ " size");
+            try expectInt(try get(binding, "offset"), @offsetOf(T, field_name), type_name, field_name ++ " offset");
+            try expectInt(try get(binding, "size"), @sizeOf(field_type), type_name, field_name ++ " size");
         }
     }
 }
@@ -111,7 +112,7 @@ fn runReloadTest(init: std.process.Init, executable: []const u8) !void {
     var random: [12]u8 = undefined;
     init.io.random(&random);
     try dir.createDirPath(init.io, ".zig-cache/tmp");
-    const scratch = try std.fmt.allocPrint(allocator, ".zig-cache/tmp/shader-reload-{s}", .{std.fmt.bytesToHex(random, .lower)});
+    const scratch = try allocator.print(".zig-cache/tmp/shader-reload-{s}", .{std.fmt.bytesToHex(random, .lower)});
     try dir.createDir(init.io, scratch, .default_dir);
     defer dir.deleteTree(init.io, scratch) catch {};
     const source = try dir.openDir(init.io, "shaders", .{ .iterate = true });
@@ -119,7 +120,7 @@ fn runReloadTest(init: std.process.Init, executable: []const u8) !void {
     const target = try dir.openDir(init.io, scratch, .{});
     defer target.close(init.io);
     var entries = try source.walk(allocator);
-    defer entries.deinit();
+    defer entries.deinit(init.io);
     while (try entries.next(init.io)) |entry| {
         switch (entry.kind) {
             .directory => try target.createDir(init.io, entry.path, .default_dir),
@@ -132,19 +133,18 @@ fn runReloadTest(init: std.process.Init, executable: []const u8) !void {
         .stdout_limit = .limited(256 * 1024),
         .stderr_limit = .limited(256 * 1024),
     });
-    if (builtin.os.tag == .windows) {
-        // Zig 0.16 treats inherited stderr as synchronous and panics if an
-        // overlapped pipe returns STATUS_PENDING while relaying the child log.
+    if (builtin.target.os.tag == .windows) {
+        // Use the Win32 console layer for inherited overlapped pipe handles.
         platform.console.write(result.stdout);
         platform.console.write(result.stderr);
     } else {
         std.debug.print("{s}{s}", .{ result.stdout, result.stderr });
     }
     if (result.term != .exited or result.term.exited != 0) return error.HotReloadGpuTestFailed;
-    if (std.mem.indexOf(u8, result.stderr, "event=shader_compile_failed") == null or
-        std.mem.indexOf(u8, result.stderr, "event=shader_compiler_output") == null)
+    if (std.mem.find(u8, result.stderr, "event=shader_compile_failed") == null or
+        std.mem.find(u8, result.stderr, "event=shader_compiler_output") == null)
         return error.ShaderCompileDiagnosticMissing;
-    if (std.mem.indexOf(u8, result.stderr, "event=shader_debug_printf") == null or
-        std.mem.indexOf(u8, result.stderr, "Kestrel triangle fragment") == null)
+    if (std.mem.find(u8, result.stderr, "event=shader_debug_printf") == null or
+        std.mem.find(u8, result.stderr, "Kestrel triangle fragment") == null)
         return error.ShaderDebugPrintfMissing;
 }

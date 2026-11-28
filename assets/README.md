@@ -60,7 +60,7 @@ FBX ローダとテクスチャ圧縮(タスク C3)の計測用。`tools/fetch-a
 読み込み例(テクスチャはファイル名で探すので、展開したディレクトリを `--search-dir` に並べる):
 
 ```
-zig build asset-info -Doptimize=ReleaseFast -- E:/KestrelAssets/IntelSponza/New_Sponza_001_fbx/New_Sponza_001.fbx ^
+zig build asset-info -Doptimize=fast -- E:/KestrelAssets/IntelSponza/New_Sponza_001_fbx/New_Sponza_001.fbx ^
   --compress bc --cache-dir E:/KestrelAssets/cache ^
   --search-dir E:/KestrelAssets/IntelSponza/textures_01 --search-dir E:/KestrelAssets/IntelSponza/textures_02 ^
   --search-dir E:/KestrelAssets/IntelSponza/textures_03

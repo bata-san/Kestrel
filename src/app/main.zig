@@ -216,7 +216,8 @@ fn parseOptions(iter: *std.process.Args.Iterator, allocator: std.mem.Allocator) 
         }
     }
     if (opts.record_input != null and opts.replay_input != null) return error.ConflictingInputModes;
-    if (opts.record_input != null and opts.record_input.?.len == 0 or opts.replay_input != null and opts.replay_input.?.len == 0) return error.MissingInputPath;
+    if ((opts.record_input != null and opts.record_input.?.len == 0) or
+        (opts.replay_input != null and opts.replay_input.?.len == 0)) return error.MissingInputPath;
     opts.models = models.items;
     opts.assets.texture_search_dirs = texture_dirs.items;
     if (opts.gpu_test_shader_reload and (!opts.headless or opts.scene != .triangle or
@@ -650,14 +651,19 @@ fn loadModels(scratch: *core.memory.Arena, opts: Options) !renderer.render_scene
 
 fn updateViewer(view: *renderer.render_scene.View, input: *const input_map.Sample) void {
     for ('0'..'9') |key| {
-        if (input.keys[key].pressed != 0) view.debug_view = @enumFromInt(key - '0');
+        if (input.keys[key].pressed != 0) view.debug_view = @fromBackingInt(@intCast(key - '0'));
     }
     if (input.keys['I'].pressed != 0) view.sun_elevation = @min(90, view.sun_elevation + 2);
     if (input.keys['K'].pressed != 0) view.sun_elevation = @max(-90, view.sun_elevation - 2);
     if (input.keys['J'].pressed != 0) view.sun_azimuth = @mod(view.sun_azimuth - 5, 360);
     if (input.keys['U'].pressed != 0) view.sun_azimuth = @mod(view.sun_azimuth + 5, 360);
     if (input.keys['X'].pressed != 0) view.exposure = if (view.exposure == .auto) .manual else .auto;
-    if (input.keys['T'].pressed != 0) view.tone_map = switch (view.tone_map) { .agx => .agx_punchy, .agx_punchy => .tony, .tony => .aces, .aces => .agx };
+    if (input.keys['T'].pressed != 0) view.tone_map = switch (view.tone_map) {
+        .agx => .agx_punchy,
+        .agx_punchy => .tony,
+        .tony => .aces,
+        .aces => .agx,
+    };
     if (input.keys['L'].pressed != 0) view.draw_lines = !view.draw_lines;
     const ev_delta = 0.5 * (@as(f32, @floatFromInt(input.keys[0xbb].pressed)) - @as(f32, @floatFromInt(input.keys[0xbd].pressed)));
     if (view.exposure == .auto) {

@@ -107,7 +107,7 @@ pub fn MpmcQueue(comptime T: type) type {
 }
 
 test "MpmcQueue FIFO order, full/empty, and wrap-around" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     const testing = std.testing;
 
     var arena = try Arena.init(Arena.commit_unit);
@@ -134,7 +134,7 @@ test "MpmcQueue FIFO order, full/empty, and wrap-around" {
 }
 
 test "MpmcQueue never reports spurious Full or empty under contention" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     const testing = std.testing;
 
     // The queue holds `capacity` items and each thread holds at most one, so the
@@ -186,7 +186,7 @@ test "MpmcQueue never reports spurious Full or empty under contention" {
     try testing.expectEqual(@as(u32, 0), shared.spurious_empty.load(.monotonic));
 
     // Every item is still present exactly once.
-    var seen = [_]u32{0} ** capacity;
+    var seen: [capacity]u32 = @splat(0);
     while (q.dequeue()) |item| seen[item] += 1;
     for (seen) |count| try testing.expectEqual(@as(u32, 1), count);
 }
