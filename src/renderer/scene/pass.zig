@@ -468,7 +468,6 @@ pub const Pass = struct {
             .tone_map = @intFromEnum(frame.pass.view.tone_map),
             .srgb_attachment = @intFromBool(frame.pass.srgb_attachment),
             .debug_view = @intFromEnum(frame.pass.view.debug_view),
-            .apply_fxaa = @intFromBool(frame.pass.view.upscaler == .fxaa),
         };
         for (&push.shadows, 0..) |*slot, i| slot.* = ctx.image(.shadow_maps, i).sampled.?;
         try rhi.beginRendering(ctx.cmd, frame.extent, .{ .view = ctx.image(.color, 0).view, .layout = .color_attachment });

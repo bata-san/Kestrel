@@ -6,7 +6,7 @@ pub const Alpha = enum(u32) { solid, mask, blend };
 pub const DebugView = enum(u32) { shaded, baseColor, normal, roughness, metallic, occlusion, emissive, lighting, uv, cascades, shadowMap, histogram, skyView };
 pub const Exposure = enum { auto, manual };
 pub const ToneMap = enum(u32) { agx, agx_punchy, tony, aces };
-pub const Upscaler = enum(u32) { off, fxaa, fsr, dlaa, dlss, xess };
+pub const Upscaler = enum(u32) { off, taa, fsr, dlaa, dlss, xess };
 pub const UpscalerQuality = enum(u32) { native, quality, balanced, performance };
 
 pub const Camera = extern struct {
@@ -45,7 +45,7 @@ pub const View = struct {
     sun_azimuth: f32 = -35,
     shadow_distance: f32 = 80,
     draw_lines: bool = false,
-    upscaler: Upscaler = .fxaa,
+    upscaler: Upscaler = .taa,
     upscaler_quality: UpscalerQuality = .quality,
     sharpness: f32 = 0.25,
 };

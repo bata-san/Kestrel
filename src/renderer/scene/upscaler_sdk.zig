@@ -8,7 +8,7 @@ const data = @import("data.zig");
 /// keeping Kestrel's OSS build free of closed-source binary redistribution (see docs/research/licenses.md).
 pub const ActiveBackend = enum {
     off,
-    native_fxaa,
+    builtin_taa_cas,
     builtin_tsr_rcas,
     amd_fsr_sdk,
     nvidia_dlss_sdk,
@@ -16,8 +16,8 @@ pub const ActiveBackend = enum {
 };
 
 pub const Probe = struct {
-    requested: data.Upscaler = .fxaa,
-    active: ActiveBackend = .native_fxaa,
+    requested: data.Upscaler = .taa,
+    active: ActiveBackend = .builtin_taa_cas,
     dll_loaded: bool = false,
     lib: ?std.DynLib = null,
 
@@ -25,7 +25,7 @@ pub const Probe = struct {
         var self: Probe = .{ .requested = requested };
         switch (requested) {
             .off => self.active = .off,
-            .fxaa => self.active = .native_fxaa,
+            .taa => self.active = .builtin_taa_cas,
             .fsr => {
                 if (tryOpenAny(&fsr_libs)) |lib| {
                     self.lib = lib;
