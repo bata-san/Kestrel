@@ -120,6 +120,7 @@ const UpsampleBindings = struct {
 const BuildArgs = struct {
     state: *State,
     draws: []const data.Draw,
+    sun: [3]f32,
     pipeline: rhi.Pipeline,
 };
 
@@ -129,6 +130,12 @@ const TraceArgs = struct {
     full: rhi.Extent2D,
     half: rhi.Extent2D,
 };
+
+fn sunChanged(state: *const State, sun: [3]f32) bool {
+    return @abs(sun[0] - state.lit_sun[0]) > 1e-4 or
+        @abs(sun[1] - state.lit_sun[1]) > 1e-4 or
+        @abs(sun[2] - state.lit_sun[2]) > 1e-4;
+}
 
 pub fn add(
     state: *State,
@@ -148,54 +155,51 @@ pub fn add(
     const mip0 = try builder.import(.{ .buffer = mip0_desc }, .{ .buffer = state.voxel_mip0 }, .after(.compute_storage_write));
     const mip1 = try builder.import(.{ .buffer = mip1_desc }, .{ .buffer = state.voxel_mip1 }, .after(.compute_storage_write));
 
-    const sun_changed = @abs(sun[0] - state.lit_sun[0]) > 1e-4 or
-        @abs(sun[1] - state.lit_sun[1]) > 1e-4 or
-        @abs(sun[2] - state.lit_sun[2]) > 1e-4;
+    // Always declare the build passes so the RenderGraph topology stays invariant across frames
+    // (100% compile cache hit rate) and state flags only flip when commands are actually recorded
+    // (never during dry-run prepare()).
+    try builder.addPass("GI clear", ClearBindings{
+        .accum = accum.bind(.compute_storage_write),
+        .mip0 = mip0.bind(.compute_storage_write),
+    }, BuildArgs{
+        .state = state,
+        .draws = draws,
+        .sun = sun,
+        .pipeline = handles.get("pbr_gi_clear"),
+    }, recordClear);
 
-    if (!state.voxelized) {
-        try builder.addPass("GI clear", ClearBindings{
-            .accum = accum.bind(.compute_storage_write),
-            .mip0 = mip0.bind(.compute_storage_write),
-        }, BuildArgs{
-            .state = state,
-            .draws = draws,
-            .pipeline = handles.get("pbr_gi_clear"),
-        }, recordClear);
+    try builder.addPass("GI voxelize", VoxelizeBindings{
+        .scene = scene.bind(.compute_storage_read),
+        .indices = indices.bind(.compute_storage_read),
+        .accum = accum.bind(.compute_storage_read_write),
+    }, BuildArgs{
+        .state = state,
+        .draws = draws,
+        .sun = sun,
+        .pipeline = handles.get("pbr_gi_voxelize"),
+    }, recordVoxelize);
 
-        try builder.addPass("GI voxelize", VoxelizeBindings{
-            .scene = scene.bind(.compute_storage_read),
-            .indices = indices.bind(.compute_storage_read),
-            .accum = accum.bind(.compute_storage_read_write),
-        }, BuildArgs{
-            .state = state,
-            .draws = draws,
-            .pipeline = handles.get("pbr_gi_voxelize"),
-        }, recordVoxelize);
-    }
+    try builder.addPass("GI relight", RelightBindings{
+        .lighting = lighting.bind(.compute_storage_read),
+        .environment = environment.bind(.compute_storage_read),
+        .accum = accum.bind(.compute_storage_read),
+        .mip0 = mip0.bind(.compute_storage_write),
+    }, BuildArgs{
+        .state = state,
+        .draws = draws,
+        .sun = sun,
+        .pipeline = handles.get("pbr_gi_relight"),
+    }, recordRelight);
 
-    if (!state.voxelized or sun_changed) {
-        try builder.addPass("GI relight", RelightBindings{
-            .lighting = lighting.bind(.compute_storage_read),
-            .environment = environment.bind(.compute_storage_read),
-            .accum = accum.bind(.compute_storage_read),
-            .mip0 = mip0.bind(.compute_storage_write),
-        }, BuildArgs{
-            .state = state,
-            .draws = draws,
-            .pipeline = handles.get("pbr_gi_relight"),
-        }, recordRelight);
-
-        try builder.addPass("GI mip", MipBindings{
-            .mip0 = mip0.bind(.compute_storage_read),
-            .mip1 = mip1.bind(.compute_storage_write),
-        }, BuildArgs{
-            .state = state,
-            .draws = draws,
-            .pipeline = handles.get("pbr_gi_mip"),
-        }, recordMip);
-        state.voxelized = true;
-        state.lit_sun = sun;
-    }
+    try builder.addPass("GI mip", MipBindings{
+        .mip0 = mip0.bind(.compute_storage_read),
+        .mip1 = mip1.bind(.compute_storage_write),
+    }, BuildArgs{
+        .state = state,
+        .draws = draws,
+        .sun = sun,
+        .pipeline = handles.get("pbr_gi_mip"),
+    }, recordMip);
 
     const half: rhi.Extent2D = .{
         .width = @max(1, (extent.width + 1) / 2),
@@ -261,6 +265,7 @@ fn basePush(state: *const State) gpu.GiPush {
 }
 
 fn recordClear(ctx: rg.Context(ClearBindings), args: BuildArgs) anyerror!void {
+    if (args.state.voxelized) return;
     var push = basePush(args.state);
     push.albedo_accum.value = try rhi.bufferDeviceAddress(ctx.buffer(.accum, 0));
     push.voxel_mip0.value = try rhi.bufferDeviceAddress(ctx.buffer(.mip0, 0));
@@ -270,6 +275,7 @@ fn recordClear(ctx: rg.Context(ClearBindings), args: BuildArgs) anyerror!void {
 }
 
 fn recordVoxelize(ctx: rg.Context(VoxelizeBindings), args: BuildArgs) anyerror!void {
+    if (args.state.voxelized) return;
     var push = basePush(args.state);
     push.streams.value = try rhi.bufferDeviceAddress(ctx.buffer(.scene, 0));
     push.indices.value = try rhi.bufferDeviceAddress(ctx.buffer(.indices, 0));
@@ -289,6 +295,7 @@ fn recordVoxelize(ctx: rg.Context(VoxelizeBindings), args: BuildArgs) anyerror!v
 }
 
 fn recordRelight(ctx: rg.Context(RelightBindings), args: BuildArgs) anyerror!void {
+    if (args.state.voxelized and !sunChanged(args.state, args.sun)) return;
     var push = basePush(args.state);
     push.frame.value = try rhi.bufferDeviceAddress(ctx.buffer(.lighting, 0));
     push.albedo_accum.value = try rhi.bufferDeviceAddress(ctx.buffer(.accum, 0));
@@ -299,12 +306,15 @@ fn recordRelight(ctx: rg.Context(RelightBindings), args: BuildArgs) anyerror!voi
 }
 
 fn recordMip(ctx: rg.Context(MipBindings), args: BuildArgs) anyerror!void {
+    if (args.state.voxelized and !sunChanged(args.state, args.sun)) return;
     var push = basePush(args.state);
     push.voxel_mip0.value = try rhi.bufferDeviceAddress(ctx.buffer(.mip0, 0));
     push.voxel_mip1.value = try rhi.bufferDeviceAddress(ctx.buffer(.mip1, 0));
     try rhi.bindComputePipeline(ctx.cmd, args.pipeline);
     try rhi.pushConstants(ctx.cmd, args.pipeline, std.mem.asBytes(&push));
     try rhi.dispatch(ctx.cmd, mip1_x / 4, mip1_y / 4, mip1_z / 4);
+    args.state.voxelized = true;
+    args.state.lit_sun = args.sun;
 }
 
 fn recordTrace(ctx: rg.Context(TraceBindings), args: TraceArgs) anyerror!void {
