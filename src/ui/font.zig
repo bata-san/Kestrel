@@ -110,7 +110,7 @@ pub const FontAtlas = struct {
             .tex_slot = tex_slot,
             .texture_index = tex_idx,
             // Pre-registered bindless linear clamp sampler in descriptor_sets.zig
-            .sampler_index = 1,
+            .sampler_index = 2,
             .baked = baked,
             .is_truetype = loaded_ttf,
         };
