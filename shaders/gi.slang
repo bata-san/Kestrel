@@ -198,7 +198,7 @@ void giRelight(uint3 id : SV_DispatchThreadID)
     // Natural stone/fabric bounce: slight dust desaturation prevents cartoonish oversaturated bleed.
     float albedoLuma = dot(albedo, float3(0.2126, 0.7152, 0.0722));
     float3 bounceAlbedo = lerp(albedo, float3(albedoLuma), 0.18);
-    float3 leavingRadiance = bounceAlbedo * (sunRadiance + skyRadiance) * 1.32;
+    float3 leavingRadiance = bounceAlbedo * (sunRadiance * float3(1.06, 0.99, 0.88) + skyRadiance * float3(0.84, 0.94, 1.14)) * 1.15;
     push.voxel_mip0[idx] = float4(min(leavingRadiance / hdrUnit, 65000.0), 1.0);
 }
 
@@ -435,8 +435,8 @@ void giTrace(uint3 id : SV_DispatchThreadID)
         skyVisAccum += cSky * 0.15;
     }
 
-    // Subtle multi-bounce ambient floor so deep interior pockets retain readable stone detail.
-    float3 deepFloor = sampleDiffuse(env, N) * hdrUnit * 0.012;
+    // Tight multi-bounce ambient floor so deep interior pockets anchor in rich dark shadows.
+    float3 deepFloor = sampleDiffuse(env, N) * hdrUnit * 0.005;
     float3 finalIrr = max(irrAccum, deepFloor);
     float finalSkyVis = saturate(skyVisAccum);
     giOutput[push.destination_image][int2(id.xy)] = float4(min(finalIrr / hdrUnit, 65000.0), finalSkyVis);
