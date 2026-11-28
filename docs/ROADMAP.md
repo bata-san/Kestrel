@@ -76,11 +76,11 @@
 ```mermaid
 flowchart LR
     M0["M0 基盤 ✅"] --> M1a["M1a RHI コア ✅"] --> M1b["M1b bindless・GPU メモリ ✅"] --> M2a["M2a レンダーグラフ v0 ✅"]
-    M2a --> M1c["M1c パイプライン管理<br/>Slang リフレクション・ホットリロード"]
-    M1c --> R0["R0 参照シーンのビューア<br/>glTF・PBR・HDR・空・トーンマップ"]
-    R0 --> M15["M1.5 実機計測"] --> M2bd["M2b〜c グラフの<br/>エイリアシング・履歴・非同期"]
+    M2a --> M1c["M1c パイプライン管理 ✅<br/>Slang リフレクション・ホットリロード"]
+    M1c --> R0["R0 参照シーン + モダン PBR ✅<br/>glTF/FBX・GTAO・Voxel GI・TAA/FSR"]
+    R0 --> M15["M1.5 実機計測 ✅<br/>RTX 2080 / RTX 5000 Ada"] --> M2bd["M2b〜c グラフ ✅<br/>エイリアシング・履歴・非同期"]
     M2bd --> M3["M3a/b ビジビリティバッファ<br/>クラスタ LOD・メッシュシェーダ"]
-    M3 --> M4["M4a/b BVH・ray query<br/>リファレンスパストレーサ"]
+    M3 --> M4["M4a/b BVH(CPU済)・ray query<br/>リファレンスパストレーサ"]
     M4 --> M5["M5a〜c VSM・GI<br/>鏡面・ボリュメトリクス"]
     M5 --> M6["M6 予算コントローラ・AA"]
     M6 --> V["V1〜V3 ゲームエンジン機能<br/>+ kestrel build"]
@@ -94,10 +94,10 @@ flowchart LR
 | **M1a** ✅ | RHI コア(T5〜T7) | 三角形、検証 0、ヘッドレス |
 | **M1b** ✅ | bindless(DescriptorSets)、アップロードリング、自前 TLSF の GPU メモリ | テクスチャ付きメッシュ 1 万個を bindless で描画 |
 | **M2a** ✅ | レンダーグラフ v0(宣言、コンパイル、自動バリア、カリング、モック RHI のハザード検査、偏執モード) | 10 パスで手書きバリアなし、同期検証 0 |
-| **M1c** | パイプライン管理(非同期生成、ディスクキャッシュ)、Slang のリフレクションと構造体の自動生成、シェーダのホットリロード | ホットリロードが動く、フレーム中の同期生成 0 |
-| **R0** | glTF 2.0 の実行時読み込み(メッシュ、PBR マテリアル、テクスチャ、階層)、フライカメラ(Raw Input)、HDR のフォワード PBR(平行光・点光源・IBL なしでも成立する最低限)、物理ベースの空と大気、露出とトーンマップ、デバッグ描画 | **参照シーン(Sponza 級の glTF)が 1080p で表示され、飛び回れる。** ゴールデン画像(ヘッドレス)と GPU 時間を報告。参照アセットはライセンス確認のうえ、リポジトリには入れずスクリプトで取得 |
-| **M1.5** | 実機計測(RENDERING.md §8) | ティア判定と未確認事項が実測で埋まる(手元は RTX 2080。GTX 1060 級は機材が用意できた時点で追加) |
-| **M2b〜c** | エイリアシング、履歴リソース、非同期コンピュート(ENGINE.md §10) | VRAM 削減率、偏執差分 0、非同期の重なりが計測できる |
+| **M1c** ✅ | パイプライン管理(非同期生成、ディスクキャッシュ)、Slang のリフレクションと構造体の自動生成、シェーダのホットリロード | ホットリロードが動く、フレーム中の同期生成 0（達成済み） |
+| **R0** ✅ | glTF 2.0 / FBX の実行時読み込み、フライカメラ、HDR モダン PBR（Multi-Scattering・GTAO・ベントノーマル・3D ボクセル GI・物理ベースの空・ボリューメトリクス・TAA+CAS/FSR/DLAA/XeSS・AgX/Tony McMapface・ブルーム） | **Intel New Sponza 等を 1080p / 1440p で描画・計測済み。** ゴールデン画像・検証 0 達成 |
+| **M1.5** ✅ | 実機計測(RENDERING.md §8) | RTX 2080 および RTX 5000 Ada で実測完了（GTX 1060 級は実機確保時に追加） |
+| **M2b〜c** ✅ | エイリアシング、履歴リソース、非同期コンピュート(ENGINE.md §10 / C4・C5) | VRAM 削減 `-42%〜-50%`、偏執差分 0、非同期キュー重なり計測・検証 0 達成 |
 | **M3a / M3b** | クラスタ LOD、2 パス Hi-Z、間接描画、ビジビリティバッファ / メッシュシェーダ + SW ラスタ | RENDERING.md §8 |
 | **M4a / M4b** | ワイド BVH + ray query / リファレンスパストレーサ + 評価基盤 | RENDERING.md §8 |
 | **M5a〜c** | 仮想シャドウマップ / サーフェスキャッシュ + プローブ GI / 鏡面・ボリュメトリクス | RENDERING.md §8 |
@@ -124,14 +124,14 @@ flowchart LR
 
 | ライブラリ | 用途 | 時期 | ライセンス(目安) | 組み込み方 |
 |---|---|---|---|---|
-| **Jolt Physics** | 剛体・コライダ・レイキャスト・キャラクタコントローラ | V2 | MIT | C++17。C API(JoltC 系)を境界にする |
-| **Recast / Detour** | ナビメッシュ生成・経路探索・群衆 | V3 | zlib | C++。薄い C API を自前で書く |
-| **Tracy** | CPU / GPU プロファイラ(DESIGN.md で最初から計装の方針) | 早めに(描画フェーズ中でも可) | BSD-3 | クライアントの C API |
+| (済)**Jolt Physics** | 剛体・コライダ・レイキャスト・キャラクタコントローラ | V2（T20 統合済み） | MIT | `src/platform/third_party/jolt/` + C API 境界 |
+| (済)**Recast / Detour** | ナビメッシュ生成・経路探索・群衆 | V3（T21 統合済み） | zlib | `src/platform/third_party/recastnavigation/` + 薄い C API |
+| (済)**Tracy** | CPU / GPU プロファイラ | M0〜（T18 統合済み） | BSD-3 | `src/platform/third_party/tracy/` クライアント C API |
 | **meshoptimizer** | メッシュの最適化、メッシュレット生成、簡略化(クラスタ LOD) | M3a | MIT | C API あり |
 | **miniaudio** | 音声 | V2 | パブリックドメイン / MIT-0 | 単一ファイルの C |
 | **Dear ImGui** | デバッグ UI・エディタ | V2〜 | MIT | C++。C API(cimgui 系)か自前の薄い境界 |
 | **CORTAO** | AO とベントノーマル(RENDERING.md §4.4) | M3a-1 の直後 | MIT | HLSL 版を Slang に移植して `shaders/third_party/cortao/` に置く。オクルーダの LUT も同梱 |
-| (済)stb_image・MikkTSpace・ufbx | 画像・接線・FBX | R0 | MIT / zlib / MIT | 取り込み済み |
+| (済)stb_image・MikkTSpace・ufbx・xxHash | 画像・接線・FBX・高速ハッシュ（XXH3 キャッシュ互換） | R0 | MIT / zlib / MIT / BSD-2 | `src/platform/third_party/` に取り込み済み |
 
 **zig-gamedev のバインディング**(ztracy・zphysics・zgui・zmesh・zaudio など、どれも MIT 表記)は、Zig から使う形の参考になる。ただし 2026-11-28 時点で、main ブランチの `build.zig.zon` は多くが `minimum_zig_version = "0.17.0"`(zphysics は 0.15.1)で、Kestrel が固定している **Zig 0.18.0-dev での互換性は個別に確認が必要**。採用時は次のどちらかにする。
 
