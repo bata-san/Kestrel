@@ -15,8 +15,8 @@ fn desc(comptime table: Table) rhi.BufferDesc {
         .scattering => .{ 32 * 32 * 16, "Atmosphere multiple scattering LUT" },
         .sky_view => .{ 192 * 108 * 16, "Sky-view LUT" },
         .ibl_sky => .{ 192 * 108 * 16, "Ground sky-view LUT" },
-        .sky_cube => .{ 6 * 32 * 32 * 16, "Sky cubemap" },
-        .environment => .{ (10 + 6 * (32 * 32 * 4 - 1) / 3) * 16, "Sky SH and GGX cubemap mips" },
+        .sky_cube => .{ 6 * 64 * 64 * 16, "Sky cubemap" },
+        .environment => .{ (10 + 6 * (64 * 64 * 4 - 1) / 3) * 16, "Sky SH and GGX cubemap mips" },
         .aerial => .{ 32 * 24 * 24 * @sizeOf(gpu.AerialSample), "Aerial perspective froxels" },
         .frame => .{ @sizeOf(gpu.LightingFrame), "Scene lighting and camera" },
     };
@@ -48,6 +48,25 @@ pub const Resources = struct {
 const SkyKey = struct { sun: math.Vec3, altitude: f32 };
 const AerialKey = struct { sun: math.Vec3, camera: data.Camera, aspect: f32 };
 
+pub const ShadowCache = struct {
+    valid: [shadows.count]bool = @splat(false),
+    pending_render: [shadows.count]bool = @splat(true),
+    cascades: [shadows.count]shadows.Cascade = undefined,
+    sun: [3]f32 = .{ 0, -2, 0 },
+    rr_frame: u32 = 0,
+};
+
+pub const ReflectionRefs = struct {
+    voxel_mip0: rhi.Buffer = .none,
+    voxel_mip1: rhi.Buffer = .none,
+    reflection_info: rhi.Buffer = .none,
+    shadow_cache: ?*ShadowCache = null,
+    grid_origin: [3]f32 = .{ 0, 0, 0 },
+    voxel_size: f32 = 0.25,
+    prev_vp: gpu.Matrix = gpu.Matrix.from(math.Mat4.identity.m),
+    has_prev_vp: bool = false,
+};
+
 pub const State = struct {
     buffers: [@typeInfo(Table).@"enum".field_names.len]rhi.Buffer = @splat(.none),
     transmittance_ready: bool = false,
@@ -58,6 +77,7 @@ pub const State = struct {
     sh_key: ?math.Vec3 = null,
     prefilter_key: ?math.Vec3 = null,
     aerial_key: ?AerialKey = null,
+    refs: ReflectionRefs = .{},
 
     pub fn init() !State {
         var state: State = .{};
@@ -84,7 +104,7 @@ pub const State = struct {
         self.aerial_key = null;
     }
 
-    pub fn add(self: *State, builder: *rg.Builder, view: data.View, extent: rhi.Extent2D, handles: pipelines.Handles) !Resources {
+    pub fn add(self: *State, builder: *rg.Builder, view: data.View, extent: rhi.Extent2D, mip_bias: f32, frame_index: u32, refs: ReflectionRefs, handles: pipelines.Handles) !Resources {
         // These buffers persist across submissions to the same graphics queue.
         const initial: rg.State = .{
             .scope = .{
@@ -99,7 +119,8 @@ pub const State = struct {
         inline for (comptime std.meta.tags(Table)) |table|
             @field(resources, @tagName(table)) = try builder.import(.{ .buffer = desc(table) }, .{ .buffer = self.buffers[@backingInt(table)] }, initial);
 
-        const params: Params = .{ .state = self, .sun = sunDirection(view), .view = view, .extent = extent };
+        self.refs = refs;
+        const params: Params = .{ .state = self, .sun = sunDirection(view), .view = view, .extent = extent, .mip_bias = mip_bias, .frame_index = frame_index };
         try addUpdate(builder, "Transmittance LUT", .{ .transmittance = resources.transmittance.bind(.compute_storage_write) }, params, handles.get("transmittance"), .transmittance);
         try addUpdate(builder, "Multiple scattering LUT", .{
             .transmittance = resources.transmittance.bind(.compute_storage_read),
@@ -115,6 +136,7 @@ pub const State = struct {
         ground.sky = resources.ibl_sky.bind(.compute_storage_write);
         try addUpdate(builder, "IBL sky-view LUT", ground, params, handles.get("sky_view"), .ibl_sky);
         try addUpdate(builder, "Sky cubemap", .{
+            .transmittance = resources.transmittance.bind(.compute_storage_read),
             .sky = resources.ibl_sky.bind(.compute_storage_read),
             .cube = resources.sky_cube.bind(.compute_storage_write),
         }, params, handles.get("sky_cube"), .cube);
@@ -145,6 +167,8 @@ const Params = struct {
     sun: math.Vec3,
     view: data.View,
     extent: rhi.Extent2D,
+    mip_bias: f32 = 0,
+    frame_index: u32 = 0,
 
     fn aspect(self: Params) f32 {
         return @as(f32, @floatFromInt(self.extent.width)) / @as(f32, @floatFromInt(self.extent.height));
@@ -188,9 +212,9 @@ fn addUpdate(builder: *rg.Builder, name: [:0]const u8, bindings: anytype, params
                 .transmittance => .{ 32, 8, 1 },
                 .scattering => .{ 4, 4, 1 },
                 .sky, .ibl_sky => .{ 24, 27, 1 },
-                .cube => .{ 4, 4, 6 },
+                .cube => .{ 8, 8, 6 },
                 .sh => .{ 9, 1, 1 },
-                .prefilter => .{ 4, 4, 36 },
+                .prefilter => .{ 8, 8, 42 },
                 .aerial => .{ 4, 3, 24 },
             };
             try rhi.bindComputePipeline(ctx.cmd, update.pipeline);
@@ -218,11 +242,44 @@ const FrameBindings = struct {
 
 fn recordFrame(ctx: rg.Context(FrameBindings), p: Params) anyerror!void {
     const camera = p.view.camera;
-    const split = shadows.cascades(camera, p.aspect(), p.sun, p.view.shadow_distance);
+    const unjittered_vp = camera.viewProjection(p.aspect());
+    var split = shadows.cascades(camera, p.aspect(), p.sun, p.view.shadow_distance);
+    if (p.state.refs.shadow_cache) |sc| {
+        const sun_arr = data.xyz(p.sun);
+        const sun_changed = @abs(sun_arr[0] - sc.sun[0]) > 1e-4 or
+            @abs(sun_arr[1] - sc.sun[1]) > 1e-4 or
+            @abs(sun_arr[2] - sc.sun[2]) > 1e-4;
+        // Cascade 0 (near camera) updates every frame; far cascades 1..3 reuse cached shadow maps
+        // when unchanged and update round-robin (1 per frame) during camera motion.
+        sc.pending_render[0] = true;
+        sc.cascades[0] = split[0];
+        const rr_slot: usize = 1 + (sc.rr_frame % (shadows.count - 1));
+        for (1..shadows.count) |c| {
+            if (!sc.valid[c] or sun_changed) {
+                sc.pending_render[c] = true;
+                sc.cascades[c] = split[c];
+            } else if (std.mem.eql(f32, &split[c].matrix.m, &sc.cascades[c].matrix.m)) {
+                sc.pending_render[c] = false;
+            } else if (c == rr_slot) {
+                sc.pending_render[c] = true;
+                sc.cascades[c] = split[c];
+            } else {
+                sc.pending_render[c] = false;
+            }
+        }
+        sc.sun = sun_arr;
+        sc.rr_frame +%= 1;
+        split = sc.cascades;
+    }
     const constants: gpu.LightingFrame = .{
         .environment = .{ .value = try rhi.bufferDeviceAddress(p.state.buffers[@backingInt(Table.environment)]) },
         .aerial = .{ .value = try rhi.bufferDeviceAddress(p.state.buffers[@backingInt(Table.aerial)]) },
-        .inverse_vp = .from((camera.viewProjection(p.aspect()).inverse() orelse return error.InvalidCameraProjection).m),
+        .voxel_mip0 = .{ .value = if (p.state.refs.voxel_mip0.bits != 0) try rhi.bufferDeviceAddress(p.state.refs.voxel_mip0) else 0 },
+        .voxel_mip1 = .{ .value = if (p.state.refs.voxel_mip1.bits != 0) try rhi.bufferDeviceAddress(p.state.refs.voxel_mip1) else 0 },
+        .reflection = .{ .value = if (p.state.refs.reflection_info.bits != 0) try rhi.bufferDeviceAddress(p.state.refs.reflection_info) else 0 },
+        .vp = .from(unjittered_vp.m),
+        .prev_vp = if (p.state.refs.has_prev_vp) p.state.refs.prev_vp else .from(unjittered_vp.m),
+        .inverse_vp = .from((unjittered_vp.inverse() orelse return error.InvalidCameraProjection).m),
         .shadow0 = .from(split[0].matrix.m),
         .shadow1 = .from(split[1].matrix.m),
         .shadow2 = .from(split[2].matrix.m),
@@ -235,7 +292,11 @@ fn recordFrame(ctx: rg.Context(FrameBindings), p: Params) anyerror!void {
         .near_plane = camera.near,
         .sun = data.xyz(p.sun),
         .shadow_size = shadows.size,
+        .grid_origin = p.state.refs.grid_origin,
+        .voxel_size = p.state.refs.voxel_size,
         .viewport = .{ .width = p.extent.width, .height = p.extent.height },
+        .mip_bias = p.mip_bias,
+        .frame_index = p.frame_index,
     };
     try rhi.updateBuffer(ctx.cmd, ctx.buffer(.frame, 0), 0, std.mem.asBytes(&constants));
 }

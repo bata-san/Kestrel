@@ -16,6 +16,7 @@ pub const Device = struct {
     memory_budget: bool,
     limits: vk.VkPhysicalDeviceLimits,
     caps: caps.Caps,
+    rt_enabled: bool,
     pipeline_cache_uuid: [vk.VK_UUID_SIZE]u8,
     families: caps.QueueFamilies,
 
@@ -35,8 +36,20 @@ pub const Device = struct {
             count += 1;
         }
 
+        const rt_enabled = caps.rtRayQuerySupported(physical.caps);
+        var ray_query_features: vk.VkPhysicalDeviceRayQueryFeaturesKHR = .{
+            .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR,
+            .rayQuery = vk.VK_TRUE,
+        };
+        var as_features: vk.VkPhysicalDeviceAccelerationStructureFeaturesKHR = .{
+            .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,
+            .pNext = &ray_query_features,
+            .accelerationStructure = vk.VK_TRUE,
+            .descriptorBindingAccelerationStructureUpdateAfterBind = @intFromBool(physical.caps.descriptor_binding_as_update_after_bind),
+        };
         var features_13: vk.VkPhysicalDeviceVulkan13Features = .{
             .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+            .pNext = if (rt_enabled) @as(?*anyopaque, &as_features) else null,
         };
         inline for (caps.required_13) |field| @field(features_13, field[0]) = vk.VK_TRUE;
         var features_12: vk.VkPhysicalDeviceVulkan12Features = .{
@@ -53,7 +66,7 @@ pub const Device = struct {
             .pNext = &features_12,
             .shaderDrawParameters = vk.VK_TRUE,
         };
-        var extensions: [3][*:0]const u8 = undefined;
+        var extensions: [6][*:0]const u8 = undefined;
         var extension_count: u32 = 0;
         if (windowed) {
             extensions[extension_count] = vk.VK_KHR_SWAPCHAIN_EXTENSION_NAME;
@@ -68,6 +81,14 @@ pub const Device = struct {
                 vk.VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME
             else
                 vk.VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME;
+            extension_count += 1;
+        }
+        if (rt_enabled) {
+            extensions[extension_count] = vk.VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME;
+            extension_count += 1;
+            extensions[extension_count] = vk.VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME;
+            extension_count += 1;
+            extensions[extension_count] = vk.VK_KHR_RAY_QUERY_EXTENSION_NAME;
             extension_count += 1;
         }
         const features: vk.VkPhysicalDeviceFeatures = .{
@@ -88,7 +109,7 @@ pub const Device = struct {
         const resolve = instance.dispatch.vkGetDeviceProcAddr;
         const destroy_device = try loader.require("vkDestroyDevice", resolve, handle);
         errdefer destroy_device(handle, null);
-        const dispatch = try loader.Device.load(resolve, handle, instance.debug_utils, windowed);
+        const dispatch = try loader.Device.load(resolve, handle, instance.debug_utils, windowed, rt_enabled);
 
         var memory: vk.VkPhysicalDeviceMemoryProperties2 = .{ .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2 };
         instance.dispatch.vkGetPhysicalDeviceMemoryProperties2(physical.handle, &memory);
@@ -101,6 +122,7 @@ pub const Device = struct {
             .memory_budget = physical.caps.memory_budget,
             .limits = properties.properties.limits,
             .caps = physical.caps,
+            .rt_enabled = rt_enabled,
             .pipeline_cache_uuid = properties.properties.pipelineCacheUUID,
             .families = families,
             .handle = handle,

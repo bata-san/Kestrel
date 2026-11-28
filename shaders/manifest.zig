@@ -8,6 +8,8 @@ pub const Shader = struct {
     stage: enum { vertex, fragment, compute },
     gpu_types: bool = false,
     textures: bool = false,
+    ray_query: bool = false,
+    defines: []const Define = &.{},
     // Each named variant supplies one complete combination of static constants.
     variants: []const Variant = &.{},
 };
@@ -25,12 +27,13 @@ pub const Pipeline = struct {
     fragment: []const u8 = "",
     compute: []const u8 = "",
     bindless: bool = false,
-    push: enum { none, cubes, post, scene, dfg, tone, atmosphere, exposure, gtao, gi, upscale } = .none,
+    push: enum { none, cubes, post, scene, dfg, tone, atmosphere, exposure, hiz, gtao, gi, ssr, upscale } = .none,
     format: enum { output, rgba8, hdr, none } = .output,
     depth: enum { off, write, equal, read } = .off,
     dynamic_cull: bool = false,
     alpha_blend: bool = false,
     lines: bool = false,
+    requires_rt: bool = false,
 };
 pub const Manifest = struct { limit: usize = 256, shaders: []const Shader, pipelines: []const Pipeline = &.{} };
 
@@ -41,10 +44,11 @@ pub const validator_args = [_][]const u8{ "--target-env", "vulkan1.3", "--scalar
 pub fn profile(shader: Shader) []const u8 {
     // Slang's texture interface requires these capabilities even for basic texture operations.
     const base = "spirv_1_5+SPV_KHR_non_semantic_info";
-    return if (shader.textures)
-        base ++ "+SPV_GOOGLE_user_type+spvDerivativeControl+spvImageQuery+spvImageGatherExtended+spvSparseResidency+spvMinLod+spvFragmentFullyCoveredEXT"
-    else
-        base;
+    const tex = base ++ "+SPV_GOOGLE_user_type+spvDerivativeControl+spvImageQuery+spvImageGatherExtended+spvSparseResidency+spvMinLod+spvFragmentFullyCoveredEXT";
+    if (shader.textures and shader.ray_query) return tex ++ "+spvRayQueryKHR";
+    if (shader.textures) return tex;
+    if (shader.ray_query) return base ++ "+spvRayQueryKHR";
+    return base;
 }
 
 pub const Permutation = struct {
@@ -80,7 +84,7 @@ pub fn permutationCount(value: Manifest) error{PermutationLimitExceeded}!usize {
 }
 
 test "parse shader manifest and reject excess permutations" {
-    try std.testing.expectEqual(@as(usize, 38), try permutationCount(manifest));
+    try std.testing.expectEqual(@as(usize, 46), try permutationCount(manifest));
     try std.testing.expectEqualStrings("vertexMain", manifest.shaders[0].entry);
     var limited = manifest;
     limited.limit = 6;
@@ -103,7 +107,8 @@ pub fn checkSpirv(bytes: []const u8) !void {
             const text = bytes[(index + 1) * 4 .. (index + count) * 4];
             const end = std.mem.findScalar(u8, text, 0) orelse return error.InvalidSpirv;
             if (!std.mem.eql(u8, text[0..end], "SPV_KHR_non_semantic_info") and
-                !std.mem.eql(u8, text[0..end], "SPV_KHR_physical_storage_buffer"))
+                !std.mem.eql(u8, text[0..end], "SPV_KHR_physical_storage_buffer") and
+                !std.mem.eql(u8, text[0..end], "SPV_KHR_ray_query"))
                 return error.UnexpectedSpirvExtension;
         }
         index += count;

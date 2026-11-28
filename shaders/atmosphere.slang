@@ -182,8 +182,22 @@ void generateSkyView(uint3 id : SV_DispatchThreadID)
 void generateSkyCube(uint3 id : SV_DispatchThreadID)
 {
     float3 direction = cubeDirection(id.z, (id.xy + 0.5) / cubeSize);
-    atmosphere.cube[(id.z * cubeSize + id.y) * cubeSize + id.x] =
-        float4(sampleSky(atmosphere.sky, skyCoordinate(direction, atmosphere.sun)), 1);
+    float3 sky = sampleSky(atmosphere.sky, skyCoordinate(direction, atmosphere.sun));
+    // Shape the IBL cubemap with realistic urban/outdoor reflection contrast (without altering visible drawSky):
+    // dark shadowed lower ground and a subtle architectural skyline horizon band let chrome, lacquer,
+    // and vertical glass windows reflect crisp bright-sky vs dark-street contrast instead of uniform white haze.
+    float az = atan2(direction.z, direction.x);
+    float skylineH = 0.14 + 0.05 * sin(az * 3.0 + 0.7) + 0.03 * cos(az * 7.0 - 1.1);
+    float skyOpen = smoothstep(skylineH - 0.08, skylineH + 0.14, direction.y);
+    float groundFade = smoothstep(-0.22, 0.06, direction.y);
+    float horizonShade = lerp(0.14, lerp(0.28, 1.0, skyOpen), groundFade);
+    sky *= horizonShade;
+    // Smooth physical solar corona highlight so glossy paint, glass, and chrome reflect crisp sun glints.
+    float sunCos = saturate(dot(direction, atmosphere.sun));
+    float corona = pow(sunCos, 160.0) * 18.0 + pow(sunCos, 700.0) * 65.0;
+    if (atmosphere.sun.y > 0.0)
+        sky += towardSun(groundRadius + 0.002, atmosphere.sun.y) * (corona * sunLux / (hdrUnit * 24.0));
+    atmosphere.cube[(id.z * cubeSize + id.y) * cubeSize + id.x] = float4(sky, 1);
 }
 
 groupshared float3 diffusePartial[32];

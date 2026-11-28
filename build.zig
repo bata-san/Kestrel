@@ -446,6 +446,7 @@ fn addShader(
     }
     compile.addArgs(&.{ "-target", "spirv", "-profile", shaders.profile(shader), "-stage", @tagName(shader.stage), "-entry", shader.entry, shaders.scalar_flag });
     if (debug_info) compile.addArg("-g");
+    for (shader.defines) |constant| compile.addArg(b.fmt("-D{s}={s}", .{ constant.name, constant.value }));
     for (defines) |constant| compile.addArg(b.fmt("-D{s}={s}", .{ constant.name, constant.value }));
     compile.addArg("-o");
     const spirv = compile.addOutputFileArg(b.fmt("{s}.spv", .{name}));

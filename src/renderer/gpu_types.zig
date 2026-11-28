@@ -18,6 +18,11 @@ pub const PostPush = extern struct {
     mode: Mode = .extract,
     input_size: Extent,
     output_size: Extent,
+    adapted: Address([2]f32) = .{ .value = 0 },
+    ev100: f32 = 14,
+    compensation: f32 = 0,
+    automatic: u32 = 0,
+    padding: u32 = 0,
 };
 
 pub fn Address(comptime T: type) type {
@@ -55,6 +60,7 @@ pub const Surface = extern struct {
     cutoff: f32 = 0.5,
     alpha: u32 = 0,
     two_sided: u32 = 0,
+    thin_glass: u32 = 0,
     base_map: SurfaceMap = .{},
     mr_map: SurfaceMap = .{},
     normal_map: SurfaceMap = .{},
@@ -84,6 +90,14 @@ pub const SceneStreams = extern struct {
     placements: Address(Placement),
     lights: Address(Punctual),
     lines: Address(DebugVertex),
+    indices: Address(u32) = .{ .value = 0 },
+    rt_instances: Address(RtInstance) = .{ .value = 0 },
+    emissive_lights: Address(EmissiveLight) = .{ .value = 0 },
+    emissive_grid: Address([4]u32) = .{ .value = 0 },
+    emissive_grid_min: [3]f32 = @splat(0),
+    emissive_count: u32 = 0,
+    emissive_grid_inv_size: [3]f32 = @splat(0),
+    rt_instance_count: u32 = 0,
     light_count: u32,
     padding: u32 = 0,
 };
@@ -102,9 +116,34 @@ pub const ScenePush = extern struct {
     gtao_image: u32 = 0xffffffff,
     gi_image: u32 = 0xffffffff,
 };
+pub const RtInstance = extern struct {
+    first_index: u32,
+    vertex_base: u32,
+    material_id: u32,
+    placement_id: u32,
+};
+pub const EmissiveLight = extern struct {
+    position: [3]f32,
+    radius: f32,
+    radiance: [3]f32,
+    range: f32,
+};
+pub const ReflectionInfo = extern struct {
+    ssr_image: u32 = 0xffffffff,
+    color_image: u32 = 0xffffffff,
+    depth_image: u32 = 0xffffffff,
+    flags: u32 = 0,
+};
 pub const LightingFrame = extern struct {
     environment: Address([4]f32),
     aerial: Address(AerialSample),
+    voxel_mip0: Address([4]f32) = .{ .value = 0 },
+    voxel_mip1: Address([4]f32) = .{ .value = 0 },
+    reflection: Address(ReflectionInfo) = .{ .value = 0 },
+    padding0: u32 = 0,
+    padding1: u32 = 0,
+    vp: Matrix,
+    prev_vp: Matrix,
     inverse_vp: Matrix,
     shadow0: Matrix,
     shadow1: Matrix,
@@ -118,7 +157,11 @@ pub const LightingFrame = extern struct {
     near_plane: f32,
     sun: [3]f32,
     shadow_size: u32,
+    grid_origin: [3]f32 = @splat(0),
+    voxel_size: f32 = 0.25,
     viewport: Extent,
+    mip_bias: f32 = 0,
+    frame_index: u32 = 0,
 };
 pub const AerialSample = extern struct { radiance: [4]f32, transmittance: [4]f32 };
 pub const AtmospherePush = extern struct {
@@ -135,13 +178,21 @@ pub const AtmospherePush = extern struct {
     padding: u32 = 0,
 };
 pub const DfgPush = extern struct { destination: Address([2]f32) };
+pub const HizPush = extern struct {
+    frame: Address(LightingFrame),
+    source: u32,
+    destination: u32,
+    input_size: Extent,
+    output_size: Extent,
+};
 pub const GtaoPush = extern struct {
     vp: Matrix,
     frame: Address(LightingFrame),
-    depth_image: u32,
+    hiz: [4]u32,
+    hiz4: u32,
     source_image: u32,
     destination_image: u32,
-    padding: u32 = 0,
+    normal_image: u32 = 0,
     size: Extent,
 };
 pub const GiPush = extern struct {
@@ -149,6 +200,7 @@ pub const GiPush = extern struct {
     indices: Address(u32),
     frame: Address(LightingFrame),
     albedo_accum: Address(u32),
+    emissive_accum: Address(u32),
     voxel_mip0: Address([4]f32),
     voxel_mip1: Address([4]f32),
     grid_origin: [3]f32,
@@ -159,12 +211,12 @@ pub const GiPush = extern struct {
     instance_id: u32 = 0,
     material_id: u32 = 0,
     depth_image: u32 = 0,
-    reserved: u32 = 0,
+    normal_image: u32 = 0,
     source_image: u32 = 0,
     destination_image: u32 = 0,
-    padding: u32 = 0,
     full_size: Extent,
     half_size: Extent,
+    padding: u32 = 0,
 };
 pub const ExposurePush = extern struct {
     histogram: Address(u32),
@@ -188,6 +240,18 @@ pub const TonePush = extern struct {
     srgb_attachment: u32,
     debug_view: u32,
 };
+pub const SsrPush = extern struct {
+    frame: Address(LightingFrame),
+    streams: Address(SceneStreams),
+    hiz: [4]u32,
+    hdr_mips: [4]u32,
+    shadows: [4]u32,
+    normal_image: u32,
+    ssr_output: u32,
+    flags: u32,
+    padding: u32 = 0,
+    size: Extent,
+};
 pub const UpscalePush = extern struct {
     prev_vp: Matrix,
     frame: Address(LightingFrame),
@@ -203,9 +267,9 @@ pub const UpscalePush = extern struct {
 };
 
 pub const types = .{
-    Vertex,       Instance,    CubePush,     Extent,      PostPush, Matrix,   SurfaceMap,    Surface,      Placement,
-    Punctual,     DebugVertex, SceneStreams, ScenePush,   DfgPush,  TonePush, LightingFrame, AerialSample, AtmospherePush,
-    ExposurePush, GtaoPush,    GiPush,       UpscalePush,
+    Vertex,        Instance,     CubePush,       Extent,       PostPush, Matrix,   SurfaceMap, Surface,       Placement,
+    Punctual,      DebugVertex,  SceneStreams,   ScenePush,    DfgPush,  TonePush, RtInstance, EmissiveLight, ReflectionInfo,
+    LightingFrame, AerialSample, AtmospherePush, ExposurePush, HizPush,  GtaoPush, GiPush,     SsrPush,       UpscalePush,
 };
 
 pub fn name(comptime T: type) []const u8 {

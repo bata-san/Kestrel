@@ -93,13 +93,24 @@ void upscaleTemporal(uint3 id : SV_DispatchThreadID)
     float2 dispF = float2(dispSize);
     float2 renF = float2(push.render_size.width, push.render_size.height);
     int2 maxRen = int2(push.render_size.width, push.render_size.height) - 1;
+    bool isNative = (push.render_size.width == dispSize.x) && (push.render_size.height == dispSize.y);
 
     float2 uv = (float2(id.xy) + 0.5) / dispF;
-    // De-jitter sample UV when reconstructing current frame from sub-pixel jittered render buffer.
-    float2 sampleUv = saturate(uv + push.jitter / renF);
 
-    // 1) High-quality spatial reconstruction of current frame (Catmull-Rom bicubic).
-    float3 currentHdr = sampleCatmullRom(push.color_image, sampleUv, renF);
+    // 1) Current frame sample:
+    //    - Native (TAA/DLAA): load directly without Catmull-Rom low-pass blur so sub-pixel jitter
+    //      accumulates into full-resolution detail across frames.
+    //    - Upscale (FSR/DLSS/XeSS): de-jittered Catmull-Rom reconstruction.
+    float3 currentHdr;
+    if (isNative)
+    {
+        currentHdr = sampledImages[push.color_image].Load(int3(id.xy, 0)).rgb;
+    }
+    else
+    {
+        float2 sampleUv = saturate(uv + push.jitter / renF);
+        currentHdr = sampleCatmullRom(push.color_image, sampleUv, renF);
+    }
     float3 currentKaris = karisForward(currentHdr);
 
     // 2) 3x3 render-space neighborhood for variance clipping + closest-depth dilation (Reversed-Z: max depth = closest).
@@ -134,19 +145,24 @@ void upscaleTemporal(uint3 id : SV_DispatchThreadID)
         return;
     }
 
-    // 3) Analytic camera reprojection via Reversed-Z closest depth + previous unjittered VP.
+    // 3) Analytic camera velocity via Reversed-Z closest depth (de-jittered before unproject).
+    //    Compute velocity = prevClosestUv - unjitteredClosestUv and apply it to this pixel's UV
+    //    so static cameras have exact zero velocity instead of shifting toward closestPx.
     float2 closestUv = (float2(closestPx) + 0.5) / renF;
-    float2 prevUv = uv;
+    float2 unjitteredClosestUv = closestUv - push.jitter / renF;
+    float2 velocity = float2(0.0, 0.0);
     if (closestDepth > 1e-6)
     {
-        float3 worldPos = unproject(push.frame, closestUv, closestDepth);
+        float3 worldPos = unproject(push.frame, unjitteredClosestUv, closestDepth);
         float4 prevClip = applyMatrix(push.prev_vp, float4(worldPos, 1.0));
         if (abs(prevClip.w) > 1e-6)
         {
             float2 prevNdc = prevClip.xy / prevClip.w;
-            prevUv = prevNdc * 0.5 + 0.5;
+            float2 prevClosestUv = prevNdc * 0.5 + 0.5;
+            velocity = prevClosestUv - unjitteredClosestUv;
         }
     }
+    float2 prevUv = uv + velocity;
 
     if (any(prevUv < 0.0) || any(prevUv > 1.0))
     {
@@ -154,28 +170,40 @@ void upscaleTemporal(uint3 id : SV_DispatchThreadID)
         return;
     }
 
-    // 4) Bicubic history sample + YCoCg variance clipping (gamma tuned per preset: tighter for upscaling, wider for DLAA).
-    float3 historyHdr = sampleCatmullRom(push.history_image, prevUv, dispF);
+    // 4) History fetch (direct load when stationary to avoid resampling blur, Catmull-Rom when moving).
+    float2 motionPx = velocity * dispF;
+    float motionMag = length(motionPx);
+    float3 historyHdr = (motionMag < 1e-3)
+        ? sampledImages[push.history_image].Load(int3(id.xy, 0)).rgb
+        : sampleCatmullRom(push.history_image, prevUv, dispF);
     float3 historyYcc = rgbToYCoCg(karisForward(historyHdr));
 
     float3 mean = m1 / 9.0;
     float3 stddev = sqrt(max(m2 / 9.0 - mean * mean, 0.0));
-    uint mode = (push.flags >> 1u) & 7u; // 0=fsr, 1=dlaa, 2=dlss, 3=xess
-    float gamma = (mode == 1u) ? 1.10 : 1.02;
+    float motionT = saturate(motionMag * 0.5);
+    float gamma = isNative ? lerp(1.35, 0.95, motionT) : lerp(1.15, 0.90, motionT);
     float3 clippedHistory = yCoCgToRgb(clipAabb(mean - gamma * stddev, mean + gamma * stddev, historyYcc));
 
-    // Motion-adaptive blend factor: converges smoothly when static, responds rapidly under camera motion.
-    float2 motionPx = (prevUv - uv) * dispF;
-    float motionMag = length(motionPx);
-    float baseAlpha = (mode == 1u) ? 0.16 : 0.15;
-    float alpha = saturate(baseAlpha + saturate(motionMag * 0.04) * 0.18);
+    // Motion-adaptive blend factor: crisp multi-frame accumulation when static, fast response under motion.
+    float baseAlpha = isNative ? 0.11 : 0.13;
+    float alpha = saturate(baseAlpha + saturate(motionMag * 0.05) * 0.25);
 
     float3 blendedKaris = lerp(clippedHistory, currentKaris, alpha);
     float3 resultHdr = karisInverse(blendedKaris);
     upscaleOutput[push.destination_image][int2(id.xy)] = float4(min(max(resultHdr, 0.0), 65504.0), 1.0);
 }
 
-// Pass 2: AMD FidelityFX RCAS (Robust Contrast Adaptive Sharpening) in perceptual HDR domain.
+float3 toPerceptual(float3 hdr)
+{
+    return sqrt(saturate(karisForward(max(hdr, 0.0))));
+}
+
+float3 fromPerceptual(float3 p)
+{
+    return karisInverse(min(p * p, 0.9995));
+}
+
+// Pass 2: AMD FidelityFX RCAS (Robust Contrast Adaptive Sharpening) in perceptual gamma-Karis domain.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void upscaleRcas(uint3 id : SV_DispatchThreadID)
@@ -194,31 +222,34 @@ void upscaleRcas(uint3 id : SV_DispatchThreadID)
         return;
     }
 
-    // Operate in Karis-compressed perceptual domain so bright HDR edges sharpen without ringing.
-    float3 e = karisForward(c);
-    float3 b = karisForward(sampledImages[push.color_image].Load(int3(clamp(p + int2( 0, -1), int2(0, 0), maxP), 0)).rgb);
-    float3 d = karisForward(sampledImages[push.color_image].Load(int3(clamp(p + int2(-1,  0), int2(0, 0), maxP), 0)).rgb);
-    float3 f = karisForward(sampledImages[push.color_image].Load(int3(clamp(p + int2( 1,  0), int2(0, 0), maxP), 0)).rgb);
-    float3 h = karisForward(sampledImages[push.color_image].Load(int3(clamp(p + int2( 0,  1), int2(0, 0), maxP), 0)).rgb);
+    // Operate in perceptual sqrt(Karis) domain so shadows, midtones, and bright HDR edges sharpen evenly without ringing.
+    float3 e = toPerceptual(c);
+    float3 b = toPerceptual(sampledImages[push.color_image].Load(int3(clamp(p + int2( 0, -1), int2(0, 0), maxP), 0)).rgb);
+    float3 d = toPerceptual(sampledImages[push.color_image].Load(int3(clamp(p + int2(-1,  0), int2(0, 0), maxP), 0)).rgb);
+    float3 f = toPerceptual(sampledImages[push.color_image].Load(int3(clamp(p + int2( 1,  0), int2(0, 0), maxP), 0)).rgb);
+    float3 h = toPerceptual(sampledImages[push.color_image].Load(int3(clamp(p + int2( 0,  1), int2(0, 0), maxP), 0)).rgb);
 
-    float bL = lumaHdr(b);
-    float dL = lumaHdr(d);
+    float3 mn4 = min(min(b, d), min(f, h));
+    float3 mx4 = max(max(b, d), max(f, h));
+
     float eL = lumaHdr(e);
-    float fL = lumaHdr(f);
-    float hL = lumaHdr(h);
+    float mn4L = min(lumaHdr(mn4), eL);
+    float mx4L = max(lumaHdr(mx4), eL);
 
-    float mn4L = min(min(bL, dL), min(fL, hL));
-    float mx4L = max(max(bL, dL), max(fL, hL));
-
-    // RCAS adaptive negative lobe weight (prevents overshoot/halos on high-contrast silhouettes).
+    // Exact RCAS adaptive negative lobe weight with strict local-extrema clamp
+    // (eliminates black "inked" edge outlines and specular halos while preserving crisp micro-detail).
     float hitMinL = mn4L / max(4.0 * mx4L, 1e-4);
-    float hitMaxL = (1.0 - mx4L) / max(4.0 * mn4L - 4.0, -1e-4);
+    float hitMaxL = (1.0 - mx4L) / min(4.0 * mn4L - 4.0, -1e-4);
     float lobeL = max(-hitMinL, hitMaxL);
-    const float rcasLimit = 0.22; // Crisp RCAS ceiling below 0.25 overshoot boundary
+    bool isNative = (push.render_size.width == dispSize.x) && (push.render_size.height == dispSize.y);
+    float rcasLimit = isNative ? 0.10 : 0.145;
     float lobe = max(-rcasLimit, min(lobeL, 0.0)) * sharp;
 
     float rcpL = rcp(4.0 * lobe + 1.0);
     float3 sharpened = saturate(((b + d + f + h) * lobe + e) * rcpL);
-    float3 outHdr = karisInverse(sharpened);
+    float3 loBound = min(e, mn4);
+    float3 hiBound = max(e, mx4);
+    sharpened = clamp(sharpened, loBound, hiBound);
+    float3 outHdr = fromPerceptual(sharpened);
     upscaleOutput[push.destination_image][p] = float4(min(max(outHdr, 0.0), 65504.0), 1.0);
 }

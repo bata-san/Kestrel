@@ -5,8 +5,8 @@ static const float skyPi = 3.141592653589793;
 static const uint2 skySize = uint2(192, 108);
 static const uint3 aerialSize = uint3(32, 24, 24);
 static const float aerialFar = 32000;
-static const uint cubeSize = 32;
-static const uint cubeLevels = 6;
+static const uint cubeSize = 64;
+static const uint cubeLevels = 7;
 static const uint environmentOffset = 10;
 
 float4 applyMatrix(Matrix m, float4 v)
@@ -162,11 +162,19 @@ float3 applyAerial(LightingFrame* frame, float2 pixel, float3 world, float3 radi
 {
     float3 delta = world - frame->eye;
     float distance = frame->orthographic != 0 ? dot(delta, frame->view_direction) - frame->near_plane : length(delta);
-    float slice = sqrt(saturate(distance / aerialFar)) * (aerialSize.z - 1);
+    // Keep foreground and street/courtyard scale (0..32m) crystal clear like a clean-air daylight renderer;
+    // gently introduce subtle physical aerial perspective for distant architecture (>32m).
+    float strength = smoothstep(32.0, 260.0, distance) * 0.22;
+    if (strength <= 1e-4) return radiance;
+    float slice1Dist = aerialFar / float((aerialSize.z - 1) * (aerialSize.z - 1));
+    float slice = distance < slice1Dist
+        ? (distance / slice1Dist)
+        : (sqrt(saturate(distance / aerialFar)) * (aerialSize.z - 1));
     float2 p = clamp(pixel / float2(frame->viewport.width, frame->viewport.height) * aerialSize.xy - 0.5, 0, aerialSize.xy - 1);
     AerialSample a = sampleAerialSlice(frame->aerial, p, uint(slice));
     AerialSample b = sampleAerialSlice(frame->aerial, p, min(uint(slice) + 1, aerialSize.z - 1));
-    return radiance * lerp(a.transmittance.rgb, b.transmittance.rgb, frac(slice)) + lerp(a.radiance.rgb, b.radiance.rgb, frac(slice));
+    float3 aerialColor = radiance * lerp(a.transmittance.rgb, b.transmittance.rgb, frac(slice)) + lerp(a.radiance.rgb, b.radiance.rgb, frac(slice));
+    return lerp(radiance, aerialColor, strength);
 }
 
 #endif

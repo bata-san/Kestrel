@@ -163,7 +163,7 @@ pub const Instance = struct {
         try loader.check(dll.global.vkCreateInstance(&info, null, &handle), "vkCreateInstance");
         const destroy_instance = try loader.require("vkDestroyInstance", dll.resolve, handle);
         errdefer destroy_instance(handle, null);
-        const dispatch = try loader.Instance.load(dll.resolve, handle, validation != null, windowed);
+        const dispatch = try loader.Instance.load(dll.resolve, handle, validation != null, windowed, false);
 
         var instance: Instance = .{ .handle = handle, .dispatch = dispatch, .debug_utils = debug_utils, .sync_validation = sync_validation };
         if (validation != null) {

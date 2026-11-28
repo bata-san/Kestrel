@@ -2,6 +2,7 @@
 #include "resource.slang"
 #include "pbr_brdf.slang"
 #include "sky_common.slang"
+#include "rt_common.slang"
 
 [[vk::push_constant]] ConstantBuffer<ScenePush> push;
 
@@ -51,6 +52,13 @@ float4 mapSample(SurfaceMap map, float4 uv)
     return Resource.sample(map.image, map.sampler_index, coord);
 }
 
+float4 mapSampleBias(SurfaceMap map, float4 uv, float bias)
+{
+    float2 source = map.uv_set == 0 ? uv.xy : uv.zw;
+    float2 coord = map.uv_linear.xy * source.x + map.uv_linear.zw * source.y + map.uv_offset;
+    return Resource.sampleBias(map.image, map.sampler_index, coord, bias);
+}
+
 float4 baseColor(Surface surface, Varying input)
 {
     float4 base = surface.base * input.color;
@@ -59,11 +67,37 @@ float4 baseColor(Surface surface, Varying input)
     return base;
 }
 
+float4 baseColorBias(Surface surface, Varying input, float bias)
+{
+    float4 base = surface.base * input.color;
+    if (surface.base_map.image != 0xffffffff)
+        base *= mapSampleBias(surface.base_map, input.uv, bias);
+    return base;
+}
+
 [shader("fragment")]
 void maskFragment(Varying input)
 {
     Surface surface = push.streams->surfaces[push.material_id];
     if (surface.alpha == 1 && baseColor(surface, input).a < surface.cutoff) discard;
+}
+
+[shader("fragment")]
+float4 prepassFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
+{
+    Surface surface = push.streams->surfaces[push.material_id];
+    if (surface.alpha == 1 && baseColor(surface, input).a < surface.cutoff) discard;
+    float3 n = normalize(input.normal);
+    if (!front) n = -n;
+    float rough = surface.roughness;
+    float metal = surface.metallic;
+    if (surface.mr_map.image != 0xffffffff)
+    {
+        float4 mr = mapSample(surface.mr_map, input.uv);
+        rough *= mr.g;
+        metal *= mr.b;
+    }
+    return float4(octEncodePrepass(n), saturate(rough), saturate(metal));
 }
 
 float2 dfgSample(float nv, float roughness)
@@ -144,7 +178,7 @@ float sunVisibility(uint cascade, float3 world, float3 geometricNormal, float2 p
         case 3: vp = frame->shadow3; break;
     }
     float nl = saturate(dot(geometricNormal, frame->sun));
-    float3 offset = geometricNormal * frame->texels[cascade] * (0.45 + 1.45 * sqrt(1 - nl * nl));
+    float3 offset = geometricNormal * frame->texels[cascade] * (0.65 + 1.55 * sqrt(1 - nl * nl));
     float3 clip = applyMatrix(vp, float4(world + offset, 1)).xyz;
     float2 uv = clip.xy * 0.5 + 0.5;
     if (any(uv < 0) || any(uv >= 1) || clip.z < 0 || clip.z > 1) return 1;
@@ -152,10 +186,6 @@ float sunVisibility(uint cascade, float3 world, float3 geometricNormal, float2 p
     // The unrotated Vogel disk is a constant: for index i, radius is
     // sqrt((i + 0.5) / 8) and angle is i * 2.39996323. Rotate this disk once
     // per fragment instead of evaluating sin and cos separately at each tap.
-    // The sample order, count, reversed-Z comparison and cascade-specific
-    // radius remain part of the filter. Float reassociation can move a tap
-    // across a texel edge after floor(), so compare shadow silhouettes with
-    // TAA settled whenever changing the table or rotation.
     const float2 disk[8] = {
         float2( 0.250000000,  0.000000000),
         float2(-0.319290064,  0.292495906),
@@ -167,20 +197,29 @@ float sunVisibility(uint cascade, float3 world, float3 geometricNormal, float2 p
         float2(-0.446271844, -0.859267968),
     };
     float sizeF = float(frame->shadow_size);
-    int maxTexel = int(frame->shadow_size) - 1;
-    float radiusTexels = lerp(1.85, 1.15, saturate(float(cascade) * 0.35));
-    float rotAngle = ignPbr(pixelPos) * 2.0 * pi;
+    float invSize = rcp(sizeF);
+    float radiusTexels = lerp(1.10, 0.72, saturate(float(cascade) * 0.35));
+    // Golden-ratio temporal phase rotates the Vogel disk across frames so TAA/DLAA converges noise-free.
+    float framePhase = frac(float(frame->frame_index & 63u) * 0.61803398875);
+    float rotAngle = frac(ignPbr(pixelPos) + framePhase) * 2.0 * pi;
     float2 dx = float2(cos(rotAngle), sin(rotAngle)) * radiusTexels;
     float2 dy = float2(-dx.y, dx.x);
     float2 center = uv * sizeF;
+    float refZ = clip.z + 0.000035;
     float visible = 0.0;
     uint slot = NonUniformResourceIndex(push.shadows[cascade]);
+    // 8-tap rotated Vogel disk with 2x2 GatherRed bilinear PCF (32 effective depth compares)
+    // eliminates sawtooth shadow stair-stepping while keeping shadow penumbras crisp.
     [unroll] for (int i = 0; i < 8; ++i)
     {
-        float2 offset = disk[i].x * dx + disk[i].y * dy;
-        int2 p = clamp(int2(floor(center + offset)), int2(0, 0), int2(maxTexel, maxTexel));
-        float depth = sampledImages[slot].Load(int3(p, 0)).x;
-        visible += float(clip.z + 0.000035 >= depth);
+        float2 tapPos = center + disk[i].x * dx + disk[i].y * dy - 0.5;
+        float2 f = frac(tapPos);
+        float2 gatherUv = saturate((floor(tapPos) + 1.0) * invSize);
+        float4 d = sampledImages[slot].GatherRed(globalSamplers[2], gatherUv);
+        float4 cmp = select(refZ >= d, float4(1.0), float4(0.0));
+        float top = lerp(cmp.w, cmp.z, f.x);
+        float bot = lerp(cmp.x, cmp.y, f.x);
+        visible += lerp(top, bot, f.y);
     }
     return visible * 0.125;
 }
@@ -246,9 +285,9 @@ float3 applyLocalAtmosphere(LightingFrame* frame, float4* env, float2 pixel, flo
     {
         float t = startDist + (float(i) + jitter) * dt;
         float3 pos = frame->eye + rayDir * t;
-        // Clear architectural air: near-zero ambient fog lift keeps blacks deep while sunlit shafts glow.
-        float heightFade = exp(-max(pos.y - 0.5, 0.0) * 0.10);
-        float sigmaT = 0.0011 * heightFade;
+        // Clear architectural air: subtle sunlit shafts without lifting shadows or hazing far walls.
+        float heightFade = exp(-max(pos.y - 0.5, 0.0) * 0.12);
+        float sigmaT = 0.00055 * heightFade;
         float sunVis = (frame->sun.y > 0.01) ? sunVisibilityVolumetric(frame, pos) : 0.0;
 
         float3 scatter = sigmaT * (sunLight * (sunVis * phase * 0.38));
@@ -260,54 +299,192 @@ float3 applyLocalAtmosphere(LightingFrame* frame, float4* env, float2 pixel, flo
     return radiance * transmittance + inScatter;
 }
 
-float hash21(float2 p)
-{
-    p = frac(p * float2(123.34, 456.21));
-    p += dot(p, p + 45.32);
-    return frac(p.x * p.y);
-}
-
-float valueNoise2D(float2 p)
-{
-    float2 i = floor(p);
-    float2 f = frac(p);
-    f = f * f * (3.0 - 2.0 * f);
-    float a = hash21(i);
-    float b = hash21(i + float2(1, 0));
-    float c = hash21(i + float2(0, 1));
-    float d = hash21(i + float2(1, 1));
-    return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
-}
-
 float3 directBrdf(float3 incident, float3 l, float3 n, float3 v, float nv,
-    float rough, float a2, float3 f0, float3 diffuse, float3 compensation, float clothMask)
+    float rough, float a2, float3 f0, float3 diffuse, float3 compensation)
 {
-    float rawNl = dot(n, l);
-    float nl = saturate(rawNl);
-    float3 outColor = float3(0, 0, 0);
-
-    // Soft wrap diffuse & view-dependent backlit subsurface translucency for fabric/velvet curtains.
-    if (clothMask > 0.01)
-    {
-        float wrapNl = saturate((rawNl + 0.32) / 1.32);
-        float backLight = pow(saturate(dot(v, -l + n * 0.40)), 3.0);
-        float3 sss = diffuse * (backLight * 0.24 + max(wrapNl - nl, 0.0) * 0.55) / pi;
-        outColor += sss * incident * clothMask;
-    }
-
-    if (nl <= 0) return outColor;
+    float nl = saturate(dot(n, l));
+    if (nl <= 0) return float3(0, 0, 0);
     float3 h = normalize(v + l);
     float nh = saturate(dot(n, h));
     float vh = saturate(dot(v, h));
     float3 fresnel = lerp(f0, float3(1), fresnelWeight(vh));
-    // Burley / Disney roughness-aware retro-reflective diffuse (energy-normalized).
-    float fd90 = 0.5 + 2.0 * rough * vh * vh;
+    // Energy-normalized Frostbite/Burley diffuse (Lagarde & de Rousiers 2014) strictly coupled
+    // with (1 - F) * (1 - metallic) energy split and Turquin multiple-scattering GGX specular.
+    float energyBias = lerp(0.0, 0.5, rough);
+    float energyFactor = lerp(1.0, 1.0 / 1.51, rough);
+    float fd90 = energyBias + 2.0 * vh * vh * rough;
     float fl = 1.0 + (fd90 - 1.0) * fresnelWeight(nl);
     float fv = 1.0 + (fd90 - 1.0) * fresnelWeight(nv);
-    float3 diffuseBRDF = (1.0 - fresnel) * diffuse * (fl * fv / pi);
-    // Turquin / Fdez-Aguera multiple-scattering GGX specular compensation.
+    float3 diffuseBRDF = (1.0 - fresnel) * diffuse * (fl * fv * energyFactor / pi);
     float3 specular = fresnel * compensation * (ggx(nh, a2) * smithVisibility(nv, nl, a2));
-    return outColor + (diffuseBRDF + specular) * incident * nl;
+    return (diffuseBRDF + specular) * incident * nl;
+}
+
+static const uint specGridX = 128;
+static const uint specGridY = 64;
+static const uint specGridZ = 128;
+static const uint specMip1X = 64;
+static const uint specMip1Y = 32;
+static const uint specMip1Z = 64;
+
+float4 sampleVoxelTrilinearPbr(float4* mip, uint3 dims, float3 p)
+{
+    int3 base = int3(floor(p));
+    float3 f = frac(p);
+    bool3 lo = uint3(base) < dims;
+    bool3 hi = uint3(base + 1) < dims;
+    uint z = dims.x;
+    uint y = dims.x * dims.z;
+    uint border = y * dims.y;
+    uint index = uint(base.x) + uint(base.z) * z + uint(base.y) * y;
+    float4 c000 = mip[lo.x && lo.y && lo.z ? index : border];
+    float4 c100 = mip[hi.x && lo.y && lo.z ? index + 1 : border];
+    float4 c010 = mip[lo.x && hi.y && lo.z ? index + y : border];
+    float4 c110 = mip[hi.x && hi.y && lo.z ? index + y + 1 : border];
+    float4 c001 = mip[lo.x && lo.y && hi.z ? index + z : border];
+    float4 c101 = mip[hi.x && lo.y && hi.z ? index + z + 1 : border];
+    float4 c011 = mip[lo.x && hi.y && hi.z ? index + y + z : border];
+    float4 c111 = mip[hi.x && hi.y && hi.z ? index + y + z + 1 : border];
+    float4 c00 = lerp(c000, c100, f.x);
+    float4 c10 = lerp(c010, c110, f.x);
+    float4 c01 = lerp(c001, c101, f.x);
+    float4 c11 = lerp(c011, c111, f.x);
+    float4 c0 = lerp(c00, c10, f.y);
+    float4 c1 = lerp(c01, c11, f.y);
+    return lerp(c0, c1, f.z);
+}
+
+bool inSpecGrid(float3 cellPos)
+{
+    return all(cellPos >= 0.0) && cellPos.x < float(specGridX) && cellPos.y < float(specGridY) && cellPos.z < float(specGridZ);
+}
+
+// Compact 360-degree Specular Voxel Cone Trace (4 near mip0 + 4 far mip1 steps):
+// reflects off-screen buildings, awnings, and streets behind the camera with low Forward-pass cost.
+void traceSpecularVoxelCone(LightingFrame* frame, float3 worldPos, float3 geomN, float3 R, float rough, out float3 outRad, out float outOcc)
+{
+    float3 originCell = (worldPos + geomN * (frame->voxel_size * 0.90) - frame->grid_origin) / frame->voxel_size;
+    float3 rad = float3(0, 0, 0);
+    float occ = 0.0;
+    float mipBias = saturate((rough - 0.14) * 2.5);
+
+    const float nearDists[4] = { 1.1, 2.5, 4.4, 6.8 };
+    [loop] for (int i = 0; i < 4; ++i)
+    {
+        float3 pos = originCell + R * nearDists[i];
+        if (!inSpecGrid(pos)) break;
+        float4 v = sampleVoxelTrilinearPbr(frame->voxel_mip0, uint3(specGridX, specGridY, specGridZ), pos - 0.5);
+        if (mipBias > 0.15)
+        {
+            float4 v1 = sampleVoxelTrilinearPbr(frame->voxel_mip1, uint3(specMip1X, specMip1Y, specMip1Z), pos * 0.5 - 0.5);
+            v = lerp(v, v1, mipBias * saturate(nearDists[i] * 0.25));
+        }
+        float a = saturate(v.w * 1.25);
+        if (a > 0.002)
+        {
+            rad += (1.0 - occ) * v.rgb * hdrUnit * a;
+            occ += (1.0 - occ) * a;
+            if (occ > 0.92) break;
+        }
+    }
+
+    if (occ < 0.90)
+    {
+        const float farDists[4] = { 10.5, 16.0, 23.5, 33.5 };
+        [loop] for (int j = 0; j < 4; ++j)
+        {
+            float3 pos = originCell + R * farDists[j];
+            if (!inSpecGrid(pos)) break;
+            float4 v = sampleVoxelTrilinearPbr(frame->voxel_mip1, uint3(specMip1X, specMip1Y, specMip1Z), pos * 0.5 - 0.5);
+            float a = saturate(v.w * 1.55);
+            if (a > 0.002)
+            {
+                rad += (1.0 - occ) * v.rgb * hdrUnit * a;
+                occ += (1.0 - occ) * a;
+                if (occ > 0.90) break;
+            }
+        }
+    }
+
+    outRad = rad;
+    outOcc = saturate(occ);
+}
+
+// Per-pixel normal-mapped Screen-Space Reflections for transparent glass (pbr_blend),
+// raymarched against linear view-space depth in meters and sampled from the previous lit HDR frame.
+void traceGlassSsr(LightingFrame* frame, ReflectionInfo* refl, float3 worldPos, float3 N, float3 R, float2 pixelPos, out float3 outRad, out float outConf)
+{
+    outRad = float3(0, 0, 0);
+    outConf = 0.0;
+    if ((refl->flags & 1u) == 0u || refl->depth_image == 0xffffffff || refl->color_image == 0xffffffff) return;
+
+    float rayForward = dot(R, frame->view_direction);
+    if (rayForward < -0.70) return;
+
+    float2 sizeF = float2(frame->viewport.width, frame->viewport.height);
+    int2 maxCoord = int2(int(frame->viewport.width) - 1, int(frame->viewport.height) - 1);
+    float viewZ = max(dot(worldPos - frame->eye, frame->view_direction), 0.1);
+    float3 rayOrigin = worldPos + N * max(0.03, viewZ * 0.005);
+    float maxDist = clamp(viewZ * 2.5, 10.0, 42.0);
+    float framePhase = frac(float(frame->frame_index & 63u) * 0.61803398875);
+    float jitter = frac(ignPbr(pixelPos) + framePhase);
+
+    const int steps = 22;
+    float prevT = 0.0;
+    [loop] for (int i = 0; i < steps; ++i)
+    {
+        float f = (float(i) + 0.2 + 0.8 * jitter) / float(steps);
+        float t = maxDist * pow(f, 1.6);
+        float stepLen = max(t - prevT, 0.05);
+        float3 sampleWorld = rayOrigin + R * t;
+        float4 clip = applyMatrix(frame->vp, float4(sampleWorld, 1.0));
+        if (clip.w <= 1e-5) break;
+        float3 ndc = clip.xyz / clip.w;
+        float2 suv = ndc.xy * 0.5 + 0.5;
+        if (any(suv < 0.0) || any(suv >= 1.0) || ndc.z <= 1e-6 || ndc.z >= 1.0) break;
+
+        int2 px = clamp(int2(suv * sizeF), int2(0, 0), maxCoord);
+        float sceneViewZ = sampledImages[refl->depth_image].Load(int3(px, 0)).x;
+        if (sceneViewZ <= 0.001 || sceneViewZ >= 64000.0) { prevT = t; continue; }
+
+        float rayViewZ = dot(sampleWorld - frame->eye, frame->view_direction);
+        float delta = rayViewZ - sceneViewZ;
+        float thickness = max(0.16, stepLen * 1.5 + sceneViewZ * 0.02);
+        if (delta > 0.01 && delta < thickness)
+        {
+            float lo = prevT;
+            float hi = t;
+            float bestDelta = delta;
+            [unroll] for (int b = 0; b < 4; ++b)
+            {
+                float mid = 0.5 * (lo + hi);
+                float3 mw = rayOrigin + R * mid;
+                float4 mc = applyMatrix(frame->vp, float4(mw, 1.0));
+                if (mc.w <= 1e-5) break;
+                float2 muv = (mc.xy / mc.w) * 0.5 + 0.5;
+                if (any(muv < 0.0) || any(muv >= 1.0)) break;
+                int2 mpx = clamp(int2(muv * sizeF), int2(0, 0), maxCoord);
+                float mz = sampledImages[refl->depth_image].Load(int3(mpx, 0)).x;
+                float rmz = dot(mw - frame->eye, frame->view_direction);
+                if (mz > 0.001 && mz < 64000.0 && rmz > mz) { hi = mid; bestDelta = rmz - mz; } else lo = mid;
+            }
+            float3 hitWorld = rayOrigin + R * hi;
+            float4 pClip = applyMatrix(frame->prev_vp, float4(hitWorld, 1.0));
+            if (pClip.w > 1e-5)
+            {
+                float2 pUv = (pClip.xy / pClip.w) * 0.5 + 0.5;
+                if (all(pUv > 0.002) && all(pUv < 0.998))
+                {
+                    outRad = max(sampledImages[refl->color_image].SampleLevel(globalSamplers[2], pUv, 0).rgb, 0.0) * hdrUnit;
+                    float edgeDist = min(min(pUv.x, 1.0 - pUv.x), min(pUv.y, 1.0 - pUv.y));
+                    float thickFade = 1.0 - smoothstep(thickness * 0.55, thickness, bestDelta);
+                    outConf = saturate(smoothstep(0.0, 0.09, edgeDist) * thickFade * (1.0 - smoothstep(0.72, 1.0, hi / maxDist)) * smoothstep(-0.70, -0.15, rayForward));
+                }
+            }
+            break;
+        }
+        prevT = t;
+    }
 }
 
 [shader("fragment")]
@@ -315,7 +492,8 @@ float3 directBrdf(float3 incident, float3 l, float3 n, float3 v, float nv,
 float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
 {
     Surface surface = push.streams->surfaces[push.material_id];
-    float4 base = baseColor(surface, input);
+    float mipBias = push.frame->mip_bias;
+    float4 base = baseColorBias(surface, input, mipBias);
     if (surface.alpha == 1 && base.a < surface.cutoff) discard;
     float alpha = surface.alpha == 2 ? base.a : 1;
 
@@ -323,7 +501,7 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
     float metal = surface.metallic;
     if (surface.mr_map.image != 0xffffffff)
     {
-        float2 mr = mapSample(surface.mr_map, input.uv).gb;
+        float2 mr = mapSampleBias(surface.mr_map, input.uv, mipBias).gb;
         rough *= mr.x;
         metal *= mr.y;
     }
@@ -331,22 +509,33 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
     float3 n = geometricNormal;
     if (surface.normal_map.image != 0xffffffff)
     {
-        float3 map = mapSample(surface.normal_map, input.uv).xyz * 2 - 1;
+        float3 map = mapSampleBias(surface.normal_map, input.uv, mipBias).xyz * 2 - 1;
         if (surface.normal_map.reconstruct_z != 0)
+        {
+            float xyLen2 = dot(map.xy, map.xy);
+            if (xyLen2 > 0.98)
+                map.xy *= rsqrt(xyLen2) * 0.98995;
             map.z = sqrt(saturate(1 - dot(map.xy, map.xy)));
-        map.xy *= surface.normal_scale * 1.15;
-        float3 t = normalize(input.tangent.xyz);
-        float3 b = cross(n, t) * (input.tangent.w < 0 ? -1 : 1);
-        n = normalize(t * map.x + b * map.y + n * map.z);
+        }
+        map.xy *= surface.normal_scale * 1.28;
+        // Gram-Schmidt orthonormalization guards against degenerate tangents and non-orthogonal interpolation.
+        float3 orthoT = input.tangent.xyz - n * dot(n, input.tangent.xyz);
+        float tLen2 = dot(orthoT, orthoT);
+        if (tLen2 > 1e-8)
+        {
+            float3 t = orthoT * rsqrt(tLen2);
+            float3 b = cross(n, t) * (input.tangent.w < 0 ? -1 : 1);
+            n = normalize(t * map.x + b * map.y + n * map.z);
+        }
     }
     if (!front) { n = -n; geometricNormal = -geometricNormal; }
 
     float ao = 1;
     if (surface.ao_map.image != 0xffffffff)
-        ao = lerp(1, mapSample(surface.ao_map, input.uv).r, surface.occlusion_strength);
+        ao = lerp(1, mapSampleBias(surface.ao_map, input.uv, mipBias).r, surface.occlusion_strength);
     float3 emission = surface.emission;
     if (surface.emission_map.image != 0xffffffff)
-        emission *= mapSample(surface.emission_map, input.uv).rgb;
+        emission *= mapSampleBias(surface.emission_map, input.uv, mipBias).rgb;
 
     switch (push.debug_view)
     {
@@ -365,16 +554,13 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
         emission = 0;
     }
 
-    // Subtle world-space micro-roughness variation on stone floors adds realistic wear & reflection depth.
-    float floorMask = saturate((abs(geometricNormal.y) - 0.78) / 0.22) * (1.0 - metal);
-    if (floorMask > 0.01)
-    {
-        float n1 = valueNoise2D(input.world.xz * 0.65);
-        float n2 = valueNoise2D(input.world.xz * 2.85 + 13.7);
-        float wear = (n1 * 0.65 + n2 * 0.35) - 0.5;
-        rough = clamp(rough + wear * 0.26 * floorMask, 0.16, 0.92);
-    }
-    rough = clamp(rough, 0.045, 1);
+    rough = clamp(rough, 0.045, 1.0);
+    // Tokuyoshi & Kaplanyan (2019) Specular Anti-Aliasing from screen-space normal variance:
+    // eliminates sub-pixel specular shimmering on distant metals & cobblestones without blurring textures.
+    float3 dndu = ddx(n);
+    float3 dndv = ddy(n);
+    float normalVar = min(0.25 * (dot(dndu, dndu) + dot(dndv, dndv)), 0.18);
+    rough = sqrt(clamp(rough * rough + normalVar, 0.002025, 1.0));
     float a2 = rough * rough * rough * rough;
     float3 v = push.frame->orthographic != 0 ? -push.frame->view_direction : normalize(push.frame->eye - input.world);
     float nv = max(dot(n, v), 1e-4);
@@ -387,9 +573,9 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
     LightingFrame* frame = push.frame;
     float4* environment = frame->environment;
     uint cascade = cascadeFor(frame, input.world);
-    float visibility = 1;
-    // Both mapped normals and back-lit cloth can receive sunlight; retain occlusion for geometric backfaces.
-    if (frame->sun.y > 0)
+    float visibility = 0;
+    // Skip expensive PCF shadow fetches on opaque faces turned strictly away from the sun.
+    if (frame->sun.y > 0 && (surface.alpha == 1 || dot(geometricNormal, frame->sun) > -0.05 || push.debug_view == 9))
     {
         visibility = sunVisibility(cascade, input.world, geometricNormal, input.clip.xy);
         // Smooth cascade transition blend (inspired by nagakagachi/sample_project df_light_pass_ps).
@@ -420,12 +606,10 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
         gtaoVis = saturate(gtaoData.z);
         contactShadow = saturate(gtaoData.w);
         float3 worldBent = octDecodeGtao(gtaoData.xy);
-        // Blend shading normal toward bent normal proportional to occlusion so fine normal-map detail stays sharp.
-        bentN = normalize(lerp(n, worldBent, saturate(1.0 - gtaoVis) * 0.30));
+        // Blend shading normal gently toward bent normal so fine normal-map detail stays sharp and curved meshes never facet.
+        bentN = normalize(lerp(n, worldBent, saturate(1.0 - gtaoVis) * 0.22));
     }
 
-    float combinedAo = ao * gtaoVis;
-    float3 diffuseAo = multiBounceAo(combinedAo, base.rgb);
     float3 indirectIrr;
     float skyVis = 1.0;
     if (push.gi_image != 0xffffffff)
@@ -441,12 +625,15 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
         // visibility, so adding the fallback here would count it twice.
         indirectIrr = sampleDiffuse(environment, bentN) * hdrUnit;
     }
+    // Avoid double-occluding deep corners where Voxel GI already attenuates skylight;
+    // add subtle normal-gradient micro-cavity for crisp cobblestone mortar & carved relief.
+    float gtaoCurved = pow(gtaoVis, 1.15);
+    float effectiveGtao = lerp(1.0, gtaoCurved, lerp(0.55, 1.0, skyVis));
+    float normCavity = lerp(1.0, saturate(dot(n, geometricNormal) * 0.5 + 0.5), 0.22);
+    float combinedAo = ao * effectiveGtao * normCavity;
+    float3 diffuseAo = multiBounceAo(combinedAo, base.rgb);
     // Fdez-Aguera (2019) Multiple-Scattering PBR for IBL & Indirect GI:
     // recovers lost microfacet energy on rough metals/stone and conserves specular-diffuse coupling.
-    // The forward pass mixes local voxel radiance with sky reflection using
-    // skyVis. Diffuse and specular intentionally share the local GI scale.
-    // Check glossy floors and curtains independently when testing changes:
-    // a negligible average error can hide a localized shadow-edge shift.
     float3 fssEss = f0 * dfg.x + dfg.y;
     float ess = dfg.x + dfg.y;
     float ems = max(1.0 - ess, 0.0);
@@ -455,38 +642,178 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
     float3 fmsEms = fms * ems;
     float3 kD = diffuse * max(1.0 - (fssEss + fmsEms), 0.0);
 
-    // Deep chiaroscuro + warm/cool color temperature split:
-    // restrain shadowed GI/skylight (0.36x) with cool blue skylight tint while boosting golden sunlight (2.20x)
-    // to maximize dynamic range and crisp light-vs-shadow separation.
-    float normalRelief = 0.48 + 0.52 * saturate(dot(n, bentN));
-    float3 coolShadowTint = lerp(float3(0.88, 0.95, 1.11), float3(0.78, 0.91, 1.19), skyVis);
-    float3 giIrr = indirectIrr * (0.36 * normalRelief) * coolShadowTint;
+    // Strictly energy-conserving Fdez-Aguera (2019) Multiple-Scattering Split-Sum IBL +
+    // Hybrid Real-Time Reflections (Full-Res Hi-Z SSR -> 360-degree Specular VCT -> 64x64 Sky IBL).
+    float3 giIrr = indirectIrr;
     float3 ambientDiffuse = giIrr * kD;
-    float3 specDir = normalize(lerp(reflect(-v, n), bentN, rough * (1.0 - gtaoVis) * 0.5));
-    float3 skySpec = sampleSpecular(environment, specDir, rough) * hdrUnit * float3(0.82, 0.93, 1.16);
-    // Replace occluded sky reflection with local bounced GI radiance so shaded metals & stone stay grounded.
-    float3 indirectSpecRadiance = lerp(giIrr * lerp(0.50, 0.95, rough), skySpec * 0.54, skyVis);
+    float3 specDir = normalize(lerp(reflect(-v, n), bentN, rough * (1.0 - gtaoVis) * 0.45));
+    float3 skySpec = sampleSpecular(environment, specDir, rough) * hdrUnit;
+
+    float3 indirectSpecRadiance = lerp(giIrr, skySpec, lerp(skyVis, sqrt(skyVis), saturate(1.0 - rough * 1.5)));
+    float3 broadSpecRadiance = indirectSpecRadiance;
+    bool wantSsr = (metal >= 0.30 && rough <= 0.55) || (rough <= 0.35);
+    bool wantSvct = (rough <= 0.36) || (metal >= 0.45 && rough <= 0.60) || (surface.alpha == 2);
+    if (wantSsr || wantSvct)
+    {
+        ReflectionInfo* refl = frame->reflection;
+        float3 ssrRad = float3(0, 0, 0);
+        float ssrConf = 0.0;
+        if (surface.alpha == 2)
+        {
+#if !USE_RAY_QUERY
+            traceGlassSsr(frame, refl, input.world, n, specDir, input.clip.xy, ssrRad, ssrConf);
+            ssrConf *= (1.0 - smoothstep(0.24, 0.35, rough));
+#endif
+        }
+        else if (wantSsr && refl->ssr_image != 0xffffffff && ((refl->flags & 5u) != 0u))
+        {
+            float4 ssrSample = sampledImages[refl->ssr_image].Load(int3(int2(input.clip.xy), 0));
+            ssrRad = ssrSample.rgb * hdrUnit;
+            ssrConf = saturate(ssrSample.a);
+        }
+
+        float3 envFallback = indirectSpecRadiance;
+        bool wantForwardCone = wantSvct && ssrConf < 0.99;
+#if !USE_RAY_QUERY
+        // For opaque GTX pixels, a nonzero alpha marks a resolved compute sample. Its RGB
+        // already includes the offscreen voxel/sky fallback; alpha only fades by roughness.
+        // Transparent pixels and frames without a valid compute sample still trace here.
+        wantForwardCone = wantForwardCone && (surface.alpha == 2 || ssrConf == 0.0);
+#endif
+        if (wantForwardCone && (refl->flags & 2u) != 0u)
+        {
+            float3 svctRad;
+            float svctOcc;
+            traceSpecularVoxelCone(frame, input.world, geometricNormal, specDir, rough, svctRad, svctOcc);
+            envFallback = svctRad + (1.0 - svctOcc) * skySpec;
+        }
+        indirectSpecRadiance = lerp(envFallback, ssrRad, ssrConf);
+    }
+
     float3 ambientSpecular = indirectSpecRadiance * fssEss + giIrr * fmsEms;
     float specOcclusion = saturate(pow(nv + combinedAo, exp2(-16 * rough - 1)) - 1 + combinedAo);
-    float3 result = emission + diffuseAo * ambientDiffuse + specOcclusion * ambientSpecular;
 
-    // Identify soft cloth/fabric surfaces (rough non-metallic vertical/draped geometry) for wrap + SSS + sheen.
-    float clothMask = saturate((rough - 0.62) / 0.30) * (1.0 - metal) * (1.0 - floorMask);
-    const float3 warmSunTint = float3(1.08, 0.99, 0.86);
-    result += directBrdf(environment[9].rgb * warmSunTint * (2.20 * visibility * contactShadow), frame->sun, n, v, nv, rough, a2, f0, diffuse, compensation, clothMask);
+    // Physical incandescent/frosted-glass emissive shading: true HDR white-gold filament core facing viewer,
+    // colored glass rim at grazing angles -> triggers genuine soft PBR bloom without flat 2D neon stickers.
+    float3 emissiveOut = float3(0, 0, 0);
+    float emissivePeak = max(emission.r, max(emission.g, emission.b));
+    if (emissivePeak > 1e-4)
+    {
+        float core = pow(saturate(nv), 1.35);
+        float3 hotTint = float3(1.0, 0.88, 0.68) * emissivePeak;
+        float3 shaped = lerp(emission, max(emission * 0.65, hotTint), 0.35 + 0.50 * core);
+        emissiveOut = shaped * (hdrUnit * lerp(10.0, 120.0, core * core));
+    }
+
+    float3 result = emissiveOut + diffuseAo * ambientDiffuse + specOcclusion * ambientSpecular;
+
+    // Lightweight Micro-Shadowing (Chan / Activision SIGGRAPH 2018) from AO + normal gradient:
+    // adds crisp grounding in cobblestone seams, brick joints, and fine moldings under direct sun.
+    float aperture = 2.0 * combinedAo * combinedAo;
+    float microShadow = lerp(1.0, saturate(saturate(dot(n, frame->sun)) + aperture - 1.0), 0.52);
+
+    // Exact physical CIE/Hillaire direct solar irradiance (environment[9].rgb) with CSM + contact + micro shadow.
+    float3 sunIncident = environment[9].rgb * (visibility * contactShadow * microShadow);
+    result += directBrdf(sunIncident, frame->sun, n, v, nv, rough, a2, f0, diffuse, compensation);
+    // Thin-leaf backlit translucency (SSS) for alpha-cutout foliage.
+    if (surface.alpha == 1 && metal < 0.1)
+    {
+        float backNl = saturate(dot(-geometricNormal, frame->sun));
+        result += diffuse * sunIncident * (backNl * 0.26 / pi);
+    }
     for (uint i = 0; i < push.streams->light_count; ++i)
     {
         float3 l;
         float3 incident = irradiance(push.streams->lights[i], input.world, l);
-        result += directBrdf(incident, l, n, v, nv, rough, a2, f0, diffuse, compensation, clothMask);
+        result += directBrdf(incident, l, n, v, nv, rough, a2, f0, diffuse, compensation);
     }
-    // Charlie microfiber grazing sheen softens hard polygonal curtain folds into plush velvet.
-    float sheenFresnel = pow(saturate(1.0 - nv), 3.5);
-    result += diffuseAo * giIrr * lerp(base.rgb, float3(1.0), 0.30) * (clothMask * sheenFresnel * 0.22);
+    // Direct Emissive Next Event Estimation (NEE): zero-seam 128-bit grid + soft area-light RTX / GTX shadows.
+    if (push.streams->emissive_count > 0u)
+    {
+        float sunlitFactor = visibility * contactShadow * saturate(dot(n, frame->sun));
+        result += evaluateEmissiveNee(
+            frame, push.streams, frame->reflection,
+            input.world, n, geometricNormal, v, nv, rough, f0, diffuse, compensation, sunlitFactor, combinedAo, input.clip.xy);
+    }
+
+#if ENABLE_RT_GLASS || !USE_RAY_QUERY
+    if (surface.thin_glass != 0u)
+    {
+        // Parallel panes send the transmitted ray out parallel to the primary
+        // ray. At facade scale the lateral shift is subpixel. The current
+        // color attachment already holds the actual room at that pixel.
+        // Feeding composited HDR history back here would repeatedly darken
+        // the room even with a stationary camera.
+        // This storefront asset contains separately modeled front and back
+        // surfaces. Keep the effective coating response per surface weak
+        // even at grazing angles so reflected street detail cannot replace
+        // the room when those layers overlap.
+        float paneNv = saturate(dot(geometricNormal, v));
+        float paneF = lerp(0.030, 0.105, fresnelWeight(paneNv));
+        float dirt = saturate(alpha);
+        alpha = paneF + (1.0 - paneF) * dirt;
+        float3 reflected = indirectSpecRadiance;
+#if USE_RAY_QUERY && ENABLE_RT_GLASS
+        bool didHit;
+        float3 R = reflect(-v, n);
+        uint4 shadowSlots = uint4(push.shadows[0], push.shadows[1], push.shadows[2], push.shadows[3]);
+        reflected = rtTraceReflection(frame, push.streams, shadowSlots, input.world + geometricNormal * 0.008, R, 0.015, 55.0, rough, didHit);
+#endif
+        // Retain low-frequency sheen while reducing the contrast of sharp
+        // scene reflections on both RT and screen-space paths.
+        reflected = lerp(broadSpecRadiance, reflected, 0.33);
+        // The blend state uses straight alpha. Divide the premultiplied
+        // reflection and authored haze once so the background only loses
+        // the Fresnel and haze fractions expressed by alpha.
+        float3 haze = base.rgb * giIrr * ((1.0 - paneF) * dirt);
+        result = (paneF * reflected + haze) / max(alpha, 1e-4);
+    }
+    else if (surface.alpha == 2)
+    {
+        // Pillar 5: Physical Ray-Traced Glass Reflection, Snell Refraction, TIR, and Beer-Lambert Absorption.
+        float3 directSun = directBrdf(sunIncident, frame->sun, n, v, nv, rough, a2, f0, diffuse, compensation);
+        float paintMask = smoothstep(0.45, 0.85, alpha);
+#if USE_RAY_QUERY && ENABLE_RT_GLASS
+        float3 glassRad;
+        uint4 shadowSlots = uint4(push.shadows[0], push.shadows[1], push.shadows[2], push.shadows[3]);
+        rtTraceGlass(frame, push.streams, shadowSlots, input.world, n, v, base.rgb, rough, glassRad);
+        float3 clearGlass = emissiveOut + glassRad + directSun;
+        result = lerp(clearGlass, result, paintMask);
+        alpha = 1.0;
+#else
+        const float ior = 1.52;
+        float f1 = fresnelDielectric(nv, 1.0, ior);
+        float3 T_in = refract(-v, n, 1.0 / ior);
+        if (dot(T_in, T_in) < 1e-5) T_in = -v;
+        else T_in = normalize(T_in);
+        float slabPath = 0.014 / max(abs(dot(T_in, -n)), 0.16);
+        float3 beerT = beerLambertTransmittance(base.rgb, slabPath);
+
+        float3 refrRad = float3(0, 0, 0);
+        float refrConf = 0.0;
+        gtxTraceGlassRefraction(frame, frame->reflection, input.world, T_in, slabPath, refrRad, refrConf);
+
+        float doubleRefl = saturate(f1 + (1.0 - f1) * (1.0 - f1) * f1 * dot(beerT, float3(0.3333)));
+        if (refrConf > 0.05)
+        {
+            float3 glassRad = doubleRefl * indirectSpecRadiance + (1.0 - f1) * (1.0 - f1) * beerT * refrRad;
+            float3 clearGlass = emissiveOut + glassRad + directSun;
+            result = lerp(clearGlass, result, paintMask);
+            alpha = lerp(max(alpha, doubleRefl), 1.0, refrConf);
+        }
+        else
+        {
+            float outAlpha = saturate(max(alpha, doubleRefl));
+            float3 glassRefl = indirectSpecRadiance * doubleRefl;
+            result = emissiveOut + diffuseAo * ambientDiffuse * beerT + (glassRefl * rcp(max(outAlpha, 0.08)));
+            result += directSun * rcp(max(outAlpha, 0.25));
+            alpha = outAlpha;
+        }
+#endif
+    }
+#endif
 
     result = applyAerial(frame, input.clip.xy, input.world, result);
-    if (push.debug_view == 0)
-        result = applyLocalAtmosphere(frame, environment, input.clip.xy, input.world, result);
     return float4(min(result / hdrUnit, 65504), alpha);
 }
 

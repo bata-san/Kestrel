@@ -11,8 +11,22 @@ const ComputeBindings = struct {
     base: rg.Ref(.compute_sampled),
     destination: rg.Ref(.compute_storage_write),
 };
+const ExtractBindings = struct {
+    source: rg.Ref(.compute_sampled),
+    base: rg.Ref(.compute_sampled),
+    adapted: rg.Ref(.compute_storage_read),
+    destination: rg.Ref(.compute_storage_write),
+};
 const ToneBindings = struct { source: rg.Ref(.fragment_sampled), color: rg.Ref(.color_output) };
 const Dispatch = extern struct { pipeline: rhi.Pipeline, input: rhi.Extent2D, output: rhi.Extent2D, mode: Mode };
+const ExtractDispatch = extern struct {
+    pipeline: rhi.Pipeline,
+    input: rhi.Extent2D,
+    output: rhi.Extent2D,
+    ev100: f32,
+    compensation: f32,
+    automatic: u32,
+};
 const Draw = extern struct { pipeline: rhi.Pipeline, extent: rhi.Extent2D };
 
 pub const Post = struct {
@@ -43,7 +57,16 @@ pub const Post = struct {
         }, Draw{ .pipeline = self.tone_pipeline, .extent = extent }, recordToneMap);
     }
 
-    pub fn addHdr(self: Post, builder: *rg.Builder, extent: rhi.Extent2D, scene: rg.Resource) !rg.Resource {
+    pub fn addHdr(
+        self: Post,
+        builder: *rg.Builder,
+        extent: rhi.Extent2D,
+        scene: rg.Resource,
+        adapted: rg.Resource,
+        ev100: f32,
+        compensation: f32,
+        automatic: bool,
+    ) !rg.Resource {
         const levels = [6]rhi.Extent2D{
             extent,
             reduced(extent, 1),
@@ -62,9 +85,32 @@ pub const Post = struct {
         var chain: [levels.len]rg.Resource = undefined;
         chain[0] = scene;
         for (down, 1..) |name, i| {
-            // Mip 1 uses Karis-weighted 13-tap filter (.extract) to suppress specular fireflies.
-            const mode: Mode = if (i == 1) .extract else .downsample;
-            chain[i] = try self.computePass(builder, name, mode, chain[i - 1], chain[i - 1], levels[i - 1], levels[i], .rgba16_float);
+            if (i == 1) {
+                // Mip 1 uses exposure-aware Karis-weighted 13-tap extraction so sunlit midtones never veil shadows.
+                const dest = try builder.create(.{ .image = .{
+                    .width = levels[1].width,
+                    .height = levels[1].height,
+                    .format = .rgba16_float,
+                    .usage = .{ .sampled = true, .storage = true },
+                    .name = name.ptr,
+                } });
+                try builder.addPass(name, ExtractBindings{
+                    .source = chain[0].bind(.compute_sampled),
+                    .base = chain[0].bind(.compute_sampled),
+                    .adapted = adapted.bind(.compute_storage_read),
+                    .destination = dest.bind(.compute_storage_write),
+                }, ExtractDispatch{
+                    .pipeline = self.compute_pipeline,
+                    .input = levels[0],
+                    .output = levels[1],
+                    .ev100 = ev100,
+                    .compensation = compensation,
+                    .automatic = @intFromBool(automatic),
+                }, recordExtract);
+                chain[1] = dest;
+            } else {
+                chain[i] = try self.computePass(builder, name, .downsample, chain[i - 1], chain[i - 1], levels[i - 1], levels[i], .rgba16_float);
+            }
         }
         var source = chain[5];
         const up = [_][:0]const u8{
@@ -142,6 +188,25 @@ const glow_levels = 6;
 fn reduced(extent: rhi.Extent2D, shift: u5) rhi.Extent2D {
     const scale = @as(u32, 1) << shift;
     return .{ .width = (extent.width - 1) / scale + 1, .height = (extent.height - 1) / scale + 1 };
+}
+
+fn recordExtract(ctx: rg.Context(ExtractBindings), data: ExtractDispatch) anyerror!void {
+    const push: Push = .{
+        .source = ctx.image(.source, 0).sampled orelse return error.MissingSampledBinding,
+        .base = ctx.image(.base, 0).sampled orelse return error.MissingSampledBinding,
+        .destination = ctx.image(.destination, 0).storage orelse return error.MissingStorageBinding,
+        .mode = .extract,
+        .input_size = .{ .width = data.input.width, .height = data.input.height },
+        .output_size = .{ .width = data.output.width, .height = data.output.height },
+        .adapted = .{ .value = try rhi.bufferDeviceAddress(ctx.buffer(.adapted, 0)) },
+        .ev100 = data.ev100,
+        .compensation = data.compensation,
+        .automatic = data.automatic,
+    };
+    if (!try rhi.pipelineReady(data.pipeline)) return;
+    try rhi.bindComputePipeline(ctx.cmd, data.pipeline);
+    try rhi.pushConstants(ctx.cmd, data.pipeline, std.mem.asBytes(&push));
+    try rhi.dispatch(ctx.cmd, (data.output.width - 1) / 8 + 1, (data.output.height - 1) / 8 + 1, 1);
 }
 
 fn recordCompute(ctx: rg.Context(ComputeBindings), data: Dispatch) anyerror!void {

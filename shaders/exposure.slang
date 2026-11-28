@@ -40,8 +40,8 @@ void buildHistogram(uint3 id : SV_DispatchThreadID, uint thread : SV_GroupIndex)
 void adaptExposure()
 {
     float total = float(exposure.size.width * exposure.size.height);
-    float first = total * 0.05;
-    float last = total * 0.95;
+    float first = total * 0.18;
+    float last = total * 0.96;
     float prefix = 0;
     float sum = 0;
     uint peak = 1;
@@ -54,8 +54,8 @@ void adaptExposure()
         sum += count * (minLog + (i + 0.5) * (logRange / binCount));
         prefix = end;
     }
-    // Place the clipped geometric mean at 18% with the same calibration as EV100.
-    float target = sum / max(last - first, 1) - log2(1.2 * 0.18);
+    // Highlight-weighted metering preserves crisp sunlit stone/cobblestones while keeping shadows deep.
+    float target = sum / max(last - first, 1) - log2(1.2 * 0.135);
     float2 state = *exposure.adapted;
     float speed = target > state.x ? 3.0 : 1.0;
     *exposure.adapted = float2(state.y == 0 ? target : lerp(state.x, target, 1 - exp(-speed * exposure.delta_seconds)), peak);

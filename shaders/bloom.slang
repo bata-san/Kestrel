@@ -11,12 +11,14 @@ float3 tap(float2 uv, float2 offset)
     return max(sampledImages[bloom.source].SampleLevel(globalSamplers[2], uv + offset / size, 0).rgb, 0.0);
 }
 
-float3 prefilterBloom(float3 c)
+float3 prefilterBloom(float3 c, float expScale)
 {
-    // Soft-knee physical highlight threshold so shadows & midtones never wash out into milky haze.
-    float brightness = max(c.r, max(c.g, c.b));
-    const float threshold = 1.05;
-    const float knee = 0.65;
+    // Exposure-normalized soft-knee highlight threshold: only true super-white highlights
+    // (sun, emissives, intense specular peaks) bloom, keeping sunlit stone/floors crystal clear.
+    float3 exposed = c * expScale;
+    float brightness = max(exposed.r, max(exposed.g, exposed.b));
+    const float threshold = 1.65;
+    const float knee = 0.45;
     float soft = clamp(brightness - threshold + knee, 0.0, 2.0 * knee);
     soft = (soft * soft) / (4.0 * knee + 1e-4);
     float contrib = max(soft, brightness - threshold) / max(brightness, 1e-4);
@@ -57,18 +59,21 @@ void bloomCompute(uint3 id : SV_DispatchThreadID)
         float3 l = tap(uv, float2( 0,  2));
         float3 m = tap(uv, float2( 2,  2));
 
-        // 5 overlapping 4-tap boxes with partial Karis average (anti-firefly energy conservation).
-        float3 g0 = prefilterBloom((d + e + i + j) * 0.25);
-        float3 g1 = prefilterBloom((a + b + f + g) * 0.25);
-        float3 g2 = prefilterBloom((b + c + g + h) * 0.25);
-        float3 g3 = prefilterBloom((f + g + k + l) * 0.25);
-        float3 g4 = prefilterBloom((g + h + l + m) * 0.25);
+        float ev = bloom.automatic != 0 ? (*bloom.adapted).x : bloom.ev100;
+        float expScale = hdrUnit * exp2(-ev + bloom.compensation) / 1.2;
 
-        float w0 = karisWeight(g0) * 0.5;
-        float w1 = karisWeight(g1) * 0.125;
-        float w2 = karisWeight(g2) * 0.125;
-        float w3 = karisWeight(g3) * 0.125;
-        float w4 = karisWeight(g4) * 0.125;
+        // 5 overlapping 4-tap boxes with partial Karis average (anti-firefly energy conservation).
+        float3 g0 = prefilterBloom((d + e + i + j) * 0.25, expScale);
+        float3 g1 = prefilterBloom((a + b + f + g) * 0.25, expScale);
+        float3 g2 = prefilterBloom((b + c + g + h) * 0.25, expScale);
+        float3 g3 = prefilterBloom((f + g + k + l) * 0.25, expScale);
+        float3 g4 = prefilterBloom((g + h + l + m) * 0.25, expScale);
+
+        float w0 = karisWeight(g0 * expScale) * 0.5;
+        float w1 = karisWeight(g1 * expScale) * 0.125;
+        float w2 = karisWeight(g2 * expScale) * 0.125;
+        float w3 = karisWeight(g3 * expScale) * 0.125;
+        float w4 = karisWeight(g4 * expScale) * 0.125;
         filtered = (g0 * w0 + g1 * w1 + g2 * w2 + g3 * w3 + g4 * w4) / max(w0 + w1 + w2 + w3 + w4, 1e-4);
     }
     else if (bloom.mode == 1)

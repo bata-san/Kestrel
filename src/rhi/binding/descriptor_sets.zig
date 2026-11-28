@@ -48,9 +48,10 @@ pub const Backend = struct {
         self.counts[3] = @min(self.counts[3], total_limit - sampler_count - self.counts[0] - self.counts[1]);
         errdefer self.deinit(device);
 
-        var layout_bindings: [types.len]vk.VkDescriptorSetLayoutBinding = undefined;
-        var flags: [types.len]vk.VkDescriptorBindingFlags = undefined;
-        var pool_sizes: [types.len]vk.VkDescriptorPoolSize = undefined;
+        const binding_count: u32 = if (device.rt_enabled) types.len + 1 else types.len;
+        var layout_bindings: [types.len + 1]vk.VkDescriptorSetLayoutBinding = undefined;
+        var flags: [types.len + 1]vk.VkDescriptorBindingFlags = undefined;
+        var pool_sizes: [types.len + 1]vk.VkDescriptorPoolSize = undefined;
         for (types, self.counts, 0..) |descriptor_type, count, i| {
             if (count == 0) return error.InsufficientBindlessDescriptors;
             layout_bindings[i] = .{
@@ -62,19 +63,34 @@ pub const Backend = struct {
             flags[i] = vk.VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | vk.VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
             if (device.caps.descriptor_binding_update_unused_while_pending) flags[i] |= vk.VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT;
             // Vulkan permits variable descriptor count only on the highest binding.
-            if (i == types.len - 1) flags[i] |= vk.VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT;
+            if (!device.rt_enabled and i == types.len - 1) flags[i] |= vk.VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT;
             pool_sizes[i] = .{ .type = descriptor_type, .descriptorCount = count };
+        }
+        if (device.rt_enabled) {
+            layout_bindings[types.len] = .{
+                .binding = types.len,
+                .descriptorType = vk.VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
+                .descriptorCount = 1,
+                .stageFlags = stages,
+            };
+            flags[types.len] = vk.VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
+            if (device.caps.descriptor_binding_as_update_after_bind)
+                flags[types.len] |= vk.VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT;
+            pool_sizes[types.len] = .{
+                .type = vk.VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
+                .descriptorCount = 1,
+            };
         }
         const binding_flags: vk.VkDescriptorSetLayoutBindingFlagsCreateInfo = .{
             .sType = vk.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO,
-            .bindingCount = types.len,
+            .bindingCount = binding_count,
             .pBindingFlags = &flags,
         };
         const layout_info: vk.VkDescriptorSetLayoutCreateInfo = .{
             .sType = vk.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
             .pNext = &binding_flags,
             .flags = vk.VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT,
-            .bindingCount = types.len,
+            .bindingCount = binding_count,
             .pBindings = &layout_bindings,
         };
         const d = &device.dispatch;
@@ -85,7 +101,7 @@ pub const Backend = struct {
             .sType = vk.VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
             .flags = vk.VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT,
             .maxSets = 1,
-            .poolSizeCount = types.len,
+            .poolSizeCount = binding_count,
             .pPoolSizes = &pool_sizes,
         };
         try check(d.vkCreateDescriptorPool(device.handle, &pool_info, null, &self.pool), "vkCreateDescriptorPool");
@@ -97,7 +113,7 @@ pub const Backend = struct {
         };
         const allocate: vk.VkDescriptorSetAllocateInfo = .{
             .sType = vk.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-            .pNext = &variable_count,
+            .pNext = if (device.rt_enabled) null else @as(?*const anyopaque, &variable_count),
             .descriptorPool = self.pool,
             .descriptorSetCount = 1,
             .pSetLayouts = &self.layout,
@@ -124,7 +140,7 @@ pub const Backend = struct {
                 .sType = vk.VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
                 .magFilter = if (if (asset_sampler) config / 54 == 0 else nearest) vk.VK_FILTER_NEAREST else vk.VK_FILTER_LINEAR,
                 .minFilter = if (if (asset_sampler) (config / 27) % 2 == 0 else nearest) vk.VK_FILTER_NEAREST else vk.VK_FILTER_LINEAR,
-                .mipmapMode = if (if (asset_sampler) mip != 1 else nearest) vk.VK_SAMPLER_MIPMAP_MODE_NEAREST else vk.VK_SAMPLER_MIPMAP_MODE_LINEAR,
+                .mipmapMode = if (if (asset_sampler) mip != 2 else nearest) vk.VK_SAMPLER_MIPMAP_MODE_NEAREST else vk.VK_SAMPLER_MIPMAP_MODE_LINEAR,
                 .addressModeU = if (asset_sampler) addresses[(config / 3) % 3] else address,
                 .addressModeV = if (asset_sampler) addresses[config % 3] else address,
                 .addressModeW = address,
@@ -168,6 +184,29 @@ pub const Backend = struct {
             .descriptorType = types[binding],
             .pImageInfo = image,
             .pBufferInfo = buffer,
+        };
+        device.dispatch.vkUpdateDescriptorSets(device.handle, 1, &info, 0, null);
+    }
+
+    pub fn writeAccelerationStructure(
+        self: Backend,
+        device: *const Device,
+        handle: vk.VkAccelerationStructureKHR,
+    ) void {
+        if (!device.rt_enabled or handle == null) return;
+        const as_write: vk.VkWriteDescriptorSetAccelerationStructureKHR = .{
+            .sType = vk.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR,
+            .accelerationStructureCount = 1,
+            .pAccelerationStructures = &handle,
+        };
+        const info: vk.VkWriteDescriptorSet = .{
+            .sType = vk.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .pNext = &as_write,
+            .dstSet = self.set,
+            .dstBinding = types.len,
+            .dstArrayElement = 0,
+            .descriptorCount = 1,
+            .descriptorType = vk.VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
         };
         device.dispatch.vkUpdateDescriptorSets(device.handle, 1, &info, 0, null);
     }

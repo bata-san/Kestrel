@@ -8,6 +8,7 @@ pub const Exposure = enum { auto, manual };
 pub const ToneMap = enum(u32) { agx, agx_punchy, tony, aces };
 pub const Upscaler = enum(u32) { off, taa, fsr, dlaa, dlss, xess };
 pub const UpscalerQuality = enum(u32) { native, quality, balanced, performance };
+pub const RtMode = enum(u32) { auto, rtx, gtx };
 
 pub const Camera = extern struct {
     eye: core.math.Vec3,
@@ -48,6 +49,7 @@ pub const View = struct {
     upscaler: Upscaler = .taa,
     upscaler_quality: UpscalerQuality = .quality,
     sharpness: f32 = 0.72,
+    rt_mode: RtMode = .auto,
 };
 
 pub const Draw = extern struct {

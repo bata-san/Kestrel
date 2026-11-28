@@ -73,6 +73,9 @@ pub const Caps = extern struct {
     ray_query: bool = false,
     acceleration_structure_ext: bool = false,
     acceleration_structure: bool = false,
+    deferred_host_operations_ext: bool = false,
+    descriptor_binding_as_update_after_bind: bool = false,
+    min_as_scratch_alignment: u32 = 256,
     memory_budget: bool = false,
     calibrated_timestamps_khr: bool = false,
     calibrated_timestamps_ext: bool = false,
@@ -100,6 +103,12 @@ pub fn tier(caps: Caps) Tier {
     if (!caps.mesh_shader) return .T0;
     if (caps.ray_query and caps.acceleration_structure) return .T2;
     return .T1;
+}
+
+pub fn rtRayQuerySupported(caps: Caps) bool {
+    return caps.ray_query_ext and caps.ray_query and
+        caps.acceleration_structure_ext and caps.acceleration_structure and
+        caps.deferred_host_operations_ext;
 }
 
 // This mapping is shared by device screening and device creation.
@@ -217,6 +226,19 @@ fn query(dispatch: loader.Instance.Type, handle: vk.VkPhysicalDevice, surface: v
     const mesh_ext = instance.hasExtension(extensions, vk.VK_EXT_MESH_SHADER_EXTENSION_NAME);
     const ray_query_ext = instance.hasExtension(extensions, vk.VK_KHR_RAY_QUERY_EXTENSION_NAME);
     const acceleration_ext = instance.hasExtension(extensions, vk.VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+    const deferred_host_ext = instance.hasExtension(extensions, vk.VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+    var min_as_scratch_alignment: u32 = 256;
+    if (acceleration_ext) {
+        var as_props: vk.VkPhysicalDeviceAccelerationStructurePropertiesKHR = .{
+            .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR,
+        };
+        var prop2: vk.VkPhysicalDeviceProperties2 = .{
+            .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+            .pNext = &as_props,
+        };
+        dispatch.vkGetPhysicalDeviceProperties2(handle, &prop2);
+        min_as_scratch_alignment = @max(as_props.minAccelerationStructureScratchOffsetAlignment, 16);
+    }
     if (has_11) prepend(&features.pNext, &draw_parameters);
     if (has_12) prepend(&features.pNext, &features_12);
     if (has_13) prepend(&features.pNext, &features_13);
@@ -246,6 +268,9 @@ fn query(dispatch: loader.Instance.Type, handle: vk.VkPhysicalDevice, surface: v
         .ray_query = ray_query.rayQuery != 0,
         .acceleration_structure_ext = acceleration_ext,
         .acceleration_structure = acceleration.accelerationStructure != 0,
+        .deferred_host_operations_ext = deferred_host_ext,
+        .descriptor_binding_as_update_after_bind = acceleration.descriptorBindingAccelerationStructureUpdateAfterBind != 0,
+        .min_as_scratch_alignment = min_as_scratch_alignment,
         .texture_compression_bc = features.features.textureCompressionBC != 0,
         .sampler_anisotropy = features.features.samplerAnisotropy != 0,
         .memory_budget = instance.hasExtension(extensions, vk.VK_EXT_MEMORY_BUDGET_EXTENSION_NAME),

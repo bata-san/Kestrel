@@ -76,7 +76,8 @@ pub const Material = extern struct {
     alpha_cutoff: f32 = 0.5,
     alpha_mode: AlphaMode = .@"opaque",
     double_sided: u32 = 0,
-    _pad: u32 = 0,
+    /// Parallel architectural pane. Preserve the current opaque background when compositing.
+    thin_glass: u32 = 0,
     /// sRGB image. RGB = base color, A = alpha.
     base_color: TextureRef = .{},
     /// Linear image. G = roughness, B = metallic.

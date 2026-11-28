@@ -47,18 +47,30 @@ float3 octDecodeGi(float2 e)
     return normalize(v);
 }
 
-void splatVoxel(float3 worldPos, float3 albedo)
+void splatVoxel(float3 worldPos, float3 albedo, bool writeAlbedo, float3 emissiveFlux, float emissiveAreaFrac, bool writeEmissive)
 {
     float3 rel = (worldPos - push.grid_origin) / push.voxel_size;
     int3 coord = int3(floor(rel));
     if (any(coord < 0) || coord.x >= int(gridX) || coord.y >= int(gridY) || coord.z >= int(gridZ))
         return;
     uint base = voxelIndex0(uint3(coord)) * 4;
-    uint3 rgb = uint3(saturate(albedo) * 255.0 + 0.5);
-    InterlockedAdd(push.albedo_accum[base + 0], rgb.x);
-    InterlockedAdd(push.albedo_accum[base + 1], rgb.y);
-    InterlockedAdd(push.albedo_accum[base + 2], rgb.z);
-    InterlockedAdd(push.albedo_accum[base + 3], 1);
+    if (writeAlbedo)
+    {
+        uint3 rgb = uint3(saturate(albedo) * 255.0 + 0.5);
+        InterlockedAdd(push.albedo_accum[base + 0], rgb.x);
+        InterlockedAdd(push.albedo_accum[base + 1], rgb.y);
+        InterlockedAdd(push.albedo_accum[base + 2], rgb.z);
+        InterlockedAdd(push.albedo_accum[base + 3], 1);
+    }
+    if (writeEmissive)
+    {
+        uint3 ergb = uint3(clamp(emissiveFlux, 0.0, 4.0) * 4096.0 + 0.5);
+        uint earea = uint(clamp(emissiveAreaFrac, 0.0, 4.0) * 4096.0 + 0.5);
+        InterlockedAdd(push.emissive_accum[base + 0], ergb.x);
+        InterlockedAdd(push.emissive_accum[base + 1], ergb.y);
+        InterlockedAdd(push.emissive_accum[base + 2], ergb.z);
+        InterlockedAdd(push.emissive_accum[base + 3], earea);
+    }
 }
 
 [shader("compute")]
@@ -72,6 +84,10 @@ void giClear(uint3 id : SV_DispatchThreadID)
     push.albedo_accum[base + 1] = 0;
     push.albedo_accum[base + 2] = 0;
     push.albedo_accum[base + 3] = 0;
+    push.emissive_accum[base + 0] = 0;
+    push.emissive_accum[base + 1] = 0;
+    push.emissive_accum[base + 2] = 0;
+    push.emissive_accum[base + 3] = 0;
     push.voxel_mip0[idx] = float4(0, 0, 0, 0);
 }
 
@@ -83,22 +99,36 @@ void giVoxelize(uint3 id : SV_DispatchThreadID)
     SceneStreams s = *push.streams;
     Placement inst = s.placements[push.instance_id];
     Surface surf = s.surfaces[push.material_id];
-    if (surf.alpha == 2) return;
+    // Only solid opaque architecture (alpha == 0) writes opaque voxel occluders; thin alpha-cutout
+    // foliage/ivy sheets would otherwise form 0.5m solid dark voxel shells that blacken walls behind them.
+    bool writeAlbedo = surf.alpha == 0;
 
     uint triBase = push.first_index + id.x * 3;
     uint i0 = push.indices[triBase + 0] + push.vertex_base;
     uint i1 = push.indices[triBase + 1] + push.vertex_base;
     uint i2 = push.indices[triBase + 2] + push.vertex_base;
 
+    float2 uv0Avg = (s.uv0[i0] + s.uv0[i1] + s.uv0[i2]) / 3.0;
+    float2 uv1Avg = (s.uv1[i0] + s.uv1[i1] + s.uv1[i2]) / 3.0;
+    float3 emissive = surf.emission;
+    if (surf.emission_map.image != 0xffffffff)
+    {
+        float2 esrc = surf.emission_map.uv_set == 0 ? uv0Avg : uv1Avg;
+        float2 ecoord = surf.emission_map.uv_linear.xy * esrc.x + surf.emission_map.uv_linear.zw * esrc.y + surf.emission_map.uv_offset;
+        emissive *= sampledImages[NonUniformResourceIndex(surf.emission_map.image)].SampleLevel(
+            globalSamplers[NonUniformResourceIndex(surf.emission_map.sampler_index)], ecoord, 3.0).rgb;
+    }
+    bool writeEmissive = max(emissive.r, max(emissive.g, emissive.b)) > 1e-3;
+    if (!writeAlbedo && !writeEmissive) return;
+
     float3 p0 = applyMatrix(inst.world, float4(loadVec3(s.positions, i0), 1)).xyz;
     float3 p1 = applyMatrix(inst.world, float4(loadVec3(s.positions, i1), 1)).xyz;
     float3 p2 = applyMatrix(inst.world, float4(loadVec3(s.positions, i2), 1)).xyz;
 
-    float2 uvAvg = (s.uv0[i0] + s.uv0[i1] + s.uv0[i2]) / 3.0;
     float3 albedo = surf.base.rgb * ((s.colors[i0].rgb + s.colors[i1].rgb + s.colors[i2].rgb) / 3.0);
-    if (surf.base_map.image != 0xffffffff)
+    if ((writeAlbedo || (surf.alpha == 1 && writeEmissive)) && surf.base_map.image != 0xffffffff)
     {
-        float2 src = surf.base_map.uv_set == 0 ? uvAvg : ((s.uv1[i0] + s.uv1[i1] + s.uv1[i2]) / 3.0);
+        float2 src = surf.base_map.uv_set == 0 ? uv0Avg : uv1Avg;
         float2 coord = surf.base_map.uv_linear.xy * src.x + surf.base_map.uv_linear.zw * src.y + surf.base_map.uv_offset;
         float4 tex = sampledImages[NonUniformResourceIndex(surf.base_map.image)].SampleLevel(
             globalSamplers[NonUniformResourceIndex(surf.base_map.sampler_index)], coord, 4.0);
@@ -111,9 +141,15 @@ void giVoxelize(uint3 id : SV_DispatchThreadID)
     // subdivide adaptively so indoor roofs and walls never leak sky rays.
     float maxEdge = max(length(p1 - p0), max(length(p2 - p1), length(p0 - p2)));
     int steps = clamp(int(ceil(maxEdge / (push.voxel_size * 0.65))), 1, 20);
+    // Weight emissive splats by true physical emitting area relative to voxel face area so tiny
+    // 3cm string-light bulbs never paint 0.5m voxels neon while large fixtures cast proportional bounce.
+    float triArea = 0.5 * length(cross(p1 - p0, p2 - p0));
+    float splatCount = steps == 1 ? 1.0 : float(((steps + 1) * (steps + 2)) / 2);
+    float areaFrac = (triArea / splatCount) / max(push.voxel_size * push.voxel_size, 1e-4);
+    float3 emissiveFlux = emissive * areaFrac;
     if (steps == 1)
     {
-        splatVoxel((p0 + p1 + p2) / 3.0, albedo);
+        splatVoxel((p0 + p1 + p2) / 3.0, albedo, writeAlbedo, emissiveFlux, areaFrac, writeEmissive);
     }
     else
     {
@@ -125,7 +161,7 @@ void giVoxelize(uint3 id : SV_DispatchThreadID)
                 float u = float(i) * invS;
                 float v = float(j) * invS;
                 float w = 1.0 - u - v;
-                splatVoxel(p0 * w + p1 * u + p2 * v, albedo);
+                splatVoxel(p0 * w + p1 * u + p2 * v, albedo, writeAlbedo, emissiveFlux, areaFrac, writeEmissive);
             }
         }
     }
@@ -163,54 +199,75 @@ void giRelight(uint3 id : SV_DispatchThreadID)
     if (idx == 0) push.voxel_mip0[totalVoxels] = float4(0, 0, 0, 0);
     uint base = idx * 4;
     uint count = push.albedo_accum[base + 3];
-    if (count == 0)
+    uint ecount = push.emissive_accum[base + 3];
+    if (count == 0 && ecount == 0)
     {
         push.voxel_mip0[idx] = float4(0, 0, 0, 0);
         return;
     }
 
-    float inv = 1.0 / (float(count) * 255.0);
-    float3 albedo = float3(
-        float(push.albedo_accum[base + 0]) * inv,
-        float(push.albedo_accum[base + 1]) * inv,
-        float(push.albedo_accum[base + 2]) * inv
-    );
-
-    LightingFrame* frame = push.frame;
-    float4* env = frame->environment;
-    float3 cellCenter = float3(id) + 0.5;
-
-    // Direct sun visibility inside the voxel grid (0.85 voxel offset avoids skipping thin 1-voxel walls).
-    float sunVis = 0.0;
-    if (frame->sun.y > 0.01)
+    float3 leavingRadiance = float3(0, 0, 0);
+    if (count > 0)
     {
-        sunVis = traceVoxelShadow(cellCenter + frame->sun * 0.85, frame->sun, 80) ? 1.0 : 0.0;
+        float inv = 1.0 / (float(count) * 255.0);
+        float3 albedo = float3(
+            float(push.albedo_accum[base + 0]) * inv,
+            float(push.albedo_accum[base + 1]) * inv,
+            float(push.albedo_accum[base + 2]) * inv
+        );
+
+        LightingFrame* frame = push.frame;
+        float4* env = frame->environment;
+        float3 cellCenter = float3(id) + 0.5;
+
+        // Direct sun visibility inside the voxel grid (0.85 voxel offset avoids skipping thin 1-voxel walls).
+        float sunVis = 0.0;
+        if (frame->sun.y > 0.01)
+        {
+            sunVis = traceVoxelShadow(cellCenter + frame->sun * 0.85, frame->sun, 80) ? 1.0 : 0.0;
+        }
+
+        // Approximate sky visibility for secondary bounce on shadowed voxels.
+        const float3 skyDirs[5] = {
+            float3(0.0, 1.0, 0.0),
+            float3(0.55, 0.835, 0.0),
+            float3(-0.55, 0.835, 0.0),
+            float3(0.0, 0.835, 0.55),
+            float3(0.0, 0.835, -0.55),
+        };
+        float skyOpen = 0.0;
+        [unroll] for (int k = 0; k < 5; ++k)
+        {
+            if (traceVoxelShadow(cellCenter + skyDirs[k] * 1.15, skyDirs[k], 48))
+                skyOpen += 0.2;
+        }
+
+        // Strictly energy-conserving Lambertian outgoing radiance:
+        // env[9].rgb is direct solar irradiance E_sun; hemisphere-averaged cos(theta) = 0.5, divided by pi.
+        // sampleDiffuse already returns E_sky / pi. No artificial boost > 1.0.
+        float3 sunRadiance = env[9].rgb * sunVis * (0.5 / pi);
+        float3 skyRadiance = sampleDiffuse(env, float3(0, 1, 0)) * hdrUnit * skyOpen;
+        leavingRadiance = albedo * (sunRadiance + skyRadiance);
     }
 
-    // Approximate sky visibility for secondary bounce on shadowed voxels.
-    const float3 skyDirs[5] = {
-        float3(0.0, 1.0, 0.0),
-        float3(0.55, 0.835, 0.0),
-        float3(-0.55, 0.835, 0.0),
-        float3(0.0, 0.835, 0.55),
-        float3(0.0, 0.835, -0.55),
-    };
-    float skyOpen = 0.0;
-    [unroll] for (int k = 0; k < 5; ++k)
+    float occAlpha = count > 0 ? 1.0 : 0.0;
+    if (ecount > 0)
     {
-        if (traceVoxelShadow(cellCenter + skyDirs[k] * 1.15, skyDirs[k], 48))
-            skyOpen += 0.2;
+        // Area-normalized emissive flux (triArea / voxelArea): tiny 3cm string bulbs contribute
+        // ~1% (eliminating neon stains), while large lamps/sconces cast proportional warm local bounce.
+        float3 eFlux = min(float3(
+            float(push.emissive_accum[base + 0]),
+            float(push.emissive_accum[base + 1]),
+            float(push.emissive_accum[base + 2])
+        ) / 4096.0, float3(1.5));
+        float eArea = saturate(float(ecount) / 4096.0);
+        float eLuma = dot(eFlux, float3(0.2126, 0.7152, 0.0722));
+        float3 warmFlux = lerp(eFlux, float3(1.0, 0.80, 0.55) * eLuma, 0.35);
+        leavingRadiance += warmFlux * (hdrUnit * 6.0);
+        occAlpha = max(occAlpha, eArea);
     }
 
-    // env[9].rgb is direct sun irradiance E; sampleDiffuse already returns E_sky / pi.
-    float3 sunRadiance = env[9].rgb * sunVis * (0.65 / pi);
-    float3 skyRadiance = sampleDiffuse(env, float3(0, 1, 0)) * hdrUnit * skyOpen;
-    // Radiance leaving the voxel surface (Lambertian L = albedo * E / pi, with gentle multi-bounce boost).
-    // Natural stone/fabric bounce: slight dust desaturation prevents cartoonish oversaturated bleed.
-    float albedoLuma = dot(albedo, float3(0.2126, 0.7152, 0.0722));
-    float3 bounceAlbedo = lerp(albedo, float3(albedoLuma), 0.18);
-    float3 leavingRadiance = bounceAlbedo * (sunRadiance * float3(1.06, 0.99, 0.88) + skyRadiance * float3(0.84, 0.94, 1.14)) * 1.15;
-    push.voxel_mip0[idx] = float4(min(leavingRadiance / hdrUnit, 65000.0), 1.0);
+    push.voxel_mip0[idx] = float4(min(leavingRadiance / hdrUnit, 65000.0), occAlpha);
 }
 
 [shader("compute")]
@@ -246,30 +303,18 @@ float3 reconstructWorldHalf(int2 fullPx, float2 invFullSize, float depth)
     return unproject(push.frame, uv, depth);
 }
 
-float3 reconstructNormalHalf(int2 p, int2 maxCoord, float2 invSize, float centerDepth, float3 centerWorld, float3 viewDir)
+float3 loadSmoothNormalFull(int2 p, int2 maxCoord, float3 fallback)
 {
-    int2 pL = clamp(p + int2(-1, 0), int2(0, 0), maxCoord);
-    int2 pR = clamp(p + int2(1, 0), int2(0, 0), maxCoord);
-    int2 pU = clamp(p + int2(0, -1), int2(0, 0), maxCoord);
-    int2 pD = clamp(p + int2(0, 1), int2(0, 0), maxCoord);
-    float dL = sampledImages[push.depth_image].Load(int3(pL, 0)).x;
-    float dR = sampledImages[push.depth_image].Load(int3(pR, 0)).x;
-    float dU = sampledImages[push.depth_image].Load(int3(pU, 0)).x;
-    float dD = sampledImages[push.depth_image].Load(int3(pD, 0)).x;
-
-    int2 hOff = abs(dL - centerDepth) < abs(dR - centerDepth) ? int2(-1, 0) : int2(1, 0);
-    int2 vOff = abs(dU - centerDepth) < abs(dD - centerDepth) ? int2(0, -1) : int2(0, 1);
-    float dH = hOff.x < 0 ? dL : dR;
-    float dV = vOff.y < 0 ? dU : dD;
-    if (dH <= 1e-6 || dV <= 1e-6) return viewDir;
-    float3 pH = reconstructWorldHalf(clamp(p + hOff, int2(0, 0), maxCoord), invSize, dH);
-    float3 pV = reconstructWorldHalf(clamp(p + vOff, int2(0, 0), maxCoord), invSize, dV);
-    float3 n = cross((pH - centerWorld) * float(hOff.x), (pV - centerWorld) * float(vOff.y));
-    float l2 = dot(n, n);
-    if (l2 < 1e-12) return viewDir;
-    n *= rsqrt(l2);
-    if (dot(n, viewDir) < 0) n = -n;
-    return n;
+    int2 c = clamp(p, int2(0, 0), maxCoord);
+    float2 e = sampledImages[push.normal_image].Load(int3(c, 0)).xy;
+    float3 v = float3(e.xy, 1.0 - abs(e.x) - abs(e.y));
+    if (v.z < 0.0)
+    {
+        float2 s = float2(v.x >= 0.0 ? 1.0 : -1.0, v.y >= 0.0 ? 1.0 : -1.0);
+        v.xy = (1.0 - abs(v.yx)) * s;
+    }
+    float len2 = dot(v, v);
+    return len2 > 1e-6 ? (v * rsqrt(len2)) : fallback;
 }
 
 float4 sampleVoxelTrilinear(float4* mip, uint3 dims, float3 p)
@@ -332,42 +377,38 @@ void traceDiffuseCone(float3 originCell, float3 dir, float4* env, out float3 out
     // The samples are scheduled nearest to farthest. Each cone maintains its
     // own opacity, and changing the march order changes both sky visibility
     // and accumulated radiance even when the sampled voxels are identical.
-    // 1) Near-field mip0 steps at 1.35, 2.25, 3.35 and 4.65 voxels.
-    const float nearDists[4] = { 1.35, 2.25, 3.35, 4.65 };
-    [loop] for (int i = 0; i < 4; ++i)
+    // 1) Near-field mip0 steps capture overhangs, archways, and nearby emissive fixtures without self-blackening.
+    const float nearDists[3] = { 1.15, 2.25, 3.65 };
+    [loop] for (int i = 0; i < 3; ++i)
     {
         float3 pos = originCell + dir * nearDists[i];
         if (!inGrid(pos)) break;
         float4 v = sampleVoxelTrilinear(push.voxel_mip0, uint3(gridX, gridY, gridZ), pos - 0.5);
-        float a = saturate(v.w * 0.95);
+        float a = saturate(v.w * 0.92);
         if (a > 0.001)
         {
-            // v.rgb is already average radiance of occupied voxels; weight by opacity.
             rad += (1.0 - occ) * v.rgb * hdrUnit * a;
             occ += (1.0 - occ) * a;
             if (occ > 0.95) break;
         }
     }
 
-    // 2) Mid- and far-field mip1 steps. The eight sample distances start
-    // at 6.5 voxels and end at 38.35; the stride grows by 0.65 each time.
-    // Keep at most eight samples and stop once accumulated opacity is 0.90.
+    // 2) Mid- and far-field mip1 steps (5 steps spanning 5.8..27 voxels for full 120+ FPS headroom).
     if (occ < 0.90)
     {
-        float dist = 6.5;
-        [loop] for (int j = 0; j < 8; ++j)
+        const float farDists[5] = { 5.8, 9.2, 13.8, 19.6, 27.0 };
+        [loop] for (int j = 0; j < 5; ++j)
         {
-            float3 pos = originCell + dir * dist;
+            float3 pos = originCell + dir * farDists[j];
             if (!inGrid(pos)) break;
             float4 v = sampleVoxelTrilinear(push.voxel_mip1, uint3(mip1X, mip1Y, mip1Z), pos * 0.5 - 0.5);
-            float a = saturate(v.w * 1.45);
+            float a = saturate(v.w * 1.48);
             if (a > 0.001)
             {
                 rad += (1.0 - occ) * v.rgb * hdrUnit * a;
                 occ += (1.0 - occ) * a;
                 if (occ > 0.90) break;
             }
-            dist += 2.6 + float(j) * 0.65;
         }
     }
 
@@ -408,15 +449,15 @@ void giTrace(uint3 id : SV_DispatchThreadID)
     float4* env = frame->environment;
     float3 worldPos = reconstructWorldHalf(fullPx, invFull, depth);
     float3 V = frame->orthographic != 0 ? -frame->view_direction : normalize(frame->eye - worldPos);
-    float3 N = reconstructNormalHalf(fullPx, maxFull, invFull, depth, worldPos, V);
+    float3 N = loadSmoothNormalFull(fullPx, maxFull, V);
 
     // Build tangent basis around surface normal.
     float3 up = abs(N.y) < 0.99 ? float3(0, 1, 0) : float3(1, 0, 0);
     float3 T = normalize(cross(up, N));
     float3 B = cross(N, T);
 
-    // Offset 1.15 voxels along N so flat surfaces cleanly clear their own voxel layer.
-    float3 originCell = (worldPos + N * (push.voxel_size * 1.15) - push.grid_origin) / push.voxel_size;
+    // 0.95-voxel normal offset clears the surface's own voxel layer cleanly without black corner self-occlusion.
+    float3 originCell = (worldPos + N * (push.voxel_size * 0.95) - push.grid_origin) / push.voxel_size;
 
     // 6-cone diffuse hemisphere integration (1 central cone + 5 ring cones at 60 deg).
     float3 irrAccum = float3(0, 0, 0);
@@ -447,8 +488,8 @@ void giTrace(uint3 id : SV_DispatchThreadID)
         skyVisAccum += cSky * 0.15;
     }
 
-    // Tight multi-bounce ambient floor so deep interior pockets anchor in rich dark shadows.
-    float3 deepFloor = sampleDiffuse(env, N) * hdrUnit * 0.005;
+    // Natural multi-bounce ambient floor so deep arches and corners stay dark and readable without pitch-black soot.
+    float3 deepFloor = sampleDiffuse(env, N) * hdrUnit * 0.025;
     float3 finalIrr = max(irrAccum, deepFloor);
     float finalSkyVis = saturate(skyVisAccum);
     giOutput[push.destination_image][int2(id.xy)] = float4(min(finalIrr / hdrUnit, 65000.0), finalSkyVis);
@@ -479,7 +520,7 @@ void giUpsample(uint3 id : SV_DispatchThreadID)
     float3 viewVec = frame->eye - centerWorld;
     float viewDist = max(length(viewVec), 1e-4);
     float3 V = frame->orthographic != 0 ? -frame->view_direction : (viewVec / viewDist);
-    float3 centerN = reconstructNormalHalf(p, maxFull, invFull, centerDepth, centerWorld, V);
+    float3 centerN = loadSmoothNormalFull(p, maxFull, V);
 
     int2 baseHalf = p / 2;
     float planeEps = max(viewDist * 0.022, 0.03);
@@ -497,11 +538,11 @@ void giUpsample(uint3 id : SV_DispatchThreadID)
             if (sd <= 1e-6) continue;
 
             float3 sampleWorld = reconstructWorldHalf(fp, invFull, sd);
-            float3 sampleN = reconstructNormalHalf(fp, maxFull, invFull, sd, sampleWorld, V);
+            float3 sampleN = loadSmoothNormalFull(fp, maxFull, V);
 
             float planeDist = abs(dot(sampleWorld - centerWorld, centerN));
             float wPlane = exp(-(planeDist / planeEps) * (planeDist / planeEps));
-            float wNormal = pow(saturate(dot(centerN, sampleN)), 12.0);
+            float wNormal = pow(saturate(dot(centerN, sampleN)), 8.0);
             float wSpatial = exp(-0.40 * float(dx * dx + dy * dy));
             float w = wSpatial * wPlane * wNormal;
 

@@ -9,6 +9,8 @@ const c_alloc = @import("../c_alloc.zig");
 
 /// BC7 / BC5 block compression.
 pub const bc = @import("bc.zig");
+/// DirectDraw Surface (DDS) BC1/BC2/BC3/BC4/BC5/RGBA8 decoder.
+pub const dds = @import("dds.zig");
 /// KTX2 container (texture cache files).
 pub const ktx2 = @import("ktx2.zig");
 
@@ -59,6 +61,10 @@ pub fn failureReason() []const u8 {
 /// Read the dimensions from a PNG or JPEG header without decoding.
 /// stb_image allocates a small parser state from `scratch`; release it with a mark.
 pub fn probe(scratch: *Arena, bytes: []const u8) Error!Info {
+    if (dds.isDds(bytes)) {
+        const hdr = try dds.parseHeader(bytes);
+        return .{ .width = hdr.width, .height = hdr.height };
+    }
     const scope = c_alloc.begin(scratch);
     defer scope.end();
     if (bytes.len == 0 or bytes.len > std.math.maxInt(c_int)) return error.UnsupportedImage;
@@ -71,8 +77,12 @@ pub fn probe(scratch: *Arena, bytes: []const u8) Error!Info {
     return .{ .width = @intCast(w), .height = @intCast(h) };
 }
 
-/// Decode a PNG or JPEG (baseline or progressive) to RGBA8 in `scratch`.
+/// Decode a PNG, JPEG, TGA, or DDS to RGBA8 in `scratch`.
 pub fn decodeRgba8(scratch: *Arena, bytes: []const u8) Error!Decoded {
+    if (dds.isDds(bytes)) {
+        const d = try dds.decodeRgba8(scratch, bytes);
+        return .{ .pixels = d.pixels, .width = d.width, .height = d.height };
+    }
     _ = try probe(scratch, bytes);
     const scope = c_alloc.begin(scratch);
     defer scope.end();
@@ -350,5 +360,6 @@ const srgb_midpoints: [255]f32 = blk: {
 test {
     _ = @import("tests.zig");
     _ = @import("bc_tests.zig");
+    _ = dds;
     _ = ktx2;
 }

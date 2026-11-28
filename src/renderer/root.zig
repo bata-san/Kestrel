@@ -264,4 +264,5 @@ test {
     _ = @import("scene/shadows.zig");
     _ = @import("scene/exposure.zig");
     _ = @import("scene/atmosphere.zig");
+    _ = @import("scene/emissive.zig");
 }

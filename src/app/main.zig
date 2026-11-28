@@ -19,7 +19,11 @@ const profiler = core.profiler;
 const ns_per_second: u64 = 1_000_000_000;
 const max_sim_steps: u32 = 8;
 
-const Model = struct { path: []const u8, two_sided: bool = false };
+const Model = struct {
+    path: []const u8,
+    two_sided: bool = false,
+    fbx_exclude_node_prefix: ?[]const u8 = null,
+};
 
 const Options = struct {
     headless: bool = false,
@@ -32,6 +36,7 @@ const Options = struct {
     upscaler: renderer.render_scene.Upscaler = .taa,
     upscaler_quality: renderer.render_scene.UpscalerQuality = .quality,
     sharpness: f32 = 0.72,
+    rt_mode: renderer.render_scene.RtMode = .auto,
     ev100: f32 = 14,
     debug_lines: bool = false,
     extent: rhi.Extent2D = headless.extent,
@@ -142,6 +147,9 @@ fn parseOptions(iter: *std.process.Args.Iterator, allocator: std.mem.Allocator) 
         } else if (std.mem.eql(u8, arg, "--sharpness")) {
             opts.sharpness = try viewer.parseFinite(iter.next() orelse return error.MissingSharpness);
             if (opts.sharpness < 0 or opts.sharpness > 1) return error.InvalidSharpness;
+        } else if (std.mem.eql(u8, arg, "--rt-mode")) {
+            const value = iter.next() orelse return error.MissingRtMode;
+            opts.rt_mode = std.meta.stringToEnum(renderer.render_scene.RtMode, value) orelse return error.InvalidRtMode;
         } else if (std.mem.eql(u8, arg, "--debug-view")) {
             const value = iter.next() orelse return error.MissingDebugView;
             opts.debug_view = std.meta.stringToEnum(renderer.render_scene.DebugView, value) orelse return error.InvalidDebugView;
@@ -253,7 +261,7 @@ fn run(args: std.process.Args) !u8 {
         log.write(.err, .app, .{
             .event = .invalid_arguments,
             .reason = err,
-            .usage = "kestrel [--gpu-info PATH] [--headless] [--scene triangle|cubes|graph10|spheres|model] [--model PATH [--two-sided]]... [--texture-dir DIR]... [--asset-cache DIR] [--compress bc|none] [--texture-max-size N] [--camera-index N] [--camera-eye X,Y,Z] [--camera-target X,Y,Z] [--camera-fov DEG] [--exposure auto|manual] [--exposure-compensation EV] [--ev100 EV] [--sun-elevation DEG --sun-azimuth DEG] [--shadow-distance METERS] [--tone-map agx|aces] [--debug-view NAME] [--debug-lines] [--width W --height H] [--rg-async auto|on|off] [--rg-no-alias] [--rg-paranoid] [--rg-dump PATH] [--frames N] [--metrics-out DIR] [--screenshot PATH] [--present-mode mailbox|immediate|fifo] [--check-zero-alloc] [--check-no-sync-pipeline] [--shader-dir DIR] [--shader-debug-printf] [--record-input PATH] [--replay-input PATH] [--sim-hz N] [--fps-cap N]",
+            .usage = "kestrel [--gpu-info PATH] [--headless] [--scene triangle|cubes|graph10|spheres|model] [--model PATH [--two-sided]]... [--texture-dir DIR]... [--asset-cache DIR] [--compress bc|none] [--texture-max-size N] [--camera-index N] [--camera-eye X,Y,Z] [--camera-target X,Y,Z] [--camera-fov DEG] [--exposure auto|manual] [--exposure-compensation EV] [--ev100 EV] [--sun-elevation DEG --sun-azimuth DEG] [--shadow-distance METERS] [--tone-map agx|aces] [--rt-mode auto|rtx|gtx] [--debug-view NAME] [--debug-lines] [--width W --height H] [--rg-async auto|on|off] [--rg-no-alias] [--rg-paranoid] [--rg-dump PATH] [--frames N] [--metrics-out DIR] [--screenshot PATH] [--present-mode mailbox|immediate|fifo] [--check-zero-alloc] [--check-no-sync-pipeline] [--shader-dir DIR] [--shader-debug-printf] [--record-input PATH] [--replay-input PATH] [--sim-hz N] [--fps-cap N]",
         });
         return 1;
     };
@@ -603,6 +611,7 @@ fn loadRenderScene(opts: Options, persistent: *core.memory.Arena, pipelines: ren
         .upscaler = opts.upscaler,
         .upscaler_quality = opts.upscaler_quality,
         .sharpness = opts.sharpness,
+        .rt_mode = opts.rt_mode,
         .draw_lines = opts.debug_lines,
     };
     const upload_start = platform.time.now();
@@ -620,13 +629,37 @@ fn loadRenderScene(opts: Options, persistent: *core.memory.Arena, pipelines: ren
 }
 
 fn loadModels(scratch: *core.memory.Arena, opts: Options) !renderer.render_scene.Data {
-    const models: []const Model = if (opts.models.len != 0) opts.models else &.{.{ .path = flight_helmet }};
+    var models: []const Model = if (opts.models.len != 0) opts.models else &.{.{ .path = flight_helmet }};
+    var bistro_models: [2]Model = undefined;
+    if (models.len == 1 and std.ascii.eqlIgnoreCase(std.fs.path.basename(models[0].path), "BistroExterior.fbx")) {
+        // ORCA ships the room in exterior-world coordinates as a sibling asset.
+        // Explicit multi-model lists retain their composition and camera order.
+        const dir = std.fs.path.dirname(models[0].path) orelse ".";
+        const interior_path = try std.fs.path.join(scratch.allocator(), &.{ dir, "BistroInterior.fbx" });
+        if (platform.file.File.openRead(interior_path)) |file| {
+            file.close();
+            bistro_models = .{
+                models[0],
+                .{
+                    .path = interior_path,
+                    .two_sided = models[0].two_sided,
+                    // The standalone room includes a second storefront for its
+                    // own camera. The exterior FBX already supplies those meshes.
+                    .fbx_exclude_node_prefix = "Bistro_Research_Exterior_",
+                },
+            };
+            models = &bistro_models;
+        } else |err| {
+            if (err != error.FileNotFound) return err;
+        }
+    }
     var options = opts.assets;
     const scheduler = try core.jobs.Scheduler.init(scratch, .{});
     defer scheduler.deinit();
     options.scheduler = scheduler;
     const parts = try scratch.allocSlice(renderer.render_scene.Data, models.len);
     for (models, parts) |model, *part| {
+        options.fbx_exclude_node_prefix = model.fbx_exclude_node_prefix;
         const source = try asset.loadScene(scratch, model.path, options);
         if (model.two_sided) {
             for (source.materials) |*material| material.double_sided = 1;

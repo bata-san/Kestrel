@@ -53,6 +53,8 @@ pub const Format = enum(u32) {
     bgra8_unorm = vk.VK_FORMAT_B8G8R8A8_UNORM,
     bgra8_srgb = vk.VK_FORMAT_B8G8R8A8_SRGB,
     rgba16_float = vk.VK_FORMAT_R16G16B16A16_SFLOAT,
+    r32_float = vk.VK_FORMAT_R32_SFLOAT,
+    rgba32_float = vk.VK_FORMAT_R32G32B32A32_SFLOAT,
     bc7_srgb = vk.VK_FORMAT_BC7_SRGB_BLOCK,
     bc7_unorm = vk.VK_FORMAT_BC7_UNORM_BLOCK,
     bc5_unorm = vk.VK_FORMAT_BC5_UNORM_BLOCK,
@@ -98,6 +100,8 @@ pub const BufferDesc = extern struct {
     usage: BufferUsage,
     memory: Memory = .device,
     device_address: bool = false,
+    acceleration_structure_storage: bool = false,
+    acceleration_structure_build_input: bool = false,
     name: [*:0]const u8,
 };
 
@@ -242,10 +246,14 @@ fn bufferInfo(desc: BufferDesc) !vk.VkBufferCreateInfo {
     try requireName(desc.name);
     if (desc.size == 0) return error.InvalidBufferSize;
     const usage: u32 = @bitCast(desc.usage);
+    const extra: u32 =
+        (if (desc.device_address) @as(u32, vk.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) else 0) |
+        (if (desc.acceleration_structure_storage) @as(u32, vk.VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR) else 0) |
+        (if (desc.acceleration_structure_build_input) @as(u32, vk.VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR) else 0);
     const info: vk.VkBufferCreateInfo = .{
         .sType = vk.VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
         .size = desc.size,
-        .usage = usage | (if (desc.device_address) @as(u32, vk.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) else 0),
+        .usage = usage | extra,
         .sharingMode = vk.VK_SHARING_MODE_EXCLUSIVE,
     };
     if (info.usage == 0 or desc.usage.reserved != 0) return error.InvalidBufferUsage;

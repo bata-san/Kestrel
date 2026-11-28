@@ -36,6 +36,7 @@ pub fn extract(arena: *Arena, source: asset.Scene) !render.Data {
         .cutoff = material.alpha_cutoff,
         .alpha = @backingInt(material.alpha_mode),
         .two_sided = material.double_sided,
+        .thin_glass = material.thin_glass,
         .base_map = map(source, material.base_color),
         .mr_map = map(source, material.metallic_roughness),
         .normal_map = map(source, material.normal),

@@ -101,6 +101,25 @@ test "hierarchy and instances share one mesh" {
     try expectVec3(Vec3.init(-1, 0, 0), if (first_is_a) b else a);
 }
 
+test "excluding an FBX layer preserves meshes with retained instances" {
+    var f = try Fixture.init();
+    defer f.deinit();
+
+    const shared = try fbx.loadFile(&f.arena, scene_path, .{ .load_images = false, .exclude_node_prefix = "InstA" });
+    try testing.expectEqual(@as(usize, 3), shared.instances.len);
+    try testing.expectEqual(@as(u64, 36), shared.triangleCount());
+    for (shared.instances) |inst| {
+        if (@abs(halfExtent(&shared, inst.mesh).x - 0.1) < 1e-4) {
+            try expectVec3(Vec3.init(-1, 0, 0), inst.world.getTranslation());
+            break;
+        }
+    } else return error.TestExpectedSharedMesh;
+
+    const unique = try fbx.loadFile(&f.arena, scene_path, .{ .load_images = false, .exclude_node_prefix = "Offset" });
+    try testing.expectEqual(@as(usize, 3), unique.instances.len);
+    try testing.expectEqual(@as(u64, 24), unique.triangleCount());
+}
+
 test "face materials split primitives; textures found by file name" {
     var f = try Fixture.init();
     defer f.deinit();

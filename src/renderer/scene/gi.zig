@@ -22,6 +22,13 @@ const accum_desc: rhi.BufferDesc = .{
     .name = "GI voxel albedo accum",
 };
 
+const emissive_accum_desc: rhi.BufferDesc = .{
+    .size = total_voxels * 4 * @sizeOf(u32),
+    .usage = .{ .storage = true },
+    .device_address = true,
+    .name = "GI voxel emissive accum",
+};
+
 // The logical grid dimensions stay the same. giRelight and giBuildMip each
 // write a zero float4 after the last real cell. The cone tracer uses that
 // address for out-of-grid filter taps instead of branching per buffer load.
@@ -46,6 +53,7 @@ pub const State = struct {
     // textures below are graph transients and follow the render extent.
     // Moving the camera should retrace screen GI without voxelizing again.
     albedo_accum: rhi.Buffer = .none,
+    emissive_accum: rhi.Buffer = .none,
     voxel_mip0: rhi.Buffer = .none,
     voxel_mip1: rhi.Buffer = .none,
     grid_origin: [3]f32 = .{ -16, -2, -16 },
@@ -57,6 +65,7 @@ pub const State = struct {
         var self: State = .{};
         errdefer self.retire();
         self.albedo_accum = try rhi.createBuffer(accum_desc);
+        self.emissive_accum = try rhi.createBuffer(emissive_accum_desc);
         self.voxel_mip0 = try rhi.createBuffer(mip0_desc);
         self.voxel_mip1 = try rhi.createBuffer(mip1_desc);
 
@@ -82,12 +91,14 @@ pub const State = struct {
     pub fn retire(self: State) void {
         if (self.voxel_mip1.bits != 0) rhi.destroyBuffer(self.voxel_mip1) catch {};
         if (self.voxel_mip0.bits != 0) rhi.destroyBuffer(self.voxel_mip0) catch {};
+        if (self.emissive_accum.bits != 0) rhi.destroyBuffer(self.emissive_accum) catch {};
         if (self.albedo_accum.bits != 0) rhi.destroyBuffer(self.albedo_accum) catch {};
     }
 };
 
 const ClearBindings = struct {
     accum: rg.Ref(.compute_storage_write),
+    emissive: rg.Ref(.compute_storage_write),
     mip0: rg.Ref(.compute_storage_write),
 };
 
@@ -95,12 +106,14 @@ const VoxelizeBindings = struct {
     scene: rg.Ref(.compute_storage_read),
     indices: rg.Ref(.compute_storage_read),
     accum: rg.Ref(.compute_storage_read_write),
+    emissive: rg.Ref(.compute_storage_read_write),
 };
 
 const RelightBindings = struct {
     lighting: rg.Ref(.compute_storage_read),
     environment: rg.Ref(.compute_storage_read),
     accum: rg.Ref(.compute_storage_read),
+    emissive: rg.Ref(.compute_storage_read),
     mip0: rg.Ref(.compute_storage_write),
 };
 
@@ -111,6 +124,7 @@ const MipBindings = struct {
 
 const TraceBindings = struct {
     depth: rg.Ref(.compute_sampled),
+    normal: rg.Ref(.compute_sampled),
     lighting: rg.Ref(.compute_storage_read),
     environment: rg.Ref(.compute_storage_read),
     mip0: rg.Ref(.compute_storage_read),
@@ -120,6 +134,7 @@ const TraceBindings = struct {
 
 const UpsampleBindings = struct {
     depth: rg.Ref(.compute_sampled),
+    normal: rg.Ref(.compute_sampled),
     source: rg.Ref(.compute_sampled),
     lighting: rg.Ref(.compute_storage_read),
     output: rg.Ref(.compute_storage_write),
@@ -149,6 +164,12 @@ fn sunChanged(state: *const State, sun: [3]f32) bool {
         @abs(sun[2] - state.lit_sun[2]) > 1e-4;
 }
 
+pub const Output = struct {
+    texture: rg.Resource,
+    mip0: rg.Resource,
+    mip1: rg.Resource,
+};
+
 pub fn add(
     state: *State,
     builder: *rg.Builder,
@@ -156,13 +177,15 @@ pub fn add(
     scene: rg.Resource,
     indices: rg.Resource,
     depth: rg.Resource,
+    normal: rg.Resource,
     lighting: rg.Resource,
     environment: rg.Resource,
     draws: []const data.Draw,
     sun: [3]f32,
     handles: pipelines.Handles,
-) !rg.Resource {
+) !Output {
     const accum = try builder.import(.{ .buffer = accum_desc }, .{ .buffer = state.albedo_accum }, .after(.compute_storage_read_write));
+    const emissive = try builder.import(.{ .buffer = emissive_accum_desc }, .{ .buffer = state.emissive_accum }, .after(.compute_storage_read_write));
     const mip0 = try builder.import(.{ .buffer = mip0_desc }, .{ .buffer = state.voxel_mip0 }, .after(.compute_storage_write));
     const mip1 = try builder.import(.{ .buffer = mip1_desc }, .{ .buffer = state.voxel_mip1 }, .after(.compute_storage_write));
 
@@ -173,6 +196,7 @@ pub fn add(
     // Imported radiance buffers persist while these dispatches are skipped.
     try builder.addPass("GI clear", ClearBindings{
         .accum = accum.bind(.compute_storage_write),
+        .emissive = emissive.bind(.compute_storage_write),
         .mip0 = mip0.bind(.compute_storage_write),
     }, BuildArgs{
         .state = state,
@@ -185,6 +209,7 @@ pub fn add(
         .scene = scene.bind(.compute_storage_read),
         .indices = indices.bind(.compute_storage_read),
         .accum = accum.bind(.compute_storage_read_write),
+        .emissive = emissive.bind(.compute_storage_read_write),
     }, BuildArgs{
         .state = state,
         .draws = draws,
@@ -196,6 +221,7 @@ pub fn add(
         .lighting = lighting.bind(.compute_storage_read),
         .environment = environment.bind(.compute_storage_read),
         .accum = accum.bind(.compute_storage_read),
+        .emissive = emissive.bind(.compute_storage_read),
         .mip0 = mip0.bind(.compute_storage_write),
     }, BuildArgs{
         .state = state,
@@ -238,6 +264,7 @@ pub fn add(
     // Declaring GTAO here would unnecessarily serialize those passes.
     try builder.addPass("GI trace (half-res)", TraceBindings{
         .depth = depth.bind(.compute_sampled),
+        .normal = normal.bind(.compute_sampled),
         .lighting = lighting.bind(.compute_storage_read),
         .environment = environment.bind(.compute_storage_read),
         .mip0 = mip0.bind(.compute_storage_read),
@@ -252,6 +279,7 @@ pub fn add(
 
     try builder.addPass("GI bilateral upsample", UpsampleBindings{
         .depth = depth.bind(.compute_sampled),
+        .normal = normal.bind(.compute_sampled),
         .source = gi_raw.bind(.compute_sampled),
         .lighting = lighting.bind(.compute_storage_read),
         .output = gi_full.bind(.compute_storage_write),
@@ -262,7 +290,7 @@ pub fn add(
         .half = half,
     }, recordUpsample);
 
-    return gi_full;
+    return .{ .texture = gi_full, .mip0 = mip0, .mip1 = mip1 };
 }
 
 fn basePush(state: *const State) gpu.GiPush {
@@ -271,6 +299,7 @@ fn basePush(state: *const State) gpu.GiPush {
         .indices = .{ .value = 0 },
         .frame = .{ .value = 0 },
         .albedo_accum = .{ .value = 0 },
+        .emissive_accum = .{ .value = 0 },
         .voxel_mip0 = .{ .value = 0 },
         .voxel_mip1 = .{ .value = 0 },
         .grid_origin = state.grid_origin,
@@ -284,6 +313,7 @@ fn recordClear(ctx: rg.Context(ClearBindings), args: BuildArgs) anyerror!void {
     if (args.state.voxelized) return;
     var push = basePush(args.state);
     push.albedo_accum.value = try rhi.bufferDeviceAddress(ctx.buffer(.accum, 0));
+    push.emissive_accum.value = try rhi.bufferDeviceAddress(ctx.buffer(.emissive, 0));
     push.voxel_mip0.value = try rhi.bufferDeviceAddress(ctx.buffer(.mip0, 0));
     try rhi.bindComputePipeline(ctx.cmd, args.pipeline);
     try rhi.pushConstants(ctx.cmd, args.pipeline, std.mem.asBytes(&push));
@@ -296,9 +326,10 @@ fn recordVoxelize(ctx: rg.Context(VoxelizeBindings), args: BuildArgs) anyerror!v
     push.streams.value = try rhi.bufferDeviceAddress(ctx.buffer(.scene, 0));
     push.indices.value = try rhi.bufferDeviceAddress(ctx.buffer(.indices, 0));
     push.albedo_accum.value = try rhi.bufferDeviceAddress(ctx.buffer(.accum, 0));
+    push.emissive_accum.value = try rhi.bufferDeviceAddress(ctx.buffer(.emissive, 0));
     try rhi.bindComputePipeline(ctx.cmd, args.pipeline);
     for (args.draws) |entry| {
-        if (entry.alpha == .blend or entry.count < 3) continue;
+        if (entry.count < 3) continue;
         const tris = entry.count / 3;
         push.first_index = entry.first;
         push.tri_count = tris;
@@ -315,6 +346,7 @@ fn recordRelight(ctx: rg.Context(RelightBindings), args: BuildArgs) anyerror!voi
     var push = basePush(args.state);
     push.frame.value = try rhi.bufferDeviceAddress(ctx.buffer(.lighting, 0));
     push.albedo_accum.value = try rhi.bufferDeviceAddress(ctx.buffer(.accum, 0));
+    push.emissive_accum.value = try rhi.bufferDeviceAddress(ctx.buffer(.emissive, 0));
     push.voxel_mip0.value = try rhi.bufferDeviceAddress(ctx.buffer(.mip0, 0));
     try rhi.bindComputePipeline(ctx.cmd, args.pipeline);
     try rhi.pushConstants(ctx.cmd, args.pipeline, std.mem.asBytes(&push));
@@ -344,6 +376,7 @@ fn recordTrace(ctx: rg.Context(TraceBindings), args: TraceArgs) anyerror!void {
     push.voxel_mip0.value = try rhi.bufferDeviceAddress(ctx.buffer(.mip0, 0));
     push.voxel_mip1.value = try rhi.bufferDeviceAddress(ctx.buffer(.mip1, 0));
     push.depth_image = ctx.image(.depth, 0).sampled.?;
+    push.normal_image = ctx.image(.normal, 0).sampled.?;
     push.destination_image = ctx.image(.output, 0).storage.?;
     push.full_size = .{ .width = args.full.width, .height = args.full.height };
     push.half_size = .{ .width = args.half.width, .height = args.half.height };
@@ -358,6 +391,7 @@ fn recordUpsample(ctx: rg.Context(UpsampleBindings), args: TraceArgs) anyerror!v
     var push = basePush(args.state);
     push.frame.value = try rhi.bufferDeviceAddress(ctx.buffer(.lighting, 0));
     push.depth_image = ctx.image(.depth, 0).sampled.?;
+    push.normal_image = ctx.image(.normal, 0).sampled.?;
     push.source_image = ctx.image(.source, 0).sampled.?;
     push.destination_image = ctx.image(.output, 0).storage.?;
     push.full_size = .{ .width = args.full.width, .height = args.full.height };

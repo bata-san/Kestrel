@@ -82,51 +82,56 @@ fn constantsFor(comptime name: []const u8, comptime stage: Stage) []const rhi.Sp
 pub fn request(format: rhi.Format, codes: Codes) !Handles {
     var result: Handles = .{};
     errdefer result.retire();
+    const rt_ok = rhi.rtSupported();
     inline for (descriptions, &result.ids) |desc, *id| {
-        const push_bytes = switch (desc.push) {
-            .none => 0,
-            .cubes => @sizeOf(gpu.CubePush),
-            .post => @sizeOf(gpu.PostPush),
-            .scene => @sizeOf(gpu.ScenePush),
-            .dfg => @sizeOf(gpu.DfgPush),
-            .atmosphere => @sizeOf(gpu.AtmospherePush),
-            .exposure => @sizeOf(gpu.ExposurePush),
-            .tone => @sizeOf(gpu.TonePush),
-            .gtao => @sizeOf(gpu.GtaoPush),
-            .gi => @sizeOf(gpu.GiPush),
-            .upscale => @sizeOf(gpu.UpscalePush),
-        };
-        if (desc.compute.len != 0) {
-            if (try rhi.graphicsQueueSupportsCompute()) {
-                id.* = try rhi.createComputePipeline(.{
-                    .shader = codeFor(codes, desc.compute, .compute),
-                    .constants = constantsFor(desc.compute, .compute),
+        if (!desc.requires_rt or rt_ok) {
+            const push_bytes = switch (desc.push) {
+                .none => 0,
+                .cubes => @sizeOf(gpu.CubePush),
+                .post => @sizeOf(gpu.PostPush),
+                .scene => @sizeOf(gpu.ScenePush),
+                .dfg => @sizeOf(gpu.DfgPush),
+                .atmosphere => @sizeOf(gpu.AtmospherePush),
+                .exposure => @sizeOf(gpu.ExposurePush),
+                .hiz => @sizeOf(gpu.HizPush),
+                .tone => @sizeOf(gpu.TonePush),
+                .gtao => @sizeOf(gpu.GtaoPush),
+                .gi => @sizeOf(gpu.GiPush),
+                .ssr => @sizeOf(gpu.SsrPush),
+                .upscale => @sizeOf(gpu.UpscalePush),
+            };
+            if (desc.compute.len != 0) {
+                if (try rhi.graphicsQueueSupportsCompute()) {
+                    id.* = try rhi.createComputePipeline(.{
+                        .shader = codeFor(codes, desc.compute, .compute),
+                        .constants = constantsFor(desc.compute, .compute),
+                        .name = (desc.name ++ ""),
+                        .push_bytes = push_bytes,
+                    });
+                }
+            } else {
+                id.* = try rhi.createGraphicsPipeline(.{
+                    .vertex = codeFor(codes, desc.vertex, .vertex),
+                    .fragment = codeFor(codes, desc.fragment, .fragment),
+                    .vertex_constants = constantsFor(desc.vertex, .vertex),
+                    .fragment_constants = constantsFor(desc.fragment, .fragment),
                     .name = (desc.name ++ ""),
+                    .format = switch (desc.format) {
+                        .output => format,
+                        .rgba8 => .rgba8_unorm,
+                        .hdr => .rgba16_float,
+                        .none => null,
+                    },
+                    .bindless = desc.bindless,
                     .push_bytes = push_bytes,
+                    .depth = desc.depth != .off,
+                    .depth_read_only = desc.depth == .equal or desc.depth == .read,
+                    .depth_greater_or_equal = desc.depth == .read,
+                    .dynamic_cull = desc.dynamic_cull,
+                    .alpha_blend = desc.alpha_blend,
+                    .lines = desc.lines,
                 });
             }
-        } else {
-            id.* = try rhi.createGraphicsPipeline(.{
-                .vertex = codeFor(codes, desc.vertex, .vertex),
-                .fragment = codeFor(codes, desc.fragment, .fragment),
-                .vertex_constants = constantsFor(desc.vertex, .vertex),
-                .fragment_constants = constantsFor(desc.fragment, .fragment),
-                .name = (desc.name ++ ""),
-                .format = switch (desc.format) {
-                    .output => format,
-                    .rgba8 => .rgba8_unorm,
-                    .hdr => .rgba16_float,
-                    .none => null,
-                },
-                .bindless = desc.bindless,
-                .push_bytes = push_bytes,
-                .depth = desc.depth != .off,
-                .depth_read_only = desc.depth == .equal or desc.depth == .read,
-                .depth_greater_or_equal = desc.depth == .read,
-                .dynamic_cull = desc.dynamic_cull,
-                .alpha_blend = desc.alpha_blend,
-                .lines = desc.lines,
-            });
         }
     }
     return result;

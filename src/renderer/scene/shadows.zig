@@ -3,7 +3,7 @@ const math = @import("core").math;
 const gpu = @import("../gpu_types.zig");
 const Camera = @import("data.zig").Camera;
 
-pub const size = 1024;
+pub const size = 2048;
 pub const count = 4;
 
 pub const Cascade = extern struct {

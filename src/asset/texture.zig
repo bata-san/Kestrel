@@ -47,8 +47,8 @@ pub const Input = union(enum) {
     file: []const u8,
 };
 
-/// Output channel source: a channel of input 0 or 1, or a constant.
-pub const Pick = enum(u8) { r0, g0, b0, a0, r1, g1, b1, a1, zero, one };
+/// Output channel source: a channel of input 0 or 1, a constant, or inverted G0 (DirectX -> OpenGL normal Y flip).
+pub const Pick = enum(u8) { r0, g0, b0, a0, r1, g1, b1, a1, zero, one, inv_g0 };
 pub const identity = [4]Pick{ .r0, .g0, .b0, .a0 };
 
 pub const Request = struct {
@@ -499,6 +499,7 @@ fn compose(out: []u8, inputs: [2][]const u8, swizzle: [4]Pick) void {
             const v: u8 = switch (pick) {
                 .zero => 0,
                 .one => 255,
+                .inv_g0 => 255 - inputs[0][t + 1],
                 else => blk: {
                     const n = @backingInt(pick);
                     break :blk inputs[n / 4][t + n % 4];

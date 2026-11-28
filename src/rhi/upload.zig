@@ -303,8 +303,9 @@ pub fn mipByteSize(format: objects.Format, width: u32, height: u32, depth: u32, 
     const h: u64 = height;
     const plane = switch (format) {
         .bc5_unorm, .bc7_unorm, .bc7_srgb => try std.math.mul(u64, ((w + 3) / 4) * ((h + 3) / 4), 16),
+        .rgba32_float => try std.math.mul(u64, w * h, 16),
         .rgba16_float => try std.math.mul(u64, w * h, 8),
-        .rgba8_unorm, .rgba8_srgb, .bgra8_unorm, .bgra8_srgb => try std.math.mul(u64, w * h, 4),
+        .r32_float, .rgba8_unorm, .rgba8_srgb, .bgra8_unorm, .bgra8_srgb => try std.math.mul(u64, w * h, 4),
         .d32_float => return error.IncompatibleUploadTexture,
     };
     return std.math.mul(u64, try std.math.mul(u64, plane, depth), layers);

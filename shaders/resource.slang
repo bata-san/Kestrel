@@ -11,6 +11,12 @@ struct Resource
             globalSamplers[NonUniformResourceIndex(samplerIndex)], uv);
     }
 
+    static float4 sampleBias(uint textureIndex, uint samplerIndex, float2 uv, float bias)
+    {
+        return sampledImages[NonUniformResourceIndex(textureIndex)].SampleBias(
+            globalSamplers[NonUniformResourceIndex(samplerIndex)], uv, bias);
+    }
+
     static uint loadBuffer(uint bufferIndex, uint byteOffset)
     {
         return storageBuffers[NonUniformResourceIndex(bufferIndex)].Load(byteOffset);

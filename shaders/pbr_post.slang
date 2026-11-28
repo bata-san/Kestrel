@@ -93,10 +93,10 @@ float3 agxPunchy(float3 color)
     float3 x = saturate((log2(max(mul(inset, color), 1e-8)) + 12.47393) / 16.5);
     float3 curve = (((((15.5 * x - 40.14) * x + 31.96) * x - 6.868) * x + 0.4298) * x + 0.1191) * x - 0.00232;
     float3 val = saturate(mul(outset, curve));
-    // Chiaroscuro cinematic AgX Punchy: deep anchored blacks, rich velvet chroma, smooth highlight rolloff.
-    val = pow(max(val, 1e-6), 1.25);
+    // Crisp cinematic AgX Punchy: rich shadow contrast with preserved dark ivy/corner detail (no black crush).
+    val = pow(max(val, 1e-6), 1.12);
     float luma = dot(val, float3(0.2126, 0.7152, 0.0722));
-    val = saturate(luma + 1.08 * (val - luma));
+    val = saturate(luma + 1.06 * (val - luma));
     return pow(val, 2.2);
 }
 
@@ -145,8 +145,8 @@ float3 decodeSrgb(float3 x)
 float3 tonemapHdr(float3 hdr, float3 bloom, float expScale)
 {
     // Physically-based energy-conserving bloom blend (SIGGRAPH 2014).
-    // Additive highlight-only bloom (prefiltered by soft knee) keeps blacks crisp and highlights glowing.
-    float3 c = (hdr + bloom * 0.085) * expScale;
+    // Exposure-normalized highlight-only bloom keeps sunlit stone & shadows crisp while intense highlights glow.
+    float3 c = (hdr + bloom * 0.060) * expScale;
     switch (tone.tone_map)
     {
         case 1: return agxPunchy(c);

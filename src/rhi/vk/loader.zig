@@ -10,6 +10,7 @@ const Function = struct {
     name: [:0]const u8,
     debug: bool = false,
     wsi: bool = false,
+    rt: bool = false,
 };
 
 pub const Global = Dispatch(&.{
@@ -123,6 +124,11 @@ pub const Device = Dispatch(&.{
     .{ .name = "vkSetDebugUtilsObjectNameEXT", .debug = true },
     .{ .name = "vkCmdBeginDebugUtilsLabelEXT", .debug = true },
     .{ .name = "vkCmdEndDebugUtilsLabelEXT", .debug = true },
+    .{ .name = "vkGetAccelerationStructureBuildSizesKHR", .rt = true },
+    .{ .name = "vkCreateAccelerationStructureKHR", .rt = true },
+    .{ .name = "vkDestroyAccelerationStructureKHR", .rt = true },
+    .{ .name = "vkGetAccelerationStructureDeviceAddressKHR", .rt = true },
+    .{ .name = "vkCmdBuildAccelerationStructuresKHR", .rt = true },
 });
 
 fn Pfn(comptime name: [:0]const u8) type {
@@ -136,14 +142,14 @@ fn Dispatch(comptime functions: []const Function) type {
     for (functions, 0..) |function, index| {
         names[index] = function.name;
         const P = Pfn(function.name);
-        types[index] = if (function.debug or function.wsi) P else @typeInfo(P).optional.child;
+        types[index] = if (function.debug or function.wsi or function.rt) P else @typeInfo(P).optional.child;
     }
     const Table = @Struct(.auto, null, &names, &types, &attrs);
     return struct {
-        pub fn load(resolve: anytype, handle: anytype, debug: bool, wsi: bool) !Table {
+        pub fn load(resolve: anytype, handle: anytype, debug: bool, wsi: bool, rt: bool) !Table {
             var table: Table = undefined;
             inline for (functions) |function| {
-                @field(table, function.name) = if ((function.debug and !debug) or (function.wsi and !wsi))
+                @field(table, function.name) = if ((function.debug and !debug) or (function.wsi and !wsi) or (function.rt and !rt))
                     null
                 else
                     try require(function.name, resolve, handle);
@@ -175,7 +181,7 @@ pub const Loader = struct {
         return .{
             .library = library,
             .resolve = resolve,
-            .global = try Global.load(resolve, @as(vk.VkInstance, null), false, false),
+            .global = try Global.load(resolve, @as(vk.VkInstance, null), false, false, false),
         };
     }
 };

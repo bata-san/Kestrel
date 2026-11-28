@@ -23,6 +23,8 @@ pub const SceneOptions = struct {
     cache_dir: ?[]const u8 = null,
     /// FBX only: directories searched for texture files by name.
     texture_search_dirs: []const []const u8 = &.{},
+    /// FBX only: omit instances belonging to a named layer of a composed scene.
+    fbx_exclude_node_prefix: ?[]const u8 = null,
 };
 
 pub const SceneFormat = enum { gltf, fbx };
@@ -57,6 +59,7 @@ pub fn loadScene(out: *Arena, path: []const u8, options: SceneOptions) !gltf.Sce
             .max_texture_size = options.max_texture_size,
             .cache_dir = options.cache_dir,
             .texture_search_dirs = options.texture_search_dirs,
+            .exclude_node_prefix = options.fbx_exclude_node_prefix,
         }),
     }
 }

@@ -53,6 +53,8 @@ pub const Options = struct {
     /// The FBX file's directory is searched after them. FBX files store the author's
     /// absolute paths, which are only used for their file name.
     texture_search_dirs: []const []const u8 = &.{},
+    /// Omit nodes whose names start with this prefix, preserving shared meshes used by any other node.
+    exclude_node_prefix: ?[]const u8 = null,
 
     pub fn textureSettings(self: Options) texture.Settings {
         return .{
@@ -104,28 +106,37 @@ fn loadWithScratch(out: *Arena, scratch: *Arena, bytes: []const u8, name: []cons
     defer temp.deinit() catch {};
     const out_mark = out.mark();
     errdefer out.resetTo(out_mark);
-    var loader: Loader = .{ .out = out, .scratch = scratch, .temp = &temp, .base_dir = base_dir, .options = options, .fbx = undefined };
+    var loader: Loader = .{
+        .out = out,
+        .scratch = scratch,
+        .temp = &temp,
+        .base_dir = base_dir,
+        .options = options,
+        .fbx = undefined,
+        .bistro_exterior = std.ascii.eqlIgnoreCase(std.fs.path.basename(name), "BistroExterior.fbx"),
+    };
     return loader.run(bytes, name);
 }
 
 /// Texture slots read from a material.
-const Slot = enum { base_color, opacity, roughness, metalness, normal, emissive, occlusion };
+const Slot = enum { base_color, opacity, roughness, metalness, normal, emissive, occlusion, specular };
 const slot_count = @typeInfo(Slot).@"enum".field_names.len;
 
 /// File-name suffixes of the texture naming rule (`<stem>_BaseColor.png`, ...).
-const name_rule = [slot_count][]const u8{ "_BaseColor", "_Opacity", "_Roughness", "_Metalness", "_Normal", "_Emissive", "_AO" };
+const name_rule = [slot_count][]const u8{ "_BaseColor", "_Opacity", "_Roughness", "_Metalness", "_Normal", "_Emissive", "_AO", "_Specular" };
 
 /// Material property names (the part after the last '|', lowercase) that carry
 /// a texture for each slot. Covers 3ds Max USD Preview Surface, Physical
-/// Material and glTF material property names.
+/// Material, ORCA/Falcor PBR (`SpecularColor` = ORM) and glTF material property names.
 const prop_names = [slot_count][]const []const u8{
-    &.{ "diffusecolor_map", "base_color_map", "basecolor_map", "basecolormap" },
-    &.{ "opacity_map", "cutout_map", "alpha_map" },
+    &.{ "diffusecolor", "diffusecolor_map", "base_color_map", "basecolor_map", "basecolormap" },
+    &.{ "opacity", "opacity_map", "cutout_map", "alpha_map" },
     &.{ "roughness_map", "roughnessmap" },
     &.{ "metallic_map", "metalness_map", "metalnessmap" },
-    &.{ "normal_map", "bump_map", "normalmap" },
-    &.{ "emissivecolor_map", "emission_map", "emit_color_map", "emissionmap" },
+    &.{ "normalmap", "normal_map", "bump_map" },
+    &.{ "emissivecolor", "emissivecolor_map", "emission_map", "emit_color_map", "emissionmap" },
     &.{ "occlusion_map", "ao_map", "ambientocclusionmap" },
+    &.{ "specularcolor", "specularcolor_map", "specular_map", "specularmap" },
 };
 
 const pbr_maps = [slot_count]c_int{
@@ -136,6 +147,7 @@ const pbr_maps = [slot_count]c_int{
     c.UFBX_MATERIAL_PBR_NORMAL_MAP,
     c.UFBX_MATERIAL_PBR_EMISSION_COLOR,
     c.UFBX_MATERIAL_PBR_AMBIENT_OCCLUSION,
+    c.UFBX_MATERIAL_PBR_SPECULAR_COLOR,
 };
 
 /// One cooked image: up to two source files, a channel selection and a kind.
@@ -182,6 +194,7 @@ const Loader = struct {
     base_dir: ?[]const u8,
     options: Options,
     fbx: *c.ufbx_scene,
+    bistro_exterior: bool,
     stats: types.LoadStats = .{},
 
     meshes: std.ArrayList(types.Mesh) = .empty,
@@ -313,6 +326,30 @@ const Loader = struct {
     }
 
     /// Full path of a texture file by name (case-insensitive), or null.
+    fn classifyDdsAlpha(self: *Loader, path: []const u8) image.dds.AlphaKind {
+        const mark = self.temp.mark();
+        defer self.temp.resetTo(mark);
+        const file = platform.file.File.openRead(path) catch return .@"opaque";
+        defer file.close();
+        const size = file.size() catch return .@"opaque";
+        if (size < 128 or size > 64 << 20) return .@"opaque";
+        const bytes = self.temp.allocSlice(u8, @intCast(size)) catch return .@"opaque";
+        file.readAll(bytes) catch return .@"opaque";
+        return image.dds.classifyAlpha(bytes);
+    }
+
+    fn ddsHasNonZeroRed(self: *Loader, path: []const u8) bool {
+        const mark = self.temp.mark();
+        defer self.temp.resetTo(mark);
+        const file = platform.file.File.openRead(path) catch return false;
+        defer file.close();
+        const size = file.size() catch return false;
+        if (size < 128 or size > 64 << 20) return false;
+        const bytes = self.temp.allocSlice(u8, @intCast(size)) catch return false;
+        file.readAll(bytes) catch return false;
+        return image.dds.hasNonZeroRed(bytes);
+    }
+
     fn findFile(self: *Loader, file_name: []const u8) !?[]const u8 {
         if (file_name.len == 0) return null;
         const key = try std.ascii.allocLowerString(self.temp.allocator(), file_name);
@@ -421,15 +458,18 @@ const Loader = struct {
             if (r.path != null) continue;
             // Only slots the material uses (or the core PBR set) are filled by the rule.
             const slot: Slot = @fromBackingInt(@intCast(s));
-            if (r.tex == null and slot != .base_color and slot != .normal and slot != .roughness and slot != .metalness) continue;
-            for (stems[0..stem_count]) |prefix| {
-                var buffer: [512]u8 = undefined;
-                const guess = std.fmt.bufPrint(&buffer, "{s}{s}.png", .{ prefix, name_rule[s] }) catch continue;
-                if (try self.findFile(guess)) |path| {
-                    r.path = path;
-                    r.name = try dupe(self.scratch, guess);
-                    if (r.tex == null) report(.info, .{ .event = .texture_from_naming_rule, .material = mat_name, .file = guess });
-                    break;
+            if (r.tex == null and slot != .base_color and slot != .normal and slot != .roughness and slot != .metalness and slot != .specular and slot != .emissive) continue;
+            const exts = [_][]const u8{ ".dds", ".png", ".jpg", ".jpeg", ".tga" };
+            outer: for (stems[0..stem_count]) |prefix| {
+                for (exts) |ext| {
+                    var buffer: [512]u8 = undefined;
+                    const guess = std.fmt.bufPrint(&buffer, "{s}{s}{s}", .{ prefix, name_rule[s], ext }) catch continue;
+                    if (try self.findFile(guess)) |path| {
+                        r.path = path;
+                        r.name = try dupe(self.scratch, guess);
+                        if (r.tex == null) report(.info, .{ .event = .texture_from_naming_rule, .material = mat_name, .file = guess });
+                        break :outer;
+                    }
                 }
             }
         }
@@ -464,6 +504,7 @@ const Loader = struct {
         const r_normal = resolved[@backingInt(Slot.normal)];
         const r_emissive = resolved[@backingInt(Slot.emissive)];
         const r_occlusion = resolved[@backingInt(Slot.occlusion)];
+        const r_specular = resolved[@backingInt(Slot.specular)];
 
         // Base color (+ opacity map in alpha). A texture replaces the color value.
         if (r_base.path != null or r_opacity.path != null) {
@@ -489,12 +530,51 @@ const Loader = struct {
             } else {
                 result.alpha_mode = .blend;
             }
+        } else if (r_base.path) |bp| {
+            // ORCA / Bistro convention: opacity is embedded in BaseColor.dds alpha channel.
+            if (endsWithIgnoreCase(bp, ".dds")) {
+                switch (self.classifyDdsAlpha(bp)) {
+                    .@"opaque" => {},
+                    .mask => {
+                        result.alpha_mode = .mask;
+                        result.alpha_cutoff = 0.5;
+                        result.double_sided = 1;
+                    },
+                    .blend => {
+                        result.alpha_mode = .blend;
+                    },
+                }
+            }
         }
 
-        // Metallic-roughness: G = roughness, B = metalness (glTF). New Sponza ships packed
-        // `<rough><metal>.png` images whose G / B channels are exactly the separate maps.
+        // The storefront panes and flat menu covers both have modeled opaque
+        // backgrounds. Use current-frame transmission for room geometry and
+        // for the paper sitting directly behind the menu cover.
+        if (self.bistro_exterior and
+            (std.mem.eql(u8, mat_name, "MASTER_Glass_Exterior") or
+                std.mem.eql(u8, mat_name, "MenuSign_02_Glass")))
+        {
+            result.alpha_mode = .blend;
+            result.thin_glass = 1;
+            result.base_color_factor.w = @min(result.base_color_factor.w, 0.055);
+        } else if (result.alpha_mode == .@"opaque" and std.mem.find(u8, mat_name, "Emissive") == null and
+            // These FBX materials can carry fully opaque BC textures even for volumetric glass.
+            (std.mem.indexOf(u8, mat_name, "LiquorBottle") != null or
+                std.mem.indexOf(u8, mat_name, "MenuSign_02_Glass") != null or
+                std.mem.indexOf(u8, mat_name, "Spotlight_Glass") != null or
+                std.mem.indexOf(u8, mat_name, "Odometer_Glass") != null or
+                std.mem.indexOf(u8, mat_name, "StatueGlass") != null))
+        {
+            result.alpha_mode = .blend;
+            result.base_color_factor.w = 0.16;
+            result.double_sided = 1;
+        }
+
+        // Metallic-roughness: G = roughness, B = metalness (glTF).
+        // Supports New Sponza packed `<rough><metal>.png` and ORCA/Bistro packed `*_Specular.dds` (R=AO, G=Roughness, B=Metalness).
         result.roughness_factor = std.math.clamp(roughness, 0, 1);
         result.metallic_factor = std.math.clamp(metalness, 0, 1);
+        const use_packed_specular = r_rough.path == null and r_metal.path == null and r_specular.path != null;
         if (r_rough.path != null or r_metal.path != null) {
             var spec: ImageSpec = .{ .paths = .{ null, null }, .swizzle = .{ .one, .one, .one, .one }, .kind = .linear, .wrap_u = .repeat, .wrap_v = .repeat };
             var packed_path: ?[]const u8 = null;
@@ -520,10 +600,21 @@ const Loader = struct {
             result.metallic_roughness = try self.textureRef(spec, r_rough.tex orelse r_metal.tex);
             if (r_rough.path != null) result.roughness_factor = 1;
             if (r_metal.path != null) result.metallic_factor = 1;
+        } else if (use_packed_specular) {
+            var spec: ImageSpec = .{ .paths = .{ r_specular.path, null }, .swizzle = .{ .one, .g0, .b0, .one }, .kind = .linear, .wrap_u = .repeat, .wrap_v = .repeat };
+            setWrap(&spec, r_specular.tex);
+            result.metallic_roughness = try self.textureRef(spec, r_specular.tex);
+            result.roughness_factor = 1;
+            result.metallic_factor = 1;
         }
 
         if (r_normal.path) |p| {
-            var spec: ImageSpec = .{ .paths = .{ p, null }, .swizzle = texture.identity, .kind = .normal, .wrap_u = .repeat, .wrap_v = .repeat };
+            // DDS normal maps (e.g. DirectX BC5/ATI2 in ORCA Bistro) store -Y in green; flip to OpenGL/glTF +Y.
+            const normal_swizzle: [4]texture.Pick = if (endsWithIgnoreCase(p, ".dds"))
+                .{ .r0, .inv_g0, .b0, .a0 }
+            else
+                texture.identity;
+            var spec: ImageSpec = .{ .paths = .{ p, null }, .swizzle = normal_swizzle, .kind = .normal, .wrap_u = .repeat, .wrap_v = .repeat };
             setWrap(&spec, r_normal.tex);
             result.normal = try self.textureRef(spec, r_normal.tex);
         }
@@ -531,6 +622,15 @@ const Loader = struct {
             var spec: ImageSpec = .{ .paths = .{ p, null }, .swizzle = texture.identity, .kind = .linear, .wrap_u = .repeat, .wrap_v = .repeat };
             setWrap(&spec, r_occlusion.tex);
             result.occlusion = try self.textureRef(spec, r_occlusion.tex);
+        } else if (use_packed_specular) {
+            // Only bind R as AO when the packed specular texture actually contains non-zero occlusion data
+            // (Bistro v5.2 leaves R = 0 unused, which would zero out all indirect lighting if bound as AO).
+            const p = r_specular.path.?;
+            if (!endsWithIgnoreCase(p, ".dds") or self.ddsHasNonZeroRed(p)) {
+                var spec: ImageSpec = .{ .paths = .{ p, null }, .swizzle = .{ .r0, .r0, .r0, .one }, .kind = .linear, .wrap_u = .repeat, .wrap_v = .repeat };
+                setWrap(&spec, r_specular.tex);
+                result.occlusion = try self.textureRef(spec, r_specular.tex);
+            }
         }
         if (r_emissive.path) |p| {
             var spec: ImageSpec = .{ .paths = .{ p, null }, .swizzle = texture.identity, .kind = .srgb_color, .wrap_u = .repeat, .wrap_v = .repeat };
@@ -670,10 +770,16 @@ const Loader = struct {
 
     // ------------------------------------------------------------ nodes
 
+    fn includesNode(self: *const Loader, node: *const c.ufbx_node) bool {
+        const prefix = self.options.exclude_node_prefix orelse return true;
+        return !std.mem.startsWith(u8, parse.string(node.unnamed_0.element.name), prefix);
+    }
+
     fn loadNodes(self: *Loader) !Aabb {
         var bounds = Aabb.empty;
         const lists = self.fbx.unnamed_0.unnamed_0;
         for (parse.slice(lists.nodes)) |node| {
+            if (!self.includesNode(node)) continue;
             const index = node.*.unnamed_0.element.typed_id;
             if (try self.meshFor(node)) |mesh_index| {
                 const world = matrix(node.*.geometry_to_world);
@@ -785,7 +891,10 @@ const MeshJobs = struct {
     fn run(self: *MeshJobs, start: usize, end: usize) void {
         for (start..end) |i| {
             const mesh: *c.ufbx_mesh = @as(?*c.ufbx_mesh, self.meshes[i]) orelse continue;
-            if (mesh.unnamed_0.unnamed_0.instances.count == 0) continue;
+            const instances = parse.slice(mesh.unnamed_0.unnamed_0.instances);
+            const first_node = for (instances) |node| {
+                if (self.loader.includesNode(node)) break node;
+            } else continue;
             const b = &self.built[i];
             b.arena = Arena.init(mesh_arena_reserve) catch |err| {
                 b.err = err;
@@ -796,18 +905,17 @@ const MeshJobs = struct {
                 continue;
             };
             defer temp.deinit() catch {};
-            build(self.loader, b, &temp, mesh) catch |err| {
+            build(self.loader, b, &temp, mesh, first_node) catch |err| {
                 b.err = err;
             };
         }
     }
 
-    fn build(loader: *const Loader, b: *Built, temp: *Arena, mesh: *c.ufbx_mesh) !void {
+    fn build(loader: *const Loader, b: *Built, temp: *Arena, mesh: *c.ufbx_mesh, first_node: *c.ufbx_node) !void {
         const gpa = b.arena.?.allocator();
         var parts: std.ArrayList(Part) = .empty;
         const fbx_parts = parse.slice(mesh.material_parts);
-        // The first instance decides which material (normal map UV set) a part uses for tangents.
-        const first_node = parse.slice(mesh.unnamed_0.unnamed_0.instances)[0];
+        // The first retained instance decides the material's normal-map UV set for tangent generation.
         const triangles = try gpa.alloc(u32, mesh.max_face_triangles * 3);
         const uv_sets = parse.slice(mesh.uv_sets);
         for (fbx_parts) |part| {
@@ -912,6 +1020,11 @@ fn convertLight(light: *c.ufbx_light, node: *c.ufbx_node) ?types.Light {
 }
 
 // ---------------------------------------------------------------- helpers
+
+fn endsWithIgnoreCase(text: []const u8, suffix: []const u8) bool {
+    if (text.len < suffix.len) return false;
+    return std.ascii.eqlIgnoreCase(text[text.len - suffix.len ..], suffix);
+}
 
 fn attrib3(a: c.ufbx_vertex_vec3, corner: u32) c.ufbx_vec3 {
     return a.values.data[a.indices.data[corner]];
