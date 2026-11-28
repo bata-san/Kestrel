@@ -86,3 +86,17 @@ jobs:
           zig build -Doptimize=fast
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem -Path zig-out -Recurse -File | Select-Object FullName, Length
+
+      - name: Render 1080p UI Demo Overlay Screenshot
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .\zig-out\bin\kestrel.exe --headless --scene spheres --ui-demo --width 1920 --height 1080 --frames 12 --screenshot zig-out/ui-demo-1080p.png
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload UI Screenshot Artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ui-demo-screenshots
+          path: zig-out/ui-demo-1080p.png
+          if-no-files-found: error
