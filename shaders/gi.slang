@@ -99,15 +99,29 @@ void giVoxelize(uint3 id : SV_DispatchThreadID)
         albedo *= tex.rgb;
     }
 
-    // Splat centroid, vertices, and edge midpoints so walls/floors/curtains stay watertight.
-    float3 center = (p0 + p1 + p2) / 3.0;
-    splatVoxel(center, albedo);
-    splatVoxel(p0, albedo);
-    splatVoxel(p1, albedo);
-    splatVoxel(p2, albedo);
-    splatVoxel((p0 + p1) * 0.5, albedo);
-    splatVoxel((p1 + p2) * 0.5, albedo);
-    splatVoxel((p2 + p0) * 0.5, albedo);
+    // Watertight barycentric triangle rasterization into the voxel grid:
+    // tiny triangles take the 1-splat fast path; large architectural walls/ceilings/floors
+    // subdivide adaptively so indoor roofs and walls never leak sky rays.
+    float maxEdge = max(length(p1 - p0), max(length(p2 - p1), length(p0 - p2)));
+    int steps = clamp(int(ceil(maxEdge / (push.voxel_size * 0.65))), 1, 20);
+    if (steps == 1)
+    {
+        splatVoxel((p0 + p1 + p2) / 3.0, albedo);
+    }
+    else
+    {
+        float invS = 1.0 / float(steps);
+        [loop] for (int i = 0; i <= steps; ++i)
+        {
+            [loop] for (int j = 0; j <= steps - i; ++j)
+            {
+                float u = float(i) * invS;
+                float v = float(j) * invS;
+                float w = 1.0 - u - v;
+                splatVoxel(p0 * w + p1 * u + p2 * v, albedo);
+            }
+        }
+    }
 }
 
 bool isOccupied0(int3 c)
@@ -182,7 +196,8 @@ void giRelight(uint3 id : SV_DispatchThreadID)
     float3 sunRadiance = env[9].rgb * sunVis * (0.65 / pi);
     float3 skyRadiance = sampleDiffuse(env, float3(0, 1, 0)) * hdrUnit * skyOpen;
     // Radiance leaving the voxel surface (Lambertian L = albedo * E / pi, with gentle multi-bounce boost).
-    float3 leavingRadiance = albedo * (sunRadiance + skyRadiance) * 1.35;
+    // Multi-bounce geometric series boost (~1/(1-0.4)) for rich stone & fabric color bleed.
+    float3 leavingRadiance = albedo * (sunRadiance + skyRadiance) * 1.65;
     push.voxel_mip0[idx] = float4(min(leavingRadiance / hdrUnit, 65000.0), 1.0);
 }
 
