@@ -436,7 +436,7 @@ void giTrace(uint3 id : SV_DispatchThreadID)
     }
 
     // Subtle multi-bounce ambient floor so deep interior pockets retain readable stone detail.
-    float3 deepFloor = sampleDiffuse(env, N) * hdrUnit * 0.035;
+    float3 deepFloor = sampleDiffuse(env, N) * hdrUnit * 0.012;
     float3 finalIrr = max(irrAccum, deepFloor);
     float finalSkyVis = saturate(skyVisAccum);
     giOutput[push.destination_image][int2(id.xy)] = float4(min(finalIrr / hdrUnit, 65000.0), finalSkyVis);
