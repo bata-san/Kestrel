@@ -94,6 +94,7 @@ pub fn request(format: rhi.Format, codes: Codes) !Handles {
             .tone => @sizeOf(gpu.TonePush),
             .gtao => @sizeOf(gpu.GtaoPush),
             .gi => @sizeOf(gpu.GiPush),
+            .upscale => @sizeOf(gpu.UpscalePush),
         };
         if (desc.compute.len != 0) {
             if (try rhi.graphicsQueueSupportsCompute()) {

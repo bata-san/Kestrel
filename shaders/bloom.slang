@@ -8,9 +8,19 @@
 float3 tap(float2 uv, float2 offset)
 {
     float2 size = float2(bloom.input_size.width, bloom.input_size.height);
-    return sampledImages[bloom.source].SampleLevel(globalSamplers[2], uv + offset / size, 0).rgb;
+    return max(sampledImages[bloom.source].SampleLevel(globalSamplers[2], uv + offset / size, 0).rgb, 0.0);
 }
 
+float karisWeight(float3 c)
+{
+    float luma = dot(c, float3(0.2126, 0.7152, 0.0722));
+    return rcp(1.0 + luma);
+}
+
+// Physically-Based Dual-Filter Bloom (Jorge Jimenez, SIGGRAPH 2014):
+// mode 0 = 13-tap Karis-weighted first downsample (eliminates specular firefly flickering)
+// mode 1 = 13-tap energy-conserving downsample
+// mode 2 = 9-tap tent-filter progressive upsample
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void bloomCompute(uint3 id : SV_DispatchThreadID)
@@ -19,7 +29,37 @@ void bloomCompute(uint3 id : SV_DispatchThreadID)
     if (any(id.xy >= size)) return;
     float2 uv = (id.xy + 0.5) / size;
     float3 filtered;
-    if (bloom.mode == 1)
+    if (bloom.mode == 0)
+    {
+        float3 a = tap(uv, float2(-2, -2));
+        float3 b = tap(uv, float2( 0, -2));
+        float3 c = tap(uv, float2( 2, -2));
+        float3 d = tap(uv, float2(-1, -1));
+        float3 e = tap(uv, float2( 1, -1));
+        float3 f = tap(uv, float2(-2,  0));
+        float3 g = tap(uv, float2( 0,  0));
+        float3 h = tap(uv, float2( 2,  0));
+        float3 i = tap(uv, float2(-1,  1));
+        float3 j = tap(uv, float2( 1,  1));
+        float3 k = tap(uv, float2(-2,  2));
+        float3 l = tap(uv, float2( 0,  2));
+        float3 m = tap(uv, float2( 2,  2));
+
+        // 5 overlapping 4-tap boxes with partial Karis average (anti-firefly energy conservation).
+        float3 g0 = (d + e + i + j) * 0.25;
+        float3 g1 = (a + b + f + g) * 0.25;
+        float3 g2 = (b + c + g + h) * 0.25;
+        float3 g3 = (f + g + k + l) * 0.25;
+        float3 g4 = (g + h + l + m) * 0.25;
+
+        float w0 = karisWeight(g0) * 0.5;
+        float w1 = karisWeight(g1) * 0.125;
+        float w2 = karisWeight(g2) * 0.125;
+        float w3 = karisWeight(g3) * 0.125;
+        float w4 = karisWeight(g4) * 0.125;
+        filtered = (g0 * w0 + g1 * w1 + g2 * w2 + g3 * w3 + g4 * w4) / max(w0 + w1 + w2 + w3 + w4, 1e-4);
+    }
+    else if (bloom.mode == 1)
     {
         // Thirteen taps with unit DC gain, including partially covered edges.
         filtered = tap(uv, 0) * 0.125;
@@ -39,5 +79,5 @@ void bloomCompute(uint3 id : SV_DispatchThreadID)
         float3 base = sampledImages[bloom.base].Load(int3(id.xy, 0)).rgb;
         filtered = lerp(base, filtered, 0.5);
     }
-    bloomOutput[bloom.destination][id.xy] = float4(filtered, 1);
+    bloomOutput[bloom.destination][id.xy] = float4(min(filtered, 65504.0), 1);
 }

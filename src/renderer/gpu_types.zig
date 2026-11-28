@@ -184,9 +184,23 @@ pub const TonePush = extern struct {
     ev100: f32,
     compensation: f32,
     automatic: u32,
-    aces: u32,
+    tone_map: u32,
     srgb_attachment: u32,
     debug_view: u32,
+    apply_fxaa: u32,
+};
+pub const UpscalePush = extern struct {
+    prev_vp: Matrix,
+    frame: Address(LightingFrame),
+    color_image: u32,
+    depth_image: u32,
+    history_image: u32,
+    destination_image: u32,
+    render_size: Extent,
+    display_size: Extent,
+    jitter: [2]f32,
+    sharpness: f32,
+    flags: u32,
 };
 
 pub const types = .{
@@ -195,6 +209,7 @@ pub const types = .{
     ExposurePush,
     GtaoPush,
     GiPush,
+    UpscalePush,
 };
 
 pub fn name(comptime T: type) []const u8 {

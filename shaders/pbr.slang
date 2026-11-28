@@ -161,14 +161,20 @@ float sunVisibility(uint cascade, float3 world, float3 geometricNormal)
 }
 
 float3 directBrdf(float3 incident, float3 l, float3 n, float3 v, float nv,
-    float a2, float3 f0, float3 diffuse, float3 compensation)
+    float rough, float a2, float3 f0, float3 diffuse, float3 compensation)
 {
     float nl = saturate(dot(n, l));
     if (nl <= 0) return 0;
     float3 h = normalize(v + l);
     float nh = saturate(dot(n, h));
-    float3 fresnel = lerp(f0, float3(1), fresnelWeight(dot(v, h)));
-    float3 diffuseBRDF = (1 - fresnel) * diffuse / pi;
+    float vh = saturate(dot(v, h));
+    float3 fresnel = lerp(f0, float3(1), fresnelWeight(vh));
+    // Burley / Disney roughness-aware retro-reflective diffuse (energy-normalized).
+    float fd90 = 0.5 + 2.0 * rough * vh * vh;
+    float fl = 1.0 + (fd90 - 1.0) * fresnelWeight(nl);
+    float fv = 1.0 + (fd90 - 1.0) * fresnelWeight(nv);
+    float3 diffuseBRDF = (1.0 - fresnel) * diffuse * (fl * fv / pi);
+    // Turquin / Fdez-Aguera multiple-scattering GGX specular compensation.
     float3 specular = fresnel * compensation * (ggx(nh, a2) * smithVisibility(nv, nl, a2));
     return (diffuseBRDF + specular) * incident * nl;
 }
@@ -287,20 +293,30 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
         indirectIrr = giData.rgb * hdrUnit;
         skyVis = saturate(giData.a);
     }
-    float3 ambientDiffuse = indirectIrr * diffuse * (1 - f0);
+    // Fdez-Aguera (2019) Multiple-Scattering PBR for IBL & Indirect GI:
+    // recovers lost microfacet energy on rough metals/stone and conserves specular-diffuse coupling.
+    float3 fssEss = f0 * dfg.x + dfg.y;
+    float ess = dfg.x + dfg.y;
+    float ems = max(1.0 - ess, 0.0);
+    float3 favg = f0 + (1.0 - f0) / 21.0;
+    float3 fms = fssEss * favg / max(1.0 - ems * favg, 1e-4);
+    float3 fmsEms = fms * ems;
+    float3 kD = diffuse * max(1.0 - (fssEss + fmsEms), 0.0);
+
+    float3 ambientDiffuse = indirectIrr * kD;
     float3 specDir = normalize(lerp(reflect(-v, n), bentN, rough * (1.0 - gtaoVis) * 0.5));
     float3 skySpec = sampleSpecular(environment, specDir, rough) * hdrUnit;
     // Replace occluded sky reflection with local bounced GI radiance so shaded metals & stone reflect warm bounce.
     float3 indirectSpecRadiance = lerp(indirectIrr * lerp(0.55, 1.0, rough), skySpec, skyVis);
-    float3 ambientSpecular = indirectSpecRadiance * (f0 * dfg.x + dfg.y) * compensation;
+    float3 ambientSpecular = indirectSpecRadiance * fssEss + indirectIrr * fmsEms;
     float specOcclusion = saturate(pow(nv + combinedAo, exp2(-16 * rough - 1)) - 1 + combinedAo);
     float3 result = emission + diffuseAo * ambientDiffuse + specOcclusion * ambientSpecular;
-    result += directBrdf(environment[9].rgb * (visibility * contactShadow), frame->sun, n, v, nv, a2, f0, diffuse, compensation);
+    result += directBrdf(environment[9].rgb * (visibility * contactShadow), frame->sun, n, v, nv, rough, a2, f0, diffuse, compensation);
     for (uint i = 0; i < push.streams->light_count; ++i)
     {
         float3 l;
         float3 incident = irradiance(push.streams->lights[i], input.world, l);
-        result += directBrdf(incident, l, n, v, nv, a2, f0, diffuse, compensation);
+        result += directBrdf(incident, l, n, v, nv, rough, a2, f0, diffuse, compensation);
     }
     result = applyAerial(frame, input.clip.xy, input.world, result);
     return float4(min(result / hdrUnit, 65504), alpha);
