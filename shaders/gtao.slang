@@ -148,17 +148,19 @@ void gtaoCompute(uint3 id : SV_DispatchThreadID)
     float3 camRight = normalize(unproject(frame, (float2(p) + float2(1.5, 0.5)) * invSize, centerDepth) - centerWorld);
     float3 camDown = normalize(unproject(frame, (float2(p) + float2(0.5, 1.5)) * invSize, centerDepth) - centerWorld);
 
-    // Project world-space AO radius (~1.4m) into screen pixels, clamped for stable cost.
+    // Project world-space AO radius (~1.45m) into screen pixels, scaling cleanly with render resolution
+    // so close-up geometry retains fine, step-free horizon integration.
+    float resScale = size.y / 1080.0;
     float pxPerMeter = rcp(max(length(unproject(frame, (float2(p) + float2(1.5, 0.5)) * invSize, centerDepth) - centerWorld), 1e-4));
     float worldRadius = 1.45;
-    float screenRadius = clamp(worldRadius * pxPerMeter, 8.0, 44.0);
+    float screenRadius = clamp(worldRadius * pxPerMeter, 8.0 * resScale, 96.0 * resScale);
     float invRadiusSq = 1.0 / (worldRadius * worldRadius);
 
     float noise = interleavedGradientNoise(float2(p));
     float stepJitter = frac(noise * 7.31 + 0.37);
 
-    const int sliceCount = 3;
-    const int stepsPerSide = 4;
+    const int sliceCount = 4;
+    const int stepsPerSide = 6;
 
     float visibilitySum = 0.0;
     float3 bentNormalSum = float3(0, 0, 0);
@@ -258,7 +260,7 @@ void gtaoFilterCompute(uint3 id : SV_DispatchThreadID)
     float shadowWeightSum = 0.0;
 
     // Relative depth threshold for Reversed-Z edge preservation.
-    float depthEps = max(centerDepth * 0.04, 1e-5);
+    float depthEps = max(centerDepth * 0.025, 1e-5);
 
     [unroll] for (int dy = -2; dy <= 2; ++dy)
     {
