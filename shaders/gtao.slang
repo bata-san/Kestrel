@@ -1,6 +1,8 @@
 #include "gpu_types.slang"
 #include "sky_common.slang"
 
+static const float pi = 3.14159265358979323846;
+
 [[vk::binding(1, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> gtaoOutput[];
 [[vk::binding(3, 0)]] Texture2D<float4> sampledImages[];
 [[vk::push_constant]] ConstantBuffer<GtaoPush> push;
