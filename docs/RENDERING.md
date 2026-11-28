@@ -17,7 +17,16 @@
 - **GTX 16(Turing)**: 現行ドライバ。RT コアは無いが**メッシュシェーダは使える**。
 - NVIDIA はかつて GTX Pascal にも DXR をドライバ側のコンピュートで提供したが、RT コアが無く**性能は実用域に乏しい**(Tom's Hardware 等のベンチ)。→ **ドライバ任せの RT エミュレーションは使わず、自前のコンピュート追跡を持つ**。
 - 参考: NVIDIA の DDGI(プローブ GI)は GTX 1060 6GB まで拡張可能と案内され、RTX 2080 Ti・1080p で **約 1 ms/frame**。**プローブ/キャッシュ方式は解像度に依存しない固定費に近い**ので、ネイティブ解像度と相性が良い。
-- 未確認: GTX 1060 での実フレーム時間(ソフトウェア GI の ms)、Pascal での `shaderImageInt64Atomics` 等の対応、Vulkan 1.4 ドライバの有無。**M0〜M1 で実機計測する**。
+- 未確認: GTX 1060 での実フレーム時間(ソフトウェア GI の ms)、Pascal での `shaderImageInt64Atomics` 等の対応、Vulkan 1.4 ドライバの有無。**GTX 1060 実機確保時に計測する**。
+
+### 0.2 現行 `main` の実装パイプライン（2026-11-28 時点）
+§1 以降は M3〜M6 で目指す最終アーキテクチャ（ビジビリティバッファ + VSM + サーフェスキャッシュ GI）の設計である。現行の `main` では、その前段となるモダンなフォワード PBR パイプラインが稼働・実測済み。
+
+- **ジオメトリ・影**: 深度プリパス + フォワード PBR（16× AF）、4 段 CSM（回転 Vogel PCF + 太陽光背面早期スキップ）+ スクリーン空間太陽接触影 + 8 ステップ・ボリューメトリックサンシャフト。
+- **AO / ベントノーマル**: 距離適応ホライズンサンプリング GTAO + ワールド空間ベントノーマル + 3×3 Plane-to-Plane 距離・法線エッジ保持デノイザ（アルベド乗算前の純粋な遮蔽成分に適用）。
+- **ワールド空間 3D ボクセル GI**: `128×64×128`（mip0）+ `64×32×64`（mip1）の水密重心コンピュートボクセル化、境界ゼロボクセルによるブランチレス trilinear 6-cone VCT、空の可視性、3×3 Plane-to-Plane バイラテラルアップサンプル。
+- **マテリアル・ポスト**: Fdez-Agüera（2019）Multi-Scattering PBR + Burley 拡散 + 布地 Wrap/SSS/Charlie Sheen + 石床マイクロラフネス + 暖色太陽光／寒色 GI 色温度対比。5-mip Karis PBR ブルーム、AgX / AgX Punchy / Tony McMapface / ACES、統一テンポラル AA / アップスケール（TAA+CAS 既定 `sharpness=0.72`・DLAA・FSR・DLSS・XeSS）。
+- **実測値**: RTX 2080 New Sponza（`c321561` 最適化後）`13.33 ms` @ 1080p / `14.77 ms` @ 1440p、RTX 5000 Ada New Sponza + Curtains（5.74M tris）`6.86 ms`（145.8 FPS）@ 1440p Native / `4.46 ms`（224.5 FPS）@ 1440p FSR Quality。
 
 ---
 

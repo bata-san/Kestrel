@@ -1,68 +1,105 @@
 # Kestrel
 
-Zig 製の極限最適化 3D ゲームエンジンのプロジェクト。M0〜M2c（レンダーグラフのエイリアシング・履歴・非同期コンピュート）、モダン PBR パイプライン（GTAO / ベントノーマル / 3D ボクセル GI / Multi-Scattering PBR / TAA+CAS・FSR・DLAA・XeSS / AgX・Tony McMapface / PBR ブルーム）、および T17〜T22 基盤まで実装済み。
+**Zig 製の極限最適化 3D ゲームエンジン。**  
+Vulkan 専用の薄い RHI と自動バリア／エイリアシング／非同期コンピュート対応レンダーグラフの上に、モダン PBR 描画パイプラインとゲームエンジン基盤（ECS・ジョブ・物理・ナビゲーション・クッカー）を構築しています。
 
-- 言語: Zig 0.18.0-dev を `.zig-version` の版に固定(C23 は連携と退路)
-- 対応 GPU: GTX 10(動作保証・機能凍結)/ GTX 16 / RTX 20 以降 / RDNA2 以降 / Arc
-- 描画: Vulkan のみ。まずはアップスケール・フレーム生成に頼らずネイティブ解像度で高性能を目指し、DLSS / FSR / XeSS・フレーム生成は任意オプション(既定オフ)として対応
-- 目標(仮置き): RTX 4070 級で WQHD 120fps(挑戦)、GTX 1060 級で 1080p 60fps
-- 体制: 個人開発。保守は AI が担当する前提(可読性より、AI が自力で検証できることを優先)
+- **言語 / ツールチェーン**: Zig `0.18.0-dev`（`.zig-version` に厳密固定: `0.18.0-dev.1327+c851a1daa`）。C23 はサードパーティ連携と退路に限定
+- **グラフィックス**: Vulkan 1.3+ 専用。ネイティブ解像度基準で素の性能を追求しつつ、TAA+CAS / DLAA / FSR / DLSS / XeSS を任意オプションとして統合
+- **対応 GPU**: GTX 10（動作保証・機能凍結）/ GTX 16 / RTX 20 以降 / RDNA2 以降 / Arc
+- **性能目標**: RTX 4070 級で WQHD 120fps（挑戦）、GTX 1060 級で 1080p 60fps
+- **開発・保守方針**: 個人開発・AI 保守前提。ヘッドレス実行・ゴールデン画像・Vulkan 検証層・フレーム確保 0 検査など、機械的な自己検証基盤を最優先
 
-## 設計ドキュメント
+---
 
-| 文書 | 内容 |
+## ドキュメントマップ
+
+ドキュメントはこのリポジトリの Markdown で一本管理しています。目的に応じて以下を参照してください。
+
+| カテゴリ | 文書 | 内容 |
+|---|---|---|
+| **全体像・進捗** | [docs/OVERVIEW.md](docs/OVERVIEW.md) | 最初に読む 1 本。前提、現行実装、アーキテクチャ、実機計測、ロードマップ要約 |
+| | [docs/ROADMAP.md](docs/ROADMAP.md) | 実装順と機能チェックリストの正本（描画先行 R0〜M6 → ゲーム機能 V1〜V3） |
+| **設計仕様** | [docs/DESIGN.md](docs/DESIGN.md) | 全体設計（言語選定、メモリ、ECS、ジョブ、フレーム構造、リスク） |
+| | [docs/RENDERING.md](docs/RENDERING.md) | 描画設計（現行 PBR パイプラインと将来の T0〜T2 / VSM / GI / 予算設計） |
+| | [docs/ENGINE.md](docs/ENGINE.md) | エンジン基盤（RHI、レンダーグラフ、Slang シェーダ、GPU リソース、AI 操作面） |
+| | [docs/AUTHORING.md](docs/AUTHORING.md) | 将来構想（シェーダグラフ、流体・FX、ImGui + HIG ウィジェット層） |
+| **調査・規約** | [AGENTS.md](AGENTS.md) | AI 開発者向けのツールチェーン固定ルール・Zig 0.18-dev API 注意点・検証手順 |
+| | [docs/research/](docs/research/) | GPU 機能調査・ライセンス調査・Zig API メモ・ImGui / Niagara 調査 |
+
+---
+
+## 現在の実装状況（2026-11-28 / `main`）
+
+| 層 | 実装済み内容 |
 |---|---|
-| [docs/OVERVIEW.md](docs/OVERVIEW.md) | 設計の要約(最初に読む 1 本。前提、言語、アーキテクチャ、描画、基盤、ロードマップ、リスク) |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | 実装順の正本: 描画先行(R0 参照シーンビューア → M3〜M6)、その後ゲームエンジン機能とビルド機能(V1〜V3) |
-| [docs/DESIGN.md](docs/DESIGN.md) | 全体設計: 言語選定、メモリ、ECS、ジョブ、フレーム構造、ロードマップ、確認事項 |
-| [docs/RENDERING.md](docs/RENDERING.md) | 描画設計: ティア構成(T0/T1/T2)、GI、影、負荷を削る原則、フレーム予算、検証基盤 |
-| [docs/ENGINE.md](docs/ENGINE.md) | エンジン基盤: RHI 自作、レンダーグラフ、シェーダ(Slang)、GPU リソース、AI 向け操作面 |
-| [docs/AUTHORING.md](docs/AUTHORING.md) | 将来構想: アーティスト向けシェーダグラフ、流体と FX、ImGui UI(HIG の精神で、プロの深さとやさしさを両立) |
+| **Platform / Core** | Win32・仮想メモリ予約型アリーナ・世代ハンドル・ワークスティーリングジョブ・数学（Reversed-Z）・フレーム確保 0 検査・Tracy プロファイラ（T18）・XXH3 ハッシュ |
+| **RHI / RenderGraph** | Vulkan bindless（`descriptor_indexing`）・自前 TLSF メモリ・Slang リフレクション & ホットリロード（M1c）・64 パス / 64 リソース対応レンダーグラフ・自動バリア・VRAM エイリアシング・履歴リソース・専用非同期コンピュートキュー（M2a〜M2c / C4・C5） |
+| **描画パイプライン** | フォワード PBR（Fdez-Agüera Multi-Scattering + Burley 拡散 + 16× AF）・CSM + 接触影 + ボリューメトリックサンシャフト・GTAO + ワールド空間ベントノーマル + Plane-to-Plane デノイザ・6-cone 3D ボクセル GI（境界ゼロ保護・ブランチレス trilinear）・TAA+CAS / DLAA / FSR / DLSS / XeSS・AgX / AgX Punchy / Tony McMapface / ACES・5-mip Karis PBR ブルーム |
+| **アセット・エンジン基盤** | glTF 2.0 / FBX（ufbx）・BC7/BC5 圧縮 & KTX2 キャッシュ（XXH3 互換）・ECS & Transform 階層・CPU ワイド BVH / BLAS / TLAS（T17）・XInput & アクションマッピング & 決定論リプレイ（T19）・Jolt Physics（T20）・Recast/Detour（T21）・クッカー / pak / `kestrel build` 基盤（T22） |
 
-読む順番は OVERVIEW → DESIGN → RENDERING → ENGINE → AUTHORING。
+---
 
-**ドキュメントは Markdown(このリポジトリ)で一本管理する。** Claude の Doc に作った要約は閲覧用の写しで、原本は `docs/OVERVIEW.md`。変更はここにだけ入れる。
+## 実機ベンチマーク（ReleaseFast / 検証エラー 0 / フレーム中確保 0）
 
-## 状態（2026-11-28 時点）
+| GPU / シーン | 条件 | GPU p50 | 備考 |
+|---|---|---:|---|
+| **RTX 2080** — Intel New Sponza（4 視点スイート） | 1920×1080 Native（`c321561` GI/Forward 最適化後） | **13.33 ms** | 最適化前 `15.65 ms` から改善 |
+| **RTX 2080** — Intel New Sponza（4 視点スイート） | 2560×1440 Native（`c321561` GI/Forward 最適化後） | **14.77 ms** | 最適化前 `18.74 ms` から改善 |
+| **RTX 2080** — Intel New Sponza 中庭（C5 検証） | 1920×1080 Native | **6.43 ms** | async × aliasing × paranoid 全 8 条件で GPU-AV / 同期検証エラー 0 |
+| **RTX 5000 Ada** — New Sponza + Curtains（5.74M tris） | 2560×1440 Native（DLAA / TAA+CAS） | **6.86 ms**（145.8 FPS） | 4K テクスチャ・16× AF・VRAM エイリアシング `-42.1%` |
+| **RTX 5000 Ada** — New Sponza + Curtains（5.74M tris） | 2560×1440 FSR / XeSS Quality | **4.46 ms**（224.5 FPS） | VRAM エイリアシング `-50.2%` |
+| **RTX 5000 Ada** — Sponza + Curtains + Ivy（10.81M tris） | 2560×1440 FSR Quality / DLAA Native | **6.31 / 7.66 ms** | 158.5 / 130.6 FPS |
+| **RTX 5000 Ada** — Animated Knight / PBR Spheres | 2560×1440 Native（DLAA） | **0.83 / 1.51 ms** | 1,203 / 664 FPS |
 
-| 項目 | 状態 |
+---
+
+## クイックスタート
+
+### 前提環境
+1. **Zig**: [Zig 公式配布ページ](https://ziglang.org/download/) から `.zig-version`（`0.18.0-dev.1327+c851a1daa`）と一致するビルドを用意し、`zig version` で確認する。
+2. **Vulkan SDK**: `slangc` と `spirv-val` が必要（`VULKAN_SDK` を設定するか `PATH` に通す）。GPU テストには Vulkan 検証層が必要。
+
+### ビルド・検証コマンド
+
+```bash
+# シェーダコンパイル・SPIR-V 検証・本体ビルド（-Doptimize=debug|safe|fast|small）
+zig build -Doptimize=fast
+
+# 単体テスト
+zig build test
+
+# ヘッドレス 600 フレームのゼロ確保検査（結果は zig-out/metrics）
+zig build smoke
+
+# ゴールデン画像・延期破棄の GPU 検証（更新時は -Dupdate-golden=true）
+zig build gpu-test
+
+# 三角形・立方体・graph10 のヘッドレス GPU スモーク（ウィンドウは開かない）
+zig build smoke-gpu
+
+# ウィンドウ実行（Esc または閉じるボタンで終了）
+zig build run
+```
+
+### 主な CLI オプション
+
+| オプション | 説明 |
 |---|---|
-| 設計提案 | ドラフト v0〜v1（2026-11-27） |
-| 描画・RHI | M1a〜M1c、M2a〜M2c（自動バリア・VRAM エイリアシング・履歴・非同期コンピュート）、R0〜モダン PBR パイプライン（GTAO + ベントノーマル、6-cone 3D ボクセル GI、Multi-Scattering PBR、16× AF、ボリューメトリックサンシャフト、TAA+CAS / FSR / DLAA / DLSS / XeSS、AgX / AgX Punchy / Tony McMapface / ACES、5-mip Karis ブルーム）まで `main` に統合済み |
-| エンジン基盤 | T17（CPU ワイド BVH / BLAS / TLAS）、T18（Tracy）、T19（XInput・アクションマッピング・リプレイ）、T20（Jolt Physics）、T21（Recast/Detour）、T22（クッカー・pak・`kestrel build` 基盤）を統合済み |
-| 実機計測 | RTX 5000 Ada（WQHD 1440p）および RTX 2080（1080p）で計測・検証済み（フレーム中確保 0、同期パイプライン生成 0、Vulkan 検証エラー 0） |
+| `--headless` / `--width W --height H` / `--frames N` | ヘッドレス実行・解像度・フレーム数指定 |
+| `--scene triangle\|cubes\|graph10\|spheres\|model` | 描画シーン選択（`--model PATH` は複数指定可） |
+| `--tone-map agx\|agx_punchy\|tony\|aces` | トーンマッピング切替 |
+| `--upscaler off\|taa\|fsr\|dlaa\|dlss\|xess` | AA / アップスケール切替（既定 `taa`） |
+| `--upscaler-quality native\|quality\|balanced\|performance` / `--sharpness 0..1` | 品質プリセット・RCAS 強度（既定 `0.72`） |
+| `--rg-async auto\|on\|off` / `--rg-no-alias` / `--rg-paranoid` | レンダーグラフの非同期コンピュート・エイリアシング・偏執検証制御 |
+| `--metrics-out DIR` / `--screenshot PATH` / `--gpu-info PATH` | 計測（`frametimes.csv`・`summary.json`）・PNG 出力・GPU 機能出力 |
+| `--check-zero-alloc` / `--check-no-sync-pipeline` | フレーム中確保・同期パイプライン生成の厳格チェック |
+| `--present-mode mailbox\|immediate\|fifo` / `--sim-hz N` / `--fps-cap N` | 表示モード（既定 `fifo`）・シミュレーション Hz（既定 120）・FPS 上限 |
 
-### 実機ベンチマーク抜粋（ReleaseFast / 4K テクスチャ / 16× AF）
+### Self-Hosted GPU CI
+Windows GPU ランナー向けの Sponza・多アセット検証ワークフローは `.github/workflows/sponza-test.yml` として `main` に統合済みです（GitHub Actions の `workflow_dispatch` から手動実行）。
 
-| GPU / シーン | 解像度・モード | GPU p50 | FPS | 備考 |
-|---|---|---:|---:|---|
-| **RTX 5000 Ada** — Intel New Sponza + Curtains（5.74M tris） | 2560×1440 Native（DLAA / TAA+CAS） | 6.86 ms | 145.8 | VRAM エイリアシング `-42.1%`（最適化前計測） |
-| **RTX 5000 Ada** — Intel New Sponza + Curtains（5.74M tris） | 2560×1440 FSR / XeSS Quality | 4.46 ms | 224.5 | VRAM エイリアシング `-50.2%` |
-| **RTX 5000 Ada** — Sponza + Curtains + Ivy（10.81M tris） | 2560×1440 FSR Quality | 6.31 ms | 158.5 | Native DLAA は `7.66 ms`（130.6 FPS） |
-| **RTX 5000 Ada** — Animated Knight / PBR Spheres | 2560×1440 Native（DLAA） | 0.83 / 1.51 ms | 1,203 / 664 | 単体モデル検証 |
-| **RTX 2080** — Intel New Sponza 中庭（C5 検証） | 1920×1080 Native | 6.43 ms | 155.5 | async × aliasing × paranoid 全 8 条件で検証エラー 0 |
+---
 
-未確認の事項と判断が必要な点は、各文書の末尾と `docs/DESIGN.md` §10 に書いてある。
-
-## ビルドと実行
-
-- [Zig の公式配布ページ](https://ziglang.org/download/)から `.zig-version` と一致する開発版を用意し、`zig version` で確認する。最適化モードは `-Doptimize=debug|safe|fast|small` で指定する。
-- Vulkan SDK の `slangc` と `spirv-val` が必要。`VULKAN_SDK` を設定するか、未設定の場合は両ツールを `PATH` に置く。`zig build` でシェーダをコンパイル・検証してビルドし、`zig build test` で単体テストを実行する。
-- `zig build smoke` でヘッドレスの 600 フレームを実行し、フレーム中の確保を検査する。計測結果は `zig-out/metrics` に出力する。
-- `zig build run` でウィンドウを開く。Esc キーまたはウィンドウを閉じて終了する。`zig build run -- --frames 300 --metrics-out zig-out/metrics-window` で 300 フレームを計測する。
-- `zig build gpu-test` でヘッドレスの三角形を描画し、指定画素、全画素の SHA-256、リソースの延期破棄を検証する。ゴールデンハッシュの更新には `zig build gpu-test -Dupdate-golden=true` を使う。
-- `zig build smoke-gpu` で三角形・立方体・graph10 を**ヘッドレス**で各 300 フレーム実行し、Vulkan の検証メッセージ、フレーム中の確保、同期パイプライン生成を検査する(ウィンドウは開かない)。結果は `zig-out/metrics-*-headless` と `zig-out/*-headless.png` に出力する。スワップチェーンを含むウィンドウ版は `zig build smoke-window`(ウィンドウが開くので、日常の検証では使わない)。GPU テストと GPU スモークには Vulkan 検証層が必要。
-- `zig build run -- --gpu-info zig-out/gpu-info.json` で GPU の機能とティアを出力する。ウィンドウとヘッドレスの両方で `--screenshot PATH` を指定すると終了時に PNG を保存する。
-- `--present-mode mailbox|immediate|fifo` でウィンドウの表示モードを選ぶ。既定値と未対応モード指定時のフォールバックは FIFO。
-- `--headless` でウィンドウを省略できる。`--sim-hz N` の既定値は 120 Hz。`--fps-cap N` の既定値はウィンドウありで 250、ヘッドレスで 0(無制限)。
-- `--metrics-out DIR` を指定すると、終了時に直近 4096 フレームまでの時間を `frametimes.csv` に、時間の集計と実行全体の確保回数を `summary.json` に出力する。フレーム時間にはペーシングの待ち時間を含む。`--check-zero-alloc` を指定すると、フレーム中の確保を検出した時点で非 0 で終了する。
-- 主な描画・レンダーグラフ用オプション:
-  - `--tone-map agx|agx_punchy|tony|aces`（トーンマッピング切替）
-  - `--upscaler off|taa|fsr|dlaa|dlss|xess`（既定 `taa`）、`--upscaler-quality native|quality|balanced|performance`、`--sharpness 0..1`（既定 `0.72`）
-  - `--rg-async auto|on|off`（レンダーグラフの非同期コンピュート制御）、`--rg-no-alias`（VRAM エイリアシング無効化）
-- self-hosted Windows GPU ランナー向けの Sponza / 多アセット自動検証は `.github/workflows/sponza-test.yml` として `main` に統合済み（GitHub Actions の `workflow_dispatch` から手動実行）。
-
-## 注意
-
-- 設計文書は 2026-11 時点の調査に基づく。Zig の開発版、Vulkan 拡張、各社ドライバの状況は変わるので、実装前に再確認する。
-- 参考にした外部実装(SHaRC、RTXGI、NVIDIA Flow、各種 Nanite 系実装など)は、**ライセンスを確認してから**取り込むこと。基本はアルゴリズムを参考に自前実装する方針。
+## 注意事項
+- 設計文書は 2026-11 時点の調査に基づきます。Zig 開発版・Vulkan 拡張・ドライバ仕様は変動するため、変更時は固定版の `std` ソースおよび一次資料で確認してください。
+- 外部アルゴリズム・ライブラリを取り込む際は事前にライセンスを確認し、`src/platform/third_party/<名前>/README.md` に出典・バージョン・ライセンスを記録します。
