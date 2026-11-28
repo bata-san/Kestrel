@@ -53,6 +53,7 @@ pub const endFrame = context.endFrame;
 pub const beginCommands = context.beginCommands;
 pub const endCommands = context.endCommands;
 pub const submit = context.submit;
+pub const setCommandDependency = context.setCommandDependency;
 pub const waitIdle = context.waitIdle;
 pub const waitValue = context.waitValue;
 pub const collectDestructions = context.collectDestructions;
@@ -241,6 +242,36 @@ pub fn reportTransientMemory(stats: TransientMemory) void {
 pub fn memoryStats() !MemoryStats {
     const ctx = try context.get();
     return ctx.memory.stats(&ctx.device);
+}
+
+pub const Ownership = commands.Ownership;
+
+pub const AsyncComputeSupport = struct {
+    /// A compute-only queue family exists, so compute work can run beside graphics work.
+    available: bool,
+    /// Enabled unless the tier is T0, where the gain is small and unmeasured (ENGINE.md §3.6).
+    default_enabled: bool,
+};
+
+/// Reports no support when Vulkan is not initialized, so CPU tests stay on one queue.
+pub fn asyncComputeSupport() AsyncComputeSupport {
+    const ctx = context.get() catch return .{ .available = false, .default_enabled = false };
+    const device = &ctx.device;
+    return .{
+        .available = device.compute != null and device.families.compute_only.available,
+        .default_enabled = caps.tier(device.caps) != .T0,
+    };
+}
+
+pub fn queueFamilyIndex(queue: Queue) !u32 {
+    const families = (try context.get()).device.families;
+    const family = switch (queue) {
+        .graphics => families.graphics,
+        .compute => families.compute_only,
+        .transfer => families.transfer_only,
+    };
+    if (!family.available) return error.VulkanQueueUnavailable;
+    return family.index;
 }
 
 test {

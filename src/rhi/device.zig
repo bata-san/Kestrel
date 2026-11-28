@@ -53,7 +53,7 @@ pub const Device = struct {
             .pNext = &features_12,
             .shaderDrawParameters = vk.VK_TRUE,
         };
-        var extensions: [2][*:0]const u8 = undefined;
+        var extensions: [3][*:0]const u8 = undefined;
         var extension_count: u32 = 0;
         if (windowed) {
             extensions[extension_count] = vk.VK_KHR_SWAPCHAIN_EXTENSION_NAME;
@@ -61,6 +61,13 @@ pub const Device = struct {
         }
         if (physical.caps.memory_budget) {
             extensions[extension_count] = vk.VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
+            extension_count += 1;
+        }
+        if (physical.caps.calibrated_timestamps_khr or physical.caps.calibrated_timestamps_ext) {
+            extensions[extension_count] = if (physical.caps.calibrated_timestamps_khr)
+                vk.VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME
+            else
+                vk.VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME;
             extension_count += 1;
         }
         const features: vk.VkPhysicalDeviceFeatures = .{
