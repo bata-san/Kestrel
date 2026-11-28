@@ -169,12 +169,11 @@ void giRelight(uint3 id : SV_DispatchThreadID)
     float4* env = frame->environment;
     float3 cellCenter = float3(id) + 0.5;
 
-    // Direct sun visibility inside the voxel grid (with small offset along sun).
+    // Direct sun visibility inside the voxel grid (0.85 voxel offset avoids skipping thin 1-voxel walls).
     float sunVis = 0.0;
     if (frame->sun.y > 0.01)
     {
-        // Test slight offsets to soften self-occlusion on sunlit walls/floors.
-        sunVis = traceVoxelShadow(cellCenter + frame->sun * 1.15, frame->sun, 80) ? 1.0 : 0.0;
+        sunVis = traceVoxelShadow(cellCenter + frame->sun * 0.85, frame->sun, 80) ? 1.0 : 0.0;
     }
 
     // Approximate sky visibility for secondary bounce on shadowed voxels.
@@ -258,23 +257,123 @@ float3 reconstructNormalHalf(int2 p, int2 maxCoord, float2 invSize, float center
     return n;
 }
 
-float4 sampleVoxelMip0(float3 cellPos)
+float4 loadMip0Safe(int3 c)
 {
-    int3 c = int3(floor(cellPos));
     if (any(c < 0) || c.x >= int(gridX) || c.y >= int(gridY) || c.z >= int(gridZ))
-        return float4(0, 0, 0, -1.0); // Out of bounds sentinel
+        return float4(0, 0, 0, 0);
     return push.voxel_mip0[voxelIndex0(uint3(c))];
 }
 
-float4 sampleVoxelMip1(float3 cellPos)
+float4 loadMip1Safe(int3 c)
 {
-    int3 c = int3(floor(cellPos * 0.5));
     if (any(c < 0) || c.x >= int(mip1X) || c.y >= int(mip1Y) || c.z >= int(mip1Z))
-        return float4(0, 0, 0, -1.0);
+        return float4(0, 0, 0, 0);
     return push.voxel_mip1[voxelIndex1(uint3(c))];
 }
 
-// Per-frame half-resolution world-space voxel cone/ray GI + true sky visibility.
+// Trilinear filtered voxel sampling in mip0 (eliminates blocky/noisy nearest-neighbor artifacts).
+float4 sampleVoxelTrilinear0(float3 cellPos)
+{
+    float3 p = cellPos - 0.5;
+    int3 base = int3(floor(p));
+    float3 f = frac(p);
+    float4 c000 = loadMip0Safe(base + int3(0, 0, 0));
+    float4 c100 = loadMip0Safe(base + int3(1, 0, 0));
+    float4 c010 = loadMip0Safe(base + int3(0, 1, 0));
+    float4 c110 = loadMip0Safe(base + int3(1, 1, 0));
+    float4 c001 = loadMip0Safe(base + int3(0, 0, 1));
+    float4 c101 = loadMip0Safe(base + int3(1, 0, 1));
+    float4 c011 = loadMip0Safe(base + int3(0, 1, 1));
+    float4 c111 = loadMip0Safe(base + int3(1, 1, 1));
+    float4 c00 = lerp(c000, c100, f.x);
+    float4 c10 = lerp(c010, c110, f.x);
+    float4 c01 = lerp(c001, c101, f.x);
+    float4 c11 = lerp(c011, c111, f.x);
+    float4 c0 = lerp(c00, c10, f.y);
+    float4 c1 = lerp(c01, c11, f.y);
+    return lerp(c0, c1, f.z);
+}
+
+// Trilinear filtered voxel sampling in mip1 (2x coarser cells for smooth wide diffuse cones).
+float4 sampleVoxelTrilinear1(float3 cellPos)
+{
+    float3 p = cellPos * 0.5 - 0.5;
+    int3 base = int3(floor(p));
+    float3 f = frac(p);
+    float4 c000 = loadMip1Safe(base + int3(0, 0, 0));
+    float4 c100 = loadMip1Safe(base + int3(1, 0, 0));
+    float4 c010 = loadMip1Safe(base + int3(0, 1, 0));
+    float4 c110 = loadMip1Safe(base + int3(1, 1, 0));
+    float4 c001 = loadMip1Safe(base + int3(0, 0, 1));
+    float4 c101 = loadMip1Safe(base + int3(1, 0, 1));
+    float4 c011 = loadMip1Safe(base + int3(0, 1, 1));
+    float4 c111 = loadMip1Safe(base + int3(1, 1, 1));
+    float4 c00 = lerp(c000, c100, f.x);
+    float4 c10 = lerp(c010, c110, f.x);
+    float4 c01 = lerp(c001, c101, f.x);
+    float4 c11 = lerp(c011, c111, f.x);
+    float4 c0 = lerp(c00, c10, f.y);
+    float4 c1 = lerp(c01, c11, f.y);
+    return lerp(c0, c1, f.z);
+}
+
+bool inGrid(float3 cellPos)
+{
+    return all(cellPos >= 0.0) && cellPos.x < float(gridX) && cellPos.y < float(gridY) && cellPos.z < float(gridZ);
+}
+
+// Trace a single smooth diffuse voxel cone (Crassin et al. 2011).
+void traceDiffuseCone(float3 originCell, float3 dir, float4* env, out float3 outRad, out float outSkyVis)
+{
+    float3 rad = float3(0, 0, 0);
+    float occ = 0.0;
+
+    // 1) Near-field trilinear mip0 steps (distances 1.35 .. 5.0 voxels).
+    const float nearDists[4] = { 1.35, 2.25, 3.35, 4.65 };
+    [unroll] for (int i = 0; i < 4; ++i)
+    {
+        float3 pos = originCell + dir * nearDists[i];
+        if (!inGrid(pos)) break;
+        float4 v = sampleVoxelTrilinear0(pos);
+        float a = saturate(v.w * 0.95);
+        if (a > 0.001)
+        {
+            // v.rgb is already average radiance of occupied voxels; weight by opacity.
+            rad += (1.0 - occ) * v.rgb * hdrUnit * a;
+            occ += (1.0 - occ) * a;
+            if (occ > 0.95) break;
+        }
+    }
+
+    // 2) Mid & far-field trilinear mip1 cone steps (distances 6.5 .. 46 voxels, covering full courtyard).
+    if (occ < 0.95)
+    {
+        float dist = 6.5;
+        [unroll] for (int j = 0; j < 11; ++j)
+        {
+            float3 pos = originCell + dir * dist;
+            if (!inGrid(pos)) break;
+            float4 v = sampleVoxelTrilinear1(pos);
+            float a = saturate(v.w * 1.35);
+            if (a > 0.001)
+            {
+                rad += (1.0 - occ) * v.rgb * hdrUnit * a;
+                occ += (1.0 - occ) * a;
+                if (occ > 0.95) break;
+            }
+            dist += 2.2 + float(j) * 0.25;
+        }
+    }
+
+    float skyVis = saturate(1.0 - occ);
+    if (skyVis > 0.005)
+        rad += skyVis * sampleDiffuse(env, dir) * hdrUnit;
+
+    outRad = rad;
+    outSkyVis = skyVis;
+}
+
+// Per-frame half-resolution 6-cone Trilinear Voxel Cone Tracing GI + true sky visibility.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void giTrace(uint3 id : SV_DispatchThreadID)
@@ -305,71 +404,39 @@ void giTrace(uint3 id : SV_DispatchThreadID)
     float3 T = normalize(cross(up, N));
     float3 B = cross(N, T);
 
-    float3 originCell = (worldPos + N * (push.voxel_size * 0.95) - push.grid_origin) / push.voxel_size;
-    float noise = interleavedNoise(float2(id.xy));
+    // Offset 1.15 voxels along N so flat surfaces cleanly clear their own voxel layer.
+    float3 originCell = (worldPos + N * (push.voxel_size * 1.15) - push.grid_origin) / push.voxel_size;
 
-    const int rayCount = 12;
+    // 6-cone diffuse hemisphere integration (1 central cone + 5 ring cones at 60 deg).
     float3 irrAccum = float3(0, 0, 0);
     float skyVisAccum = 0.0;
 
-    [unroll] for (int r = 0; r < rayCount; ++r)
+    float3 cRad;
+    float cSky;
+    traceDiffuseCone(originCell, N, env, cRad, cSky);
+    irrAccum += cRad * 0.25;
+    skyVisAccum += cSky * 0.25;
+
+    // 5 ring cones at 60 deg from normal (cos=0.5, sin=0.8660254), weights 0.15 each (total = 1.0).
+    const float2 ringAngles[5] = {
+        float2( 1.0000000,  0.0000000),
+        float2( 0.3090170,  0.9510565),
+        float2(-0.8090170,  0.5877853),
+        float2(-0.8090170, -0.5877853),
+        float2( 0.3090170, -0.9510565),
+    };
+    [unroll] for (int k = 0; k < 5; ++k)
     {
-        // Stratified cosine-weighted hemisphere sampling.
-        float u1 = (float(r) + frac(noise + float(r) * 0.6180339887)) / float(rayCount);
-        float u2 = frac(noise * 3.17 + float(r) * 0.7548776662);
-        float sinTheta = sqrt(saturate(u1));
-        float cosTheta = sqrt(saturate(1.0 - u1));
-        float phi = 2.0 * pi * u2;
-        float3 dir = normalize(T * (cos(phi) * sinTheta) + B * (sin(phi) * sinTheta) + N * cosTheta);
-
-        float3 rayRad = float3(0, 0, 0);
-        float transmittance = 1.0;
-        bool escaped = false;
-
-        // Near field: fine mip0 march (10 steps = ~8.5 voxels = ~2.1m).
-        [unroll] for (int s0 = 1; s0 <= 10; ++s0)
-        {
-            float dist = (float(s0) + 0.5 * u2) * 0.85;
-            float4 v = sampleVoxelMip0(originCell + dir * dist);
-            if (v.w < 0.0) { escaped = true; break; }
-            if (v.w > 0.01)
-            {
-                rayRad += transmittance * v.rgb * hdrUnit;
-                transmittance = 0.0;
-                break;
-            }
-        }
-
-        // Far field: coarse mip1 cone march (16 steps = covers ~30+ meters across courtyard).
-        if (!escaped && transmittance > 0.05)
-        {
-            [unroll] for (int s1 = 0; s1 < 16; ++s1)
-            {
-                float dist = 9.0 + (float(s1) + 0.5) * 1.85;
-                float4 v = sampleVoxelMip1(originCell + dir * dist);
-                if (v.w < 0.0) { escaped = true; break; }
-                if (v.w > 0.01)
-                {
-                    float alpha = saturate(v.w * 1.45);
-                    rayRad += transmittance * alpha * v.rgb * hdrUnit;
-                    transmittance *= (1.0 - alpha);
-                    if (transmittance < 0.05) break;
-                }
-            }
-        }
-
-        // Remaining unoccluded transmittance sees the true physical sky!
-        if (transmittance > 0.01)
-        {
-            skyVisAccum += transmittance;
-            rayRad += transmittance * sampleDiffuse(env, dir) * hdrUnit;
-        }
-        irrAccum += rayRad;
+        float3 dir = normalize(N * 0.5 + (T * ringAngles[k].x + B * ringAngles[k].y) * 0.8660254);
+        traceDiffuseCone(originCell, dir, env, cRad, cSky);
+        irrAccum += cRad * 0.15;
+        skyVisAccum += cSky * 0.15;
     }
 
-    float invRays = 1.0 / float(rayCount);
-    float3 finalIrr = irrAccum * invRays;
-    float finalSkyVis = saturate(skyVisAccum * invRays);
+    // Subtle multi-bounce ambient floor so deep interior pockets retain readable stone detail.
+    float3 deepFloor = sampleDiffuse(env, N) * hdrUnit * 0.035;
+    float3 finalIrr = max(irrAccum, deepFloor);
+    float finalSkyVis = saturate(skyVisAccum);
     giOutput[push.destination_image][int2(id.xy)] = float4(min(finalIrr / hdrUnit, 65000.0), finalSkyVis);
 }
 
