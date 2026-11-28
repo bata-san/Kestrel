@@ -116,6 +116,8 @@ pub const UiSdfInstance = extern struct {
     border_rgba: [4]f32,
     shadow_rgba: [4]f32,
     radius: [4]f32,
+    uv_min: [2]f32 = .{ 0, 0 },
+    uv_max: [2]f32 = .{ 1, 1 },
     border_width: f32,
     shadow_blur: f32,
     shadow_offset_y: f32,
