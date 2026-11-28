@@ -27,7 +27,7 @@ pub const Pipeline = struct {
     fragment: []const u8 = "",
     compute: []const u8 = "",
     bindless: bool = false,
-    push: enum { none, cubes, post, scene, dfg, tone, atmosphere, exposure, hiz, gtao, gi, ssr, upscale } = .none,
+    push: enum { none, cubes, post, scene, dfg, tone, atmosphere, exposure, hiz, gtao, gi, ssr, upscale, ui_sdf, ui_vector } = .none,
     format: enum { output, rgba8, hdr, none } = .output,
     depth: enum { off, write, equal, read } = .off,
     dynamic_cull: bool = false,
@@ -84,7 +84,7 @@ pub fn permutationCount(value: Manifest) error{PermutationLimitExceeded}!usize {
 }
 
 test "parse shader manifest and reject excess permutations" {
-    try std.testing.expectEqual(@as(usize, 47), try permutationCount(manifest));
+    try std.testing.expectEqual(@as(usize, 51), try permutationCount(manifest));
     try std.testing.expectEqualStrings("vertexMain", manifest.shaders[0].entry);
     var limited = manifest;
     limited.limit = 6;

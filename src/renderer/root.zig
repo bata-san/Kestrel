@@ -5,6 +5,7 @@ const time = @import("platform").time;
 const Cubes = @import("cubes.zig").Pass;
 const Post = @import("graph10.zig").Post;
 
+pub const gpu_types = @import("gpu_types.zig");
 pub const render_scene = @import("scene/data.zig");
 pub const shader_reload = @import("shader_reload.zig");
 pub const ShaderPipelines = @import("shader_pipelines.zig");
@@ -194,8 +195,14 @@ fn recordCopy(ctx: rg.Context(CopyBindings), extent: rhi.Extent2D) anyerror!void
 fn hostRead(_: rg.Context(HostBindings), _: void) anyerror!void {}
 fn present(_: rg.Context(PresentBindings), _: void) anyerror!void {}
 
+pub const OverlayHook = struct {
+    ctx: *const anyopaque,
+    add: *const fn (ctx: *const anyopaque, builder: *rg.Builder, extent: rhi.Extent2D, output: rg.Resource) anyerror!void,
+};
+
 pub const FrameGraph = struct {
     graph: rg.Graph = .{},
+    overlay: ?OverlayHook = null,
     color_resource: rg.Resource = undefined,
     hit_count: u64 = 0,
     miss_count: u64 = 0,
@@ -210,6 +217,7 @@ pub const FrameGraph = struct {
         const color = try target.importColor(builder);
         self.color_resource = color;
         if (scene) |pass| try pass.add(builder, target.extent, color);
+        if (self.overlay) |overlay| try overlay.add(overlay.ctx, builder, target.extent, color);
         try target.addOutput(builder, color);
 
         const start = time.now();

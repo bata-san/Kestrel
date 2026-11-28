@@ -16,6 +16,8 @@
         .{ .name = "pbr_lines", .vertex = "pbr_lines_vertex", .fragment = "pbr_lines_fragment", .push = .scene, .format = .hdr, .depth = .read, .lines = true },
         .{ .name = "pbr_dfg", .compute = "pbr_dfg_compute", .push = .dfg },
         .{ .name = "pbr_tone", .vertex = "pbr_fullscreen", .fragment = "pbr_tone_fragment", .push = .tone, .bindless = true },
+        .{ .name = "ui_sdf", .vertex = "ui_sdf_vertex", .fragment = "ui_sdf_fragment", .push = .ui_sdf, .bindless = true, .alpha_blend = true },
+        .{ .name = "ui_vector", .vertex = "ui_vector_vertex", .fragment = "ui_vector_fragment", .push = .ui_vector, .alpha_blend = true },
         .{ .name = "atmosphere_probe", .compute = "atmosphere_probe_compute", .push = .atmosphere },
         .{ .name = "transmittance", .compute = "transmittance_compute", .push = .atmosphere },
         .{ .name = "scattering", .compute = "scattering_compute", .push = .atmosphere },
@@ -93,5 +95,9 @@
         .{ .name = "ssr_compute_rt", .file = "ssr.slang", .entry = "ssrCompute", .stage = .compute, .gpu_types = true, .textures = true, .ray_query = true, .defines = .{.{ .name = "USE_RAY_QUERY", .value = "1" }} },
         .{ .name = "upscale_temporal_compute", .file = "upscale.slang", .entry = "upscaleTemporal", .stage = .compute, .gpu_types = true, .textures = true },
         .{ .name = "upscale_rcas_compute", .file = "upscale.slang", .entry = "upscaleRcas", .stage = .compute, .gpu_types = true, .textures = true },
+        .{ .name = "ui_sdf_vertex", .file = "ui_sdf.slang", .entry = "uiSdfVertex", .stage = .vertex, .gpu_types = true, .textures = true },
+        .{ .name = "ui_sdf_fragment", .file = "ui_sdf.slang", .entry = "uiSdfFragment", .stage = .fragment, .gpu_types = true, .textures = true },
+        .{ .name = "ui_vector_vertex", .file = "ui_vector.slang", .entry = "uiVectorVertex", .stage = .vertex, .gpu_types = true },
+        .{ .name = "ui_vector_fragment", .file = "ui_vector.slang", .entry = "uiVectorFragment", .stage = .fragment, .gpu_types = true },
     },
 }
