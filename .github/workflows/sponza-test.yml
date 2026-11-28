@@ -1,7 +1,5 @@
 name: Kestrel Intel New Sponza GPU Test
 on:
-  push:
-    branches: [ci/sponza-test]
   workflow_dispatch:
 permissions:
   contents: read
