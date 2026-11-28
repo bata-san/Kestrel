@@ -214,7 +214,8 @@ float3 applyLocalAtmosphere(LightingFrame* frame, float4* env, float2 pixel, flo
 
     float cosTheta = dot(rayDir, frame->sun);
     float phase = lerp(0.25 / pi, phaseHG(cosTheta, 0.72), 0.85);
-    float3 sunLight = env[9].rgb;
+    const float3 warmSunTint = float3(1.08, 0.99, 0.86);
+    float3 sunLight = env[9].rgb * warmSunTint;
     float3 skyAmbient = sampleDiffuse(env, float3(0, 1, 0)) * hdrUnit;
 
     float transmittance = 1.0;
@@ -422,23 +423,25 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
     float3 fmsEms = fms * ems;
     float3 kD = diffuse * max(1.0 - (fssEss + fmsEms), 0.0);
 
-    // Chiaroscuro balance: restrain ambient GI floor (0.65x) & boost direct sunlight (1.55x)
-    // so shadowed colonnades anchor deeply in rich dark tones against golden sunlit bands.
-    // Modulate GI by fine normal-map alignment so stone carvings & cloth weave catch indirect light crisply.
-    float normalRelief = 0.55 + 0.45 * saturate(dot(n, bentN));
-    float3 giIrr = indirectIrr * (0.50 * normalRelief);
+    // Deep chiaroscuro + warm/cool color temperature split:
+    // restrain shadowed GI/skylight (0.36x) with cool blue skylight tint while boosting golden sunlight (2.20x)
+    // to maximize dynamic range and crisp light-vs-shadow separation.
+    float normalRelief = 0.48 + 0.52 * saturate(dot(n, bentN));
+    float3 coolShadowTint = lerp(float3(0.88, 0.95, 1.11), float3(0.78, 0.91, 1.19), skyVis);
+    float3 giIrr = indirectIrr * (0.36 * normalRelief) * coolShadowTint;
     float3 ambientDiffuse = giIrr * kD;
     float3 specDir = normalize(lerp(reflect(-v, n), bentN, rough * (1.0 - gtaoVis) * 0.5));
-    float3 skySpec = sampleSpecular(environment, specDir, rough) * hdrUnit;
-    // Replace occluded sky reflection with local bounced GI radiance so shaded metals & stone reflect warm bounce.
-    float3 indirectSpecRadiance = lerp(giIrr * lerp(0.55, 1.0, rough), skySpec * 0.72, skyVis);
+    float3 skySpec = sampleSpecular(environment, specDir, rough) * hdrUnit * float3(0.82, 0.93, 1.16);
+    // Replace occluded sky reflection with local bounced GI radiance so shaded metals & stone stay grounded.
+    float3 indirectSpecRadiance = lerp(giIrr * lerp(0.50, 0.95, rough), skySpec * 0.54, skyVis);
     float3 ambientSpecular = indirectSpecRadiance * fssEss + giIrr * fmsEms;
     float specOcclusion = saturate(pow(nv + combinedAo, exp2(-16 * rough - 1)) - 1 + combinedAo);
     float3 result = emission + diffuseAo * ambientDiffuse + specOcclusion * ambientSpecular;
 
     // Identify soft cloth/fabric surfaces (rough non-metallic vertical/draped geometry) for wrap + SSS + sheen.
     float clothMask = saturate((rough - 0.62) / 0.30) * (1.0 - metal) * (1.0 - floorMask);
-    result += directBrdf(environment[9].rgb * (1.95 * visibility * contactShadow), frame->sun, n, v, nv, rough, a2, f0, diffuse, compensation, clothMask);
+    const float3 warmSunTint = float3(1.08, 0.99, 0.86);
+    result += directBrdf(environment[9].rgb * warmSunTint * (2.20 * visibility * contactShadow), frame->sun, n, v, nv, rough, a2, f0, diffuse, compensation, clothMask);
     for (uint i = 0; i < push.streams->light_count; ++i)
     {
         float3 l;

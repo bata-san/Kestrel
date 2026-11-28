@@ -47,7 +47,7 @@ pub const View = struct {
     draw_lines: bool = false,
     upscaler: Upscaler = .taa,
     upscaler_quality: UpscalerQuality = .quality,
-    sharpness: f32 = 0.25,
+    sharpness: f32 = 0.72,
 };
 
 pub const Draw = extern struct {
