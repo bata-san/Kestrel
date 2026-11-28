@@ -1,3 +1,4 @@
+const drop = @import("drop.zig");
 const input = @import("input.zig");
 const vmem = @import("vmem.zig");
 
@@ -72,10 +73,12 @@ const wm_close: u32 = 0x0010;
 const wm_quit: u32 = 0x0012;
 const wm_ncdestroy: u32 = 0x0082;
 const wm_input: u32 = 0x00ff;
+const wm_dropfiles: u32 = 0x0233;
 const wm_dpichanged: u32 = 0x02e0;
 
 const State = struct {
     input: input.InputState = .{},
+    drops: drop.DropQueue = .{},
     focused: bool = false,
     closing: bool = false,
 };
@@ -124,6 +127,7 @@ pub const Window = struct {
         if (dpi == 0 or AdjustWindowRectExForDpi(&rect, style, 0, 0, dpi) == 0) return error.WindowSizingFailed;
         if (!position(hwnd, rect, swp_nomove)) return error.WindowSizingFailed;
         try attachState(hwnd);
+        drop.enableFileDrop(hwnd);
         try input.register(hwnd);
         _ = ShowWindow(hwnd, sw_show);
         return .{ .hwnd = hwnd, .instance = instance };
@@ -146,6 +150,11 @@ pub const Window = struct {
     pub fn shouldClose(self: Window) bool {
         const state = windowState(self.hwnd) orelse return true;
         return state.closing;
+    }
+
+    pub fn popDroppedFile(self: Window, out_path: []u8) ?drop.DroppedFile {
+        const state = windowState(self.hwnd) orelse return null;
+        return state.drops.pop(out_path);
     }
 
     pub fn inputState(self: Window) input.InputState {
@@ -210,6 +219,10 @@ fn windowProc(hwnd: Hwnd, message: u32, wparam: usize, lparam: isize) callconv(.
         wm_input => if (windowState(hwnd)) |state| {
             if (state.focused) input.readRawInput(&state.input, lparam);
             // DefWindowProcW performs the foreground raw-input cleanup.
+        },
+        wm_dropfiles => if (windowState(hwnd)) |state| {
+            state.drops.handleWin32Drop(wparam);
+            return 0;
         },
         wm_dpichanged => {
             const rect: *const Rect = @ptrFromInt(@as(usize, @bitCast(lparam)));

@@ -6,6 +6,7 @@ pub const model = @import("model.zig");
 pub const svg_import = @import("svg_import.zig");
 pub const motion = @import("motion.zig");
 pub const theme = @import("theme.zig");
+pub const drop_bridge = @import("drop_bridge.zig");
 pub const render_pass = @import("render_pass.zig");
 
 pub const Node = model.Node;
@@ -130,4 +131,54 @@ test "state machine, timeline path morphing, and self-hosted editor chrome" {
     const morphed = doc.getCubicSegs(pd);
     try std.testing.expectApproxEqAbs(@as(f32, 5.0), morphed[0].p0[1], 1e-4);
     try std.testing.expect(doc.nodes.get(vnode).?.flags.vector_dirty);
+}
+
+test "drop bridge routes dropped SVG and image files onto infinite canvas" {
+    var persistent = try Arena.init(8 * 1024 * 1024);
+    defer persistent.deinit() catch {};
+    var scratch = try Arena.init(4 * 1024 * 1024);
+    defer scratch.deinit() catch {};
+
+    var doc = try UiDocument.init(&persistent, .{ .nodes = 64, .paths = 16, .cubic_segs = 256, .vector_vertices = 512, .vector_indices = 1024 });
+    doc.camera_pos = .{ 100, 50 };
+    doc.camera_zoom = 2.0;
+
+    const svg_action = try drop_bridge.handleDroppedBytes(
+        &doc,
+        &scratch,
+        .none,
+        "badge.svg",
+        "<svg width=\"40\" height=\"40\"><rect x=\"0\" y=\"0\" width=\"40\" height=\"40\" fill=\"#fff\"/></svg>",
+        .{ 200, 100 },
+        model.invalid_slot,
+        .{ 128, 128 },
+    );
+    switch (svg_action) {
+        .svg_imported => |gid| {
+            const g = doc.nodes.get(gid).?;
+            try std.testing.expectApproxEqAbs(@as(f32, 200), g.constraint.offset_min[0], 1e-4);
+            try std.testing.expectApproxEqAbs(@as(f32, 100), g.constraint.offset_min[1], 1e-4);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+
+    const img_action = try drop_bridge.handleDroppedBytes(
+        &doc,
+        &scratch,
+        .none,
+        "moodboard.png",
+        &.{},
+        .{ 40, 20 },
+        42,
+        .{ 256, 144 },
+    );
+    switch (img_action) {
+        .image_reference_created => |nid| {
+            const n = doc.nodes.get(nid).?;
+            try std.testing.expectEqual(Space.board_reference, n.space);
+            try std.testing.expectEqual(Kind.image, n.kind);
+            try std.testing.expectEqual(@as(u32, 42), n.texture_slot);
+        },
+        else => return error.TestUnexpectedResult,
+    }
 }

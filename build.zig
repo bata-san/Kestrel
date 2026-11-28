@@ -129,6 +129,25 @@ pub fn build(b: *std.Build) void {
     b.installFile("src/platform/third_party/nanosvg/LICENSE.txt", "licenses/nanosvg.txt");
     b.installFile("src/platform/third_party/earcut/LICENSE", "licenses/earcut.txt");
 
+    const game_dll_mod = b.createModule(.{
+        .root_source_file = b.path("src/game/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    for (modules, built_modules) |entry, module| {
+        if (std.mem.eql(u8, entry.name, "core") or
+            std.mem.eql(u8, entry.name, "platform") or
+            std.mem.eql(u8, entry.name, "engine"))
+            game_dll_mod.addImport(entry.name, module);
+    }
+    const game_dll = b.addLibrary(.{
+        .linkage = .dynamic,
+        .name = "kestrel_game",
+        .root_module = game_dll_mod,
+    });
+    const game_dll_step = b.step("game-dll", "Build the hot-reloadable Zig game/script DLL");
+    game_dll_step.dependOn(&b.addInstallArtifact(game_dll, .{}).step);
+
     const run_step = b.step("run", "Run Kestrel");
     const run = b.addRunArtifact(executable);
     run.addPassthruArgs();
