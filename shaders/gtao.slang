@@ -144,28 +144,30 @@ void gtaoCompute(uint3 id : SV_DispatchThreadID)
     float3 V = frame->orthographic != 0 ? -frame->view_direction : (viewVec / viewDist);
     float3 N = reconstructNormal(p, maxCoord, invSize, centerDepth, centerWorld, V);
 
-    // Build orthonormal camera-aligned tangent basis around view ray for screen-space slices.
-    float3 camRight = normalize(unproject(frame, (float2(p) + float2(1.5, 0.5)) * invSize, centerDepth) - centerWorld);
+    // Build camera-aligned tangent basis & pixel scale in a single unproject pair (eliminates redundant unproject).
+    float3 dxWorld = unproject(frame, (float2(p) + float2(1.5, 0.5)) * invSize, centerDepth) - centerWorld;
+    float dxLen = max(length(dxWorld), 1e-4);
+    float3 camRight = dxWorld / dxLen;
     float3 camDown = normalize(unproject(frame, (float2(p) + float2(0.5, 1.5)) * invSize, centerDepth) - centerWorld);
 
-    // Project world-space AO radius (~1.45m) into screen pixels, scaling cleanly with render resolution
-    // so close-up geometry retains fine, step-free horizon integration.
+    // Project world-space AO radius (~1.45m) into screen pixels, scaling cleanly with render resolution.
     float resScale = size.y / 1080.0;
-    float pxPerMeter = rcp(max(length(unproject(frame, (float2(p) + float2(1.5, 0.5)) * invSize, centerDepth) - centerWorld), 1e-4));
+    float pxPerMeter = rcp(dxLen);
     float worldRadius = 1.45;
-    float screenRadius = clamp(worldRadius * pxPerMeter, 8.0 * resScale, 96.0 * resScale);
+    float screenRadius = clamp(worldRadius * pxPerMeter, 8.0 * resScale, 88.0 * resScale);
     float invRadiusSq = 1.0 / (worldRadius * worldRadius);
 
     float noise = interleavedGradientNoise(float2(p));
     float stepJitter = frac(noise * 7.31 + 0.37);
 
-    const int sliceCount = 4;
-    const int stepsPerSide = 6;
+    // Distance-adaptive horizon sampling: full 4x5 close-up fidelity, 3x4 at mid/far distances (~35% faster).
+    int sliceCount = screenRadius > (26.0 * resScale) ? 4 : 3;
+    int stepsPerSide = screenRadius > (26.0 * resScale) ? 5 : 4;
 
     float visibilitySum = 0.0;
     float3 bentNormalSum = float3(0, 0, 0);
 
-    [unroll] for (int slice = 0; slice < sliceCount; ++slice)
+    [loop] for (int slice = 0; slice < sliceCount; ++slice)
     {
         float phi = (pi / float(sliceCount)) * (float(slice) + noise);
         float2 omega = float2(cos(phi), sin(phi));
@@ -188,7 +190,7 @@ void gtaoCompute(uint3 id : SV_DispatchThreadID)
         [unroll] for (int side = 0; side < 2; ++side)
         {
             float dirSign = side == 0 ? -1.0 : 1.0;
-            [unroll] for (int stepIdx = 0; stepIdx < stepsPerSide; ++stepIdx)
+            [loop] for (int stepIdx = 0; stepIdx < stepsPerSide; ++stepIdx)
             {
                 float fracStep = (float(stepIdx) + 0.35 + 0.65 * stepJitter) / float(stepsPerSide);
                 // Quadratic distribution concentrates samples near contact surfaces.

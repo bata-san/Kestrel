@@ -149,22 +149,22 @@ float sunVisibility(uint cascade, float3 world, float3 geometricNormal, float2 p
     float2 uv = clip.xy * 0.5 + 0.5;
     if (any(uv < 0) || any(uv >= 1) || clip.z < 0 || clip.z > 1) return 1;
 
-    // 16-tap rotated Vogel-disk soft PCF (softens polygonal shadow edges into physical penumbra).
+    // 8-tap rotated Vogel-disk soft PCF (converges cleanly with TAA at half the texture fetch cost).
     float sizeF = float(frame->shadow_size);
     int maxTexel = int(frame->shadow_size) - 1;
     float radiusTexels = lerp(1.85, 1.15, saturate(float(cascade) * 0.35));
     float rotAngle = ignPbr(pixelPos) * 2.0 * pi;
     float visible = 0.0;
     uint slot = NonUniformResourceIndex(push.shadows[cascade]);
-    [unroll] for (int i = 0; i < 16; ++i)
+    [unroll] for (int i = 0; i < 8; ++i)
     {
-        float r = sqrt((float(i) + 0.5) / 16.0) * radiusTexels;
+        float r = sqrt((float(i) + 0.5) / 8.0) * radiusTexels;
         float theta = float(i) * 2.39996323 + rotAngle;
         int2 p = clamp(int2(floor(uv * sizeF + float2(cos(theta), sin(theta)) * r)), int2(0, 0), int2(maxTexel, maxTexel));
         float depth = sampledImages[slot].Load(int3(p, 0)).x;
         visible += float(clip.z + 0.000035 >= depth);
     }
-    return visible * (1.0 / 16.0);
+    return visible * 0.125;
 }
 
 // Fast 1-tap shadow lookup for volumetric sun-shaft raymarching.
@@ -208,7 +208,7 @@ float3 applyLocalAtmosphere(LightingFrame* frame, float4* env, float2 pixel, flo
     float3 rayDir = delta / totalDist;
     float marchDist = min(totalDist, 48.0) - startDist;
 
-    const int steps = 12;
+    const int steps = 8;
     float dt = marchDist / float(steps);
     float jitter = ignPbr(pixel + float2(17.0, 31.0));
 
@@ -366,7 +366,8 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
     float4* environment = frame->environment;
     uint cascade = cascadeFor(frame, input.world);
     float visibility = 1;
-    if (frame->sun.y > 0)
+    // Early-out shadow map fetches on surfaces facing away from the sun (preserving small margin for cloth wrap).
+    if (frame->sun.y > 0 && (dot(geometricNormal, frame->sun) > -0.15 || push.debug_view == 9))
     {
         visibility = sunVisibility(cascade, input.world, geometricNormal, input.clip.xy);
         // Smooth cascade transition blend (inspired by nagakagachi/sample_project df_light_pass_ps).

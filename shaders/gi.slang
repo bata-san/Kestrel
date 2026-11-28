@@ -347,23 +347,23 @@ void traceDiffuseCone(float3 originCell, float3 dir, float4* env, out float3 out
         }
     }
 
-    // 2) Mid & far-field trilinear mip1 cone steps (distances 6.5 .. 46 voxels, covering full courtyard).
-    if (occ < 0.95)
+    // 2) Mid & far-field trilinear mip1 cone steps (8 geometric steps covering 6.5 .. 46 voxels, early exit at 0.90).
+    if (occ < 0.90)
     {
         float dist = 6.5;
-        [unroll] for (int j = 0; j < 11; ++j)
+        [unroll] for (int j = 0; j < 8; ++j)
         {
             float3 pos = originCell + dir * dist;
             if (!inGrid(pos)) break;
             float4 v = sampleVoxelTrilinear1(pos);
-            float a = saturate(v.w * 1.35);
+            float a = saturate(v.w * 1.45);
             if (a > 0.001)
             {
                 rad += (1.0 - occ) * v.rgb * hdrUnit * a;
                 occ += (1.0 - occ) * a;
-                if (occ > 0.95) break;
+                if (occ > 0.90) break;
             }
-            dist += 2.2 + float(j) * 0.25;
+            dist += 2.6 + float(j) * 0.65;
         }
     }
 

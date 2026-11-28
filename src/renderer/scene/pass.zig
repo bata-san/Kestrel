@@ -33,11 +33,48 @@ const Texture = struct {
     }
 };
 
+const ShadowCache = struct {
+    textures: [shadows.count]rhi.Texture = @splat(.none),
+    views: [shadows.count]rhi.TextureView = @splat(.none),
+    matrices: [shadows.count][16]f32 = @splat(@splat(0)),
+    valid: [shadows.count]bool = @splat(false),
+    sun_up: [shadows.count]bool = @splat(false),
+
+    fn init() !ShadowCache {
+        var self: ShadowCache = .{};
+        errdefer self.retire();
+        const names = [_][:0]const u8{ "Sun shadow 1", "Sun shadow 2", "Sun shadow 3", "Sun shadow 4" };
+        for (names, 0..) |name, i| {
+            self.textures[i] = try rhi.createTexture(.{
+                .width = shadows.size,
+                .height = shadows.size,
+                .format = .d32_float,
+                .usage = .{ .depth_stencil_attachment = true, .sampled = true },
+                .name = name.ptr,
+            });
+            self.views[i] = try rhi.createTextureView(.{
+                .texture = self.textures[i],
+                .range = .{ .aspect = .{ .depth = true } },
+                .name = name.ptr,
+            });
+        }
+        return self;
+    }
+
+    fn retire(self: ShadowCache) void {
+        for (0..shadows.count) |i| {
+            if (self.views[i].bits != 0) rhi.destroyTextureView(self.views[i]) catch {};
+            if (self.textures[i].bits != 0) rhi.destroyTexture(self.textures[i]) catch {};
+        }
+    }
+};
+
 pub const Pass = struct {
     pipelines: pipelines.Handles,
     atmosphere_state: *atmosphere.State,
     gi_state: *gi.State,
     upscaler_state: *upscaler.State,
+    shadow_cache: *ShadowCache,
     adapted: rhi.Buffer = .none,
     textures: []Texture,
     scene: rhi.Buffer = .none,
@@ -65,10 +102,13 @@ pub const Pass = struct {
         gi_state.* = try gi.State.init(source.bounds);
         const upscaler_state = try persistent.create(upscaler.State);
         upscaler_state.* = upscaler.State.init(view.upscaler);
+        const shadow_cache = try persistent.create(ShadowCache);
+        shadow_cache.* = try ShadowCache.init();
         var self: Pass = .{
             .atmosphere_state = atmosphere_state,
             .gi_state = gi_state,
             .upscaler_state = upscaler_state,
+            .shadow_cache = shadow_cache,
             .pipelines = handles,
             .view = view,
             .textures = textures,
@@ -157,6 +197,7 @@ pub const Pass = struct {
     }
 
     pub fn retire(self: Pass) void {
+        self.shadow_cache.retire();
         self.upscaler_state.retire();
         self.gi_state.retire();
         self.atmosphere_state.retire();
@@ -261,13 +302,17 @@ pub const Pass = struct {
         const shadow_names = [_][:0]const u8{ "Sun shadow 1", "Sun shadow 2", "Sun shadow 3", "Sun shadow 4" };
         var shadow_maps: [shadows.count]rg.Ref(.fragment_sampled) = undefined;
         for (shadow_names, &shadow_maps, 0..) |name, *sampled, cascade| {
-            const map = try builder.create(.{ .image = .{
+            const initial: rg.State = if (self.shadow_cache.valid[cascade]) .after(.fragment_sampled) else .{};
+            const map = try builder.import(.{ .image = .{
                 .width = shadows.size,
                 .height = shadows.size,
                 .format = .d32_float,
                 .usage = .{ .depth_stencil_attachment = true, .sampled = true },
                 .name = name.ptr,
-            } });
+            } }, .{ .image = .{
+                .texture = self.shadow_cache.textures[cascade],
+                .view = self.shadow_cache.views[cascade],
+            } }, initial);
             try builder.addPass(name, DepthBindings{
                 .scene = scene.bind(.graphics_storage_read),
                 .indices = indices.bind(.vertex_index_storage_read),
@@ -377,17 +422,29 @@ pub const Pass = struct {
     }
 
     fn recordShadow(ctx: rg.Context(DepthBindings), draw: ShadowFrame) anyerror!void {
-        const sun = atmosphere.sunDirection(draw.frame.pass.view);
+        const view = draw.frame.pass.view;
+        const sun = atmosphere.sunDirection(view);
+        const want_up = sun.y > 0;
+        const cache = draw.frame.pass.shadow_cache;
+        const c = draw.cascade;
+        const split = if (want_up) shadows.cascades(view.camera, draw.frame.aspect(), sun, view.shadow_distance) else undefined;
+
+        // Skip redundant shadow map rasterization when the sub-texel-snapped cascade matrix is unchanged.
+        if (cache.valid[c] and cache.sun_up[c] == want_up and (!want_up or std.mem.eql(f32, &cache.matrices[c], &split[c].matrix.m))) {
+            return;
+        }
+
         const extent: rhi.Extent2D = .{ .width = shadows.size, .height = shadows.size };
         try rhi.beginRenderingWithDepth(ctx.cmd, extent, null, .{ .view = ctx.image(.depth, 0).view, .store = true });
-        if (sun.y > 0) {
-            const view = draw.frame.pass.view;
-            const split = shadows.cascades(view.camera, draw.frame.aspect(), sun, view.shadow_distance);
+        if (want_up) {
             var push = try makePush(draw.frame, ctx.buffer(.scene, 0));
-            push.vp = .from(split[draw.cascade].matrix.m);
+            push.vp = .from(split[c].matrix.m);
             try drawGeometry(ctx.cmd, .{ .pass = draw.frame.pass, .extent = extent }, ctx.buffer(.indices, 0), push, draw.frame.pass.pipelines.get("pbr_depth"), false);
+            cache.matrices[c] = split[c].matrix.m;
         }
         try rhi.endRendering(ctx.cmd);
+        cache.sun_up[c] = want_up;
+        cache.valid[c] = true;
     }
 
     fn recordColor(ctx: rg.Context(ColorBindings), draw: ColorFrame) anyerror!void {
