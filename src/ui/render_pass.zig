@@ -3,6 +3,15 @@ const rhi = @import("rhi");
 const rg = @import("rendergraph");
 const gpu = @import("renderer").gpu_types;
 
+pub const UploadBindings = struct {
+    instances: rg.Ref(.transfer_dst),
+};
+
+pub const UploadArgs = struct {
+    bytes_ptr: [*]const u8,
+    bytes_len: usize,
+};
+
 pub const BlurBindings = struct {
     source: rg.Ref(.compute_sampled),
     destination: rg.Ref(.compute_storage_write),
@@ -33,14 +42,16 @@ pub const UiPassArgs = struct {
     sdf_pipeline: rhi.Pipeline,
     vector_pipeline: rhi.Pipeline = .none,
     viewport: rhi.Extent2D,
+    instance_bytes: []const u8 = &.{},
     instance_count: u32,
     sampler_index: u32,
     vector_index_count: u32 = 0,
 };
 
-/// 2-pass Apple Vibrancy UI pipeline:
-///   1) `UI backdrop blur`: downsamples & blurs tone-mapped scene into half-res frosted backdrop
-///   2) `UI composite`: renders 2D SDF glass panels + TrueType text + NanoSVG/earcut vector meshes
+/// 3-pass zero-allocation live Studio UI RenderGraph pipeline:
+///   1) `UI upload`: streams live per-frame SDF/glyph instances via `rhi.updateBuffer` (64 KB chunks)
+///   2) `UI backdrop blur`: downsamples & blurs tone-mapped scene into half-res frosted backdrop
+///   3) `UI composite`: renders Studio chrome + TrueType text + NanoSVG/earcut vectors over `output`
 pub fn addUiPassWithBlur(
     builder: *rg.Builder,
     output: rg.Resource,
@@ -50,6 +61,15 @@ pub fn addUiPassWithBlur(
     args: UiPassArgs,
 ) !void {
     if (args.instance_count == 0 and args.vector_index_count == 0) return;
+
+    if (args.instance_bytes.len > 0) {
+        try builder.addPass("UI upload", UploadBindings{
+            .instances = instance_buffer.bind(.transfer_dst),
+        }, UploadArgs{
+            .bytes_ptr = args.instance_bytes.ptr,
+            .bytes_len = args.instance_bytes.len,
+        }, recordUpload);
+    }
 
     const half_w = @max(args.viewport.width / 2, 1);
     const half_h = @max(args.viewport.height / 2, 1);
@@ -84,6 +104,17 @@ pub fn addUiPassWithBlur(
             .backdrop = backdrop.bind(.fragment_sampled),
             .color = output.bind(.color_load),
         }, args, recordUi);
+    }
+}
+
+fn recordUpload(ctx: rg.Context(UploadBindings), args: UploadArgs) anyerror!void {
+    const dst = ctx.buffer(.instances, 0);
+    const bytes = args.bytes_ptr[0..args.bytes_len];
+    var off: usize = 0;
+    while (off < bytes.len) {
+        const chunk = @min(bytes.len - off, 65536);
+        try rhi.updateBuffer(ctx.cmd, dst, @intCast(off), bytes[off .. off + chunk]);
+        off += chunk;
     }
 }
 
