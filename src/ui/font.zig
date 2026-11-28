@@ -45,8 +45,7 @@ pub const FontAtlas = struct {
             const size = file.size() catch continue;
             if (size == 0 or size > 32 * 1024 * 1024) continue;
             const ttf_bytes = scratch.allocSlice(u8, size) catch continue;
-            const n = file.readAll(ttf_bytes) catch continue;
-            if (n == 0) continue;
+            file.readAll(ttf_bytes) catch continue;
 
             const rc = stbtt.stbtt_BakeFontBitmap(
                 ttf_bytes.ptr,
