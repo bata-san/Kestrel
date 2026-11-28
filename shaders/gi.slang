@@ -442,7 +442,7 @@ void giTrace(uint3 id : SV_DispatchThreadID)
     giOutput[push.destination_image][int2(id.xy)] = float4(min(finalIrr / hdrUnit, 65000.0), finalSkyVis);
 }
 
-// Depth-aware bilateral upsample & spatial denoise (half-res -> full-res).
+// Strict 3x3 Plane-to-Plane Distance + Normal Edge-Stopping bilateral upsample (half-res -> full-res).
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void giUpsample(uint3 id : SV_DispatchThreadID)
@@ -453,6 +453,7 @@ void giUpsample(uint3 id : SV_DispatchThreadID)
     int2 p = int2(id.xy);
     int2 maxFull = int2(fullSize) - 1;
     int2 maxHalf = int2(push.half_size.width, push.half_size.height) - 1;
+    float2 invFull = 1.0 / float2(fullSize);
 
     float centerDepth = sampledImages[push.depth_image].Load(int3(p, 0)).x;
     if (centerDepth <= 1e-6)
@@ -461,25 +462,36 @@ void giUpsample(uint3 id : SV_DispatchThreadID)
         return;
     }
 
+    LightingFrame* frame = push.frame;
+    float3 centerWorld = reconstructWorldHalf(p, invFull, centerDepth);
+    float3 viewVec = frame->eye - centerWorld;
+    float viewDist = max(length(viewVec), 1e-4);
+    float3 V = frame->orthographic != 0 ? -frame->view_direction : (viewVec / viewDist);
+    float3 centerN = reconstructNormalHalf(p, maxFull, invFull, centerDepth, centerWorld, V);
+
     int2 baseHalf = p / 2;
-    float depthEps = max(centerDepth * 0.05, 1e-5);
+    float planeEps = max(viewDist * 0.022, 0.03);
 
     float4 acc = float4(0, 0, 0, 0);
     float wSum = 0.0;
 
-    [unroll] for (int dy = -2; dy <= 2; ++dy)
+    [unroll] for (int dy = -1; dy <= 1; ++dy)
     {
-        [unroll] for (int dx = -2; dx <= 2; ++dx)
+        [unroll] for (int dx = -1; dx <= 1; ++dx)
         {
             int2 hp = clamp(baseHalf + int2(dx, dy), int2(0, 0), maxHalf);
             int2 fp = min(hp * 2, maxFull);
             float sd = sampledImages[push.depth_image].Load(int3(fp, 0)).x;
             if (sd <= 1e-6) continue;
 
-            float dDiff = abs(sd - centerDepth) / depthEps;
-            float spatialW = exp(-0.28 * float(dx * dx + dy * dy));
-            float depthW = exp(-dDiff * dDiff);
-            float w = spatialW * depthW;
+            float3 sampleWorld = reconstructWorldHalf(fp, invFull, sd);
+            float3 sampleN = reconstructNormalHalf(fp, maxFull, invFull, sd, sampleWorld, V);
+
+            float planeDist = abs(dot(sampleWorld - centerWorld, centerN));
+            float wPlane = exp(-(planeDist / planeEps) * (planeDist / planeEps));
+            float wNormal = pow(saturate(dot(centerN, sampleN)), 12.0);
+            float wSpatial = exp(-0.40 * float(dx * dx + dy * dy));
+            float w = wSpatial * wPlane * wNormal;
 
             float4 sv = sampledImages[push.source_image].Load(int3(hp, 0));
             acc += sv * w;

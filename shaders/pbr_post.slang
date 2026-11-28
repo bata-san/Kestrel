@@ -94,9 +94,9 @@ float3 agxPunchy(float3 color)
     float3 curve = (((((15.5 * x - 40.14) * x + 31.96) * x - 6.868) * x + 0.4298) * x + 0.1191) * x - 0.00232;
     float3 val = saturate(mul(outset, curve));
     // Chiaroscuro cinematic AgX Punchy: deep anchored blacks, rich velvet chroma, smooth highlight rolloff.
-    val = pow(max(val, 1e-6), 1.20);
+    val = pow(max(val, 1e-6), 1.25);
     float luma = dot(val, float3(0.2126, 0.7152, 0.0722));
-    val = saturate(luma + 1.10 * (val - luma));
+    val = saturate(luma + 1.08 * (val - luma));
     return pow(val, 2.2);
 }
 
@@ -113,7 +113,7 @@ float3 tonyMcMapface(float3 stimulus)
     const float a = 1.0;
     const float d = 0.977;
     const float midIn = 0.18;
-    const float midOut = 0.267;
+    const float midOut = 0.18;
     float peakTone = (peak * (a * peak + midOut)) / (peak * (d * peak + 1.0) + midIn * (1.0 - midOut));
     peakTone = saturate(peakTone);
 

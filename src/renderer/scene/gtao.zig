@@ -14,6 +14,7 @@ const GtaoBindings = struct {
 const FilterBindings = struct {
     depth: rg.Ref(.compute_sampled),
     source: rg.Ref(.compute_sampled),
+    lighting: rg.Ref(.compute_storage_read),
     output: rg.Ref(.compute_storage_write),
 };
 
@@ -61,6 +62,7 @@ pub fn add(
     try builder.addPass("GTAO spatial filter", FilterBindings{
         .depth = depth.bind(.compute_sampled),
         .source = raw.bind(.compute_sampled),
+        .lighting = lighting.bind(.compute_storage_read),
         .output = filtered.bind(.compute_storage_write),
     }, DispatchState{
         .pipeline = handles.get("pbr_gtao_filter"),
@@ -88,7 +90,7 @@ fn recordGtao(ctx: rg.Context(GtaoBindings), state: DispatchState) anyerror!void
 fn recordFilter(ctx: rg.Context(FilterBindings), state: DispatchState) anyerror!void {
     const push: gpu.GtaoPush = .{
         .vp = state.vp,
-        .frame = .{ .value = 0 },
+        .frame = .{ .value = try rhi.bufferDeviceAddress(ctx.buffer(.lighting, 0)) },
         .depth_image = ctx.image(.depth, 0).sampled.?,
         .source_image = ctx.image(.source, 0).sampled.?,
         .destination_image = ctx.image(.output, 0).storage.?,

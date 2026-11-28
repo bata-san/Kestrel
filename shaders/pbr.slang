@@ -152,7 +152,7 @@ float sunVisibility(uint cascade, float3 world, float3 geometricNormal, float2 p
     // 16-tap rotated Vogel-disk soft PCF (softens polygonal shadow edges into physical penumbra).
     float sizeF = float(frame->shadow_size);
     int maxTexel = int(frame->shadow_size) - 1;
-    float radiusTexels = lerp(3.4, 2.0, saturate(float(cascade) * 0.35));
+    float radiusTexels = lerp(1.85, 1.15, saturate(float(cascade) * 0.35));
     float rotAngle = ignPbr(pixelPos) * 2.0 * pi;
     float visible = 0.0;
     uint slot = NonUniformResourceIndex(push.shadows[cascade]);
@@ -226,10 +226,10 @@ float3 applyLocalAtmosphere(LightingFrame* frame, float4* env, float2 pixel, flo
         float3 pos = frame->eye + rayDir * t;
         // Clear architectural air: near-zero ambient fog lift keeps blacks deep while sunlit shafts glow.
         float heightFade = exp(-max(pos.y - 0.5, 0.0) * 0.10);
-        float sigmaT = 0.0014 * heightFade;
+        float sigmaT = 0.0011 * heightFade;
         float sunVis = (frame->sun.y > 0.01) ? sunVisibilityVolumetric(frame, pos) : 0.0;
 
-        float3 scatter = sigmaT * (sunLight * (sunVis * phase * 0.42) + skyAmbient * 0.008);
+        float3 scatter = sigmaT * (sunLight * (sunVis * phase * 0.38));
         float stepT = exp(-sigmaT * dt);
         inScatter += transmittance * scatter * ((1.0 - stepT) / max(sigmaT, 1e-5));
         transmittance *= stepT;
@@ -312,7 +312,7 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
         float3 map = mapSample(surface.normal_map, input.uv).xyz * 2 - 1;
         if (surface.normal_map.reconstruct_z != 0)
             map.z = sqrt(saturate(1 - dot(map.xy, map.xy)));
-        map.xy *= surface.normal_scale;
+        map.xy *= surface.normal_scale * 1.15;
         float3 t = normalize(input.tangent.xyz);
         float3 b = cross(n, t) * (input.tangent.w < 0 ? -1 : 1);
         n = normalize(t * map.x + b * map.y + n * map.z);
@@ -398,7 +398,7 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
         contactShadow = saturate(gtaoData.w);
         float3 worldBent = octDecodeGtao(gtaoData.xy);
         // Blend shading normal toward bent normal proportional to occlusion so fine normal-map detail stays sharp.
-        bentN = normalize(lerp(n, worldBent, saturate(1.0 - gtaoVis) * 0.75));
+        bentN = normalize(lerp(n, worldBent, saturate(1.0 - gtaoVis) * 0.30));
     }
 
     float combinedAo = ao * gtaoVis;
@@ -423,19 +423,21 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
 
     // Chiaroscuro balance: restrain ambient GI floor (0.65x) & boost direct sunlight (1.55x)
     // so shadowed colonnades anchor deeply in rich dark tones against golden sunlit bands.
-    float3 giIrr = indirectIrr * 0.65;
+    // Modulate GI by fine normal-map alignment so stone carvings & cloth weave catch indirect light crisply.
+    float normalRelief = 0.55 + 0.45 * saturate(dot(n, bentN));
+    float3 giIrr = indirectIrr * (0.50 * normalRelief);
     float3 ambientDiffuse = giIrr * kD;
     float3 specDir = normalize(lerp(reflect(-v, n), bentN, rough * (1.0 - gtaoVis) * 0.5));
     float3 skySpec = sampleSpecular(environment, specDir, rough) * hdrUnit;
     // Replace occluded sky reflection with local bounced GI radiance so shaded metals & stone reflect warm bounce.
-    float3 indirectSpecRadiance = lerp(giIrr * lerp(0.55, 1.0, rough), skySpec * 0.85, skyVis);
+    float3 indirectSpecRadiance = lerp(giIrr * lerp(0.55, 1.0, rough), skySpec * 0.72, skyVis);
     float3 ambientSpecular = indirectSpecRadiance * fssEss + giIrr * fmsEms;
     float specOcclusion = saturate(pow(nv + combinedAo, exp2(-16 * rough - 1)) - 1 + combinedAo);
     float3 result = emission + diffuseAo * ambientDiffuse + specOcclusion * ambientSpecular;
 
     // Identify soft cloth/fabric surfaces (rough non-metallic vertical/draped geometry) for wrap + SSS + sheen.
     float clothMask = saturate((rough - 0.62) / 0.30) * (1.0 - metal) * (1.0 - floorMask);
-    result += directBrdf(environment[9].rgb * (1.55 * visibility * contactShadow), frame->sun, n, v, nv, rough, a2, f0, diffuse, compensation, clothMask);
+    result += directBrdf(environment[9].rgb * (1.95 * visibility * contactShadow), frame->sun, n, v, nv, rough, a2, f0, diffuse, compensation, clothMask);
     for (uint i = 0; i < push.streams->light_count; ++i)
     {
         float3 l;
