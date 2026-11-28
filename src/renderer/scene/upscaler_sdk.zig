@@ -1,0 +1,88 @@
+const std = @import("std");
+const builtin = @import("builtin");
+const data = @import("data.zig");
+
+/// Runtime backend selected for an upscaling / anti-aliasing request.
+/// Proprietary vendor runtimes (NVIDIA Streamline/DLSS/DLAA, Intel XeSS, AMD FidelityFX DLL)
+/// are loaded dynamically when placed alongside the executable or in the library search path,
+/// keeping Kestrel's OSS build free of closed-source binary redistribution (see docs/research/licenses.md).
+pub const ActiveBackend = enum {
+    off,
+    native_fxaa,
+    builtin_tsr_rcas,
+    amd_fsr_sdk,
+    nvidia_dlss_sdk,
+    intel_xess_sdk,
+};
+
+pub const Probe = struct {
+    requested: data.Upscaler = .fxaa,
+    active: ActiveBackend = .native_fxaa,
+    dll_loaded: bool = false,
+    lib: ?std.DynLib = null,
+
+    pub fn init(requested: data.Upscaler) Probe {
+        var self: Probe = .{ .requested = requested };
+        switch (requested) {
+            .off => self.active = .off,
+            .fxaa => self.active = .native_fxaa,
+            .fsr => {
+                if (tryOpenAny(&fsr_libs)) |lib| {
+                    self.lib = lib;
+                    self.dll_loaded = true;
+                    self.active = .amd_fsr_sdk;
+                } else {
+                    self.active = .builtin_tsr_rcas;
+                }
+            },
+            .dlaa, .dlss => {
+                if (tryOpenAny(&dlss_libs)) |lib| {
+                    self.lib = lib;
+                    self.dll_loaded = true;
+                    self.active = .nvidia_dlss_sdk;
+                } else {
+                    self.active = .builtin_tsr_rcas;
+                }
+            },
+            .xess => {
+                if (tryOpenAny(&xess_libs)) |lib| {
+                    self.lib = lib;
+                    self.dll_loaded = true;
+                    self.active = .intel_xess_sdk;
+                } else {
+                    self.active = .builtin_tsr_rcas;
+                }
+            },
+        }
+        return self;
+    }
+
+    pub fn deinit(self: *Probe) void {
+        if (self.lib) |*lib| {
+            lib.close();
+            self.lib = null;
+        }
+    }
+};
+
+const fsr_libs = if (builtin.os.tag == .windows)
+    [_][]const u8{ "ffx_fsr3upscaler_x64.dll", "amd_fidelityfx_vk.dll" }
+else
+    [_][]const u8{ "libffx_fsr3upscaler_x64.so", "libamd_fidelityfx_vk.so" };
+
+const dlss_libs = if (builtin.os.tag == .windows)
+    [_][]const u8{ "sl.interposer.dll", "nvngx_dlss.dll" }
+else
+    [_][]const u8{ "libnvidia-ngx-dlss.so", "libsl.interposer.so" };
+
+const xess_libs = if (builtin.os.tag == .windows)
+    [_][]const u8{"libxess.dll"}
+else
+    [_][]const u8{"libxess.so"};
+
+fn tryOpenAny(names: []const []const u8) ?std.DynLib {
+    for (names) |name| {
+        if (std.DynLib.open(name)) |lib| return lib else |_| {}
+    }
+    return null;
+}

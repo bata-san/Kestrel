@@ -76,9 +76,13 @@ pub const Scene = union(SceneKind) {
             try builder.addPass("Triangle", TriangleBindings{ .color = output.bind(.color_output) }, TriangleDraw{ .pipeline = self.triangle, .extent = extent }, recordTriangle);
             return;
         }
+        const depth_extent = switch (self.*) {
+            .spheres, .model => |*pbr| pbr.renderExtent(extent),
+            else => extent,
+        };
         const depth = try builder.create(.{ .image = .{
-            .width = extent.width,
-            .height = extent.height,
+            .width = depth_extent.width,
+            .height = depth_extent.height,
             .format = .d32_float,
             .usage = .{ .depth_stencil_attachment = true, .sampled = true },
             .name = "Reversed-Z depth",

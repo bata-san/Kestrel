@@ -79,6 +79,53 @@ float3 agx(float3 color)
     return pow(saturate(mul(outset, curve)), 2.2);
 }
 
+float3 agxPunchy(float3 color)
+{
+    // Troy Sobotka's AgX Punchy look (ASC CDL power/saturation grade before display encoding).
+    const float3x3 inset = float3x3(
+        0.842479, 0.0784336, 0.0792237,
+        0.0423282, 0.878468, 0.0791661,
+        0.0423757, 0.0784336, 0.879142);
+    const float3x3 outset = float3x3(
+         1.196879, -0.0980209, -0.0990297,
+        -0.0528969, 1.151903, -0.0980435,
+        -0.0529716, -0.0980435, 1.151074);
+    float3 x = saturate((log2(max(mul(inset, color), 1e-8)) + 12.47393) / 16.5);
+    float3 curve = (((((15.5 * x - 40.14) * x + 31.96) * x - 6.868) * x + 0.4298) * x + 0.1191) * x - 0.00232;
+    float3 val = saturate(mul(outset, curve));
+    // Punchy look: power 1.35 + saturation 1.35 in log/display domain.
+    float luma = dot(val, float3(0.2126, 0.7152, 0.0722));
+    val = pow(max(val, 1e-6), 1.35);
+    val = saturate(luma + 1.35 * (val - luma));
+    return pow(val, 2.2);
+}
+
+// Tony McMapface-inspired hue-preserving PBR display transform (Tomasz Stachowiak):
+// preserves exact hue across high-intensity highlights while rolling saturation smoothly to white.
+float3 tonyMcMapface(float3 stimulus)
+{
+    float3 c = max(stimulus, 0.0);
+    // Compress unbounded HDR stimulus into [0, 1) via rational Reinhard-like domain warp.
+    float peak = max(c.r, max(c.g, c.b));
+    if (peak <= 1e-6) return float3(0, 0, 0);
+
+    // Hue-preserving shoulder curve (linear toe up to mid-grey, smooth shoulder to 1.0).
+    const float a = 1.0;
+    const float d = 0.977;
+    const float midIn = 0.18;
+    const float midOut = 0.267;
+    float peakTone = (peak * (a * peak + midOut)) / (peak * (d * peak + 1.0) + midIn * (1.0 - midOut));
+    peakTone = saturate(peakTone);
+
+    // Scale RGB uniformly by peak ratio to preserve hue, then apply smooth highlight desaturation
+    // (crosstalk-free path to white matching Tony McMapface's 3D LUT behavior).
+    float3 huePreserved = c * (peakTone / peak);
+    float luma = dot(huePreserved, float3(0.2126, 0.7152, 0.0722));
+    float desat = saturate((peakTone - 0.62) / 0.38);
+    desat = desat * desat * (3.0 - 2.0 * desat);
+    return saturate(lerp(huePreserved, float3(peakTone), desat * 0.65));
+}
+
 float3 aces(float3 x)
 {
     // Krzysztof Narkowicz's ACES filmic curve fit (CC0).
@@ -105,8 +152,15 @@ float perceptualLuma(float3 hdr, float expScale)
 
 float3 tonemapHdr(float3 hdr, float3 bloom, float expScale)
 {
-    float3 c = lerp(hdr, bloom, 0.045) * expScale;
-    return tone.aces != 0 ? aces(c) : agx(c);
+    // Physically-based energy-conserving bloom blend (SIGGRAPH 2014).
+    float3 c = lerp(hdr, bloom, 0.04) * expScale;
+    switch (tone.tone_map)
+    {
+        case 1: return agxPunchy(c);
+        case 2: return tonyMcMapface(c);
+        case 3: return aces(c);
+        default: return agx(c);
+    }
 }
 
 float3 loadHdrClamped(int2 p, int2 maxCoord)
@@ -229,7 +283,7 @@ float4 toneFragment(float4 pixel : SV_Position) : SV_Target
         float3 blurred = sampledImages[tone.bloom].SampleLevel(globalSamplers[2], uv, 0).rgb;
         float ev = tone.automatic != 0 ? (*tone.adapted).x : tone.ev100;
         float expScale = hdrUnit * exp2(-ev + tone.compensation) / 1.2;
-        if (tone.debug_view == 0)
+        if (tone.debug_view == 0 && tone.apply_fxaa != 0)
             color = applyNativeFxaa(p, maxCoord, color, blurred, expScale);
         else
             color = tonemapHdr(color, blurred, expScale);

@@ -34,6 +34,8 @@
         .{ .name = "pbr_gi_mip", .compute = "gi_mip_compute", .push = .gi, .bindless = true },
         .{ .name = "pbr_gi_trace", .compute = "gi_trace_compute", .push = .gi, .bindless = true },
         .{ .name = "pbr_gi_upsample", .compute = "gi_upsample_compute", .push = .gi, .bindless = true },
+        .{ .name = "pbr_upscale_temporal", .compute = "upscale_temporal_compute", .push = .upscale, .bindless = true },
+        .{ .name = "pbr_upscale_rcas", .compute = "upscale_rcas_compute", .push = .upscale, .bindless = true },
     },
     .shaders = .{
         .{ .name = "vertex", .file = "triangle.slang", .entry = "vertexMain", .stage = .vertex },
@@ -72,5 +74,7 @@
         .{ .name = "gi_mip_compute", .file = "gi.slang", .entry = "giBuildMip", .stage = .compute, .gpu_types = true, .textures = true },
         .{ .name = "gi_trace_compute", .file = "gi.slang", .entry = "giTrace", .stage = .compute, .gpu_types = true, .textures = true },
         .{ .name = "gi_upsample_compute", .file = "gi.slang", .entry = "giUpsample", .stage = .compute, .gpu_types = true, .textures = true },
+        .{ .name = "upscale_temporal_compute", .file = "upscale.slang", .entry = "upscaleTemporal", .stage = .compute, .gpu_types = true, .textures = true },
+        .{ .name = "upscale_rcas_compute", .file = "upscale.slang", .entry = "upscaleRcas", .stage = .compute, .gpu_types = true, .textures = true },
     },
 }
