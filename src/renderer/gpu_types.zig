@@ -100,7 +100,7 @@ pub const ScenePush = extern struct {
     debug_view: u32 = 0,
     vertex_base: u32 = 0,
     gtao_image: u32 = 0xffffffff,
-    gtao_pad: u32 = 0,
+    gi_image: u32 = 0xffffffff,
 };
 pub const LightingFrame = extern struct {
     environment: Address([4]f32),
@@ -144,6 +144,28 @@ pub const GtaoPush = extern struct {
     padding: u32 = 0,
     size: Extent,
 };
+pub const GiPush = extern struct {
+    streams: Address(SceneStreams),
+    indices: Address(u32),
+    frame: Address(LightingFrame),
+    albedo_accum: Address(u32),
+    voxel_mip0: Address([4]f32),
+    voxel_mip1: Address([4]f32),
+    grid_origin: [3]f32,
+    voxel_size: f32,
+    first_index: u32 = 0,
+    tri_count: u32 = 0,
+    vertex_base: u32 = 0,
+    instance_id: u32 = 0,
+    material_id: u32 = 0,
+    depth_image: u32 = 0,
+    gtao_image: u32 = 0,
+    source_image: u32 = 0,
+    destination_image: u32 = 0,
+    padding: u32 = 0,
+    full_size: Extent,
+    half_size: Extent,
+};
 pub const ExposurePush = extern struct {
     histogram: Address(u32),
     adapted: Address([2]f32) = .{ .value = 0 },
@@ -172,6 +194,7 @@ pub const types = .{
     Punctual,     DebugVertex, SceneStreams, ScenePush, DfgPush,  TonePush, LightingFrame, AerialSample, AtmospherePush,
     ExposurePush,
     GtaoPush,
+    GiPush,
 };
 
 pub fn name(comptime T: type) []const u8 {

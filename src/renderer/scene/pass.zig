@@ -8,6 +8,7 @@ const atmosphere = @import("atmosphere.zig");
 const exposure = @import("exposure.zig");
 const shadows = @import("shadows.zig");
 const gtao = @import("gtao.zig");
+const gi = @import("gi.zig");
 const Post = @import("../graph10.zig").Post;
 const Arena = @import("core").memory.Arena;
 
@@ -34,6 +35,7 @@ const Texture = struct {
 pub const Pass = struct {
     pipelines: pipelines.Handles,
     atmosphere_state: *atmosphere.State,
+    gi_state: *gi.State,
     adapted: rhi.Buffer = .none,
     textures: []Texture,
     scene: rhi.Buffer = .none,
@@ -57,8 +59,11 @@ pub const Pass = struct {
         @memcpy(transparent, source.transparent);
         const atmosphere_state = try persistent.create(atmosphere.State);
         atmosphere_state.* = try .init();
+        const gi_state = try persistent.create(gi.State);
+        gi_state.* = try gi.State.init(source.bounds);
         var self: Pass = .{
             .atmosphere_state = atmosphere_state,
+            .gi_state = gi_state,
             .pipelines = handles,
             .view = view,
             .textures = textures,
@@ -114,6 +119,7 @@ pub const Pass = struct {
         self.index_desc = .{
             .size = @max(4, source.indices.len * @sizeOf(u32)),
             .usage = .{ .transfer_dst = true, .storage = true, .index = true },
+            .device_address = true,
             .name = "Scene indices",
         };
         self.scene = try rhi.createBuffer(self.scene_desc);
@@ -146,6 +152,7 @@ pub const Pass = struct {
     }
 
     pub fn retire(self: Pass) void {
+        self.gi_state.retire();
         self.atmosphere_state.retire();
         if (self.adapted.bits != 0) rhi.destroyBuffer(self.adapted) catch {};
         if (self.dfg.bits != 0) rhi.destroyBuffer(self.dfg) catch {};
@@ -195,6 +202,7 @@ pub const Pass = struct {
         aerial: rg.Ref(.graphics_storage_read),
         shadow_maps: [shadows.count]rg.Ref(.fragment_sampled),
         gtao_map: rg.Ref(.fragment_sampled),
+        gi_map: rg.Ref(.fragment_sampled),
         color: rg.Ref(.color_load),
     };
     const LineBindings = struct {
@@ -258,6 +266,8 @@ pub const Pass = struct {
             .depth = depth.bind(.depth_output),
         }, frame, recordDepth);
         const gtao_tex = try gtao.add(builder, extent, depth, air.frame, self.view, self.pipelines);
+        const sun_dir = atmosphere.sunDirection(self.view);
+        const gi_tex = try gi.add(self.gi_state, builder, extent, scene, indices, depth, gtao_tex, air.frame, air.environment, self.draws, .{ sun_dir.x, sun_dir.y, sun_dir.z }, self.pipelines);
         try atmosphere.addSky(builder, air, hdr, depth, self.view, extent, self.pipelines.get("sky_draw"));
         const color: ColorBindings = .{
             .scene = scene.bind(.graphics_storage_read),
@@ -269,6 +279,7 @@ pub const Pass = struct {
             .aerial = air.aerial.bind(.graphics_storage_read),
             .shadow_maps = shadow_maps,
             .gtao_map = gtao_tex.bind(.fragment_sampled),
+            .gi_map = gi_tex.bind(.fragment_sampled),
             .color = hdr.bind(.color_load),
         };
         try builder.addPass("Forward opaque", color, ColorFrame{ .frame = frame, .blend = false }, recordColor);
@@ -358,6 +369,7 @@ pub const Pass = struct {
         push.frame.value = try rhi.bufferDeviceAddress(ctx.buffer(.lighting, 0));
         for (&push.shadows, 0..) |*slot, i| slot.* = ctx.image(.shadow_maps, i).sampled.?;
         push.gtao_image = ctx.image(.gtao_map, 0).sampled.?;
+        push.gi_image = ctx.image(.gi_map, 0).sampled.?;
         const pipeline = if (draw.blend) frame.pass.pipelines.get("pbr_blend") else frame.pass.pipelines.get("pbr_opaque");
         try drawGeometry(ctx.cmd, frame, ctx.buffer(.indices, 0), push, pipeline, draw.blend);
         try rhi.endRendering(ctx.cmd);
