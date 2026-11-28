@@ -35,7 +35,6 @@ jobs:
             (Join-Path $env:RUNNER_TOOL_CACHE 'kestrel-vulkan/1.4.363.0/x64'),
             $env:VULKAN_SDK
           ) | Where-Object { $_ -and (Test-Path (Join-Path $_ 'Bin/slangc.exe')) }
-          if (-not $sdkCandidates) { throw 'Vulkan SDK with slangc.exe not found.' }
           $sdk = $sdkCandidates[0]
           $bin = Join-Path $sdk 'Bin'
           $manifest = Get-ChildItem -LiteralPath $sdk -Recurse -File -Filter 'VkLayer_khronos_validation.json' | Select-Object -First 1
@@ -50,7 +49,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           zig build -Doptimize=ReleaseFast -j4
 
-      - name: Extract new Intel asset packs and render Chiaroscuro showcase
+      - name: Render Chiaroscuro Showcase (Sponza + Curtains + Ivy + Candles + Jungle check)
         shell: powershell
         run: |
           $ErrorActionPreference = 'Continue'
@@ -58,63 +57,28 @@ jobs:
           $cache = "$base/cache"
           $extractRoot = "$base/extracted"
           New-Item -ItemType Directory -Force -Path $cache | Out-Null
-          New-Item -ItemType Directory -Force -Path $extractRoot | Out-Null
           New-Item -ItemType Directory -Force -Path 'zig-out/sponza-results' | Out-Null
 
           $exe = (Get-ChildItem 'zig-out/bin/*.exe' | Where-Object { $_.Name -like 'kestrel*' } | Select-Object -First 1).FullName
-
-          # Extract new Intel zip packs once if not already extracted
-          $zips = @(
-            'Intel-Sponza-Ivy.zip',
-            'Intel-Sponza-Trees.zip',
-            'Intel-Sponza-Emissive-Candles.zip',
-            'Intel-Sponza-Animated-Knight.zip',
-            'Intel-Jungle-Ruins.zip'
-          )
-          foreach ($z in $zips) {
-            $zpath = Join-Path $base $z
-            if (Test-Path $zpath) {
-              $dest = Join-Path $extractRoot ([IO.Path]::GetFileNameWithoutExtension($z))
-              if (-not (Test-Path $dest)) {
-                Write-Host "Extracting $z -> $dest ..."
-                Expand-Archive -LiteralPath $zpath -DestinationPath $dest -Force
-              }
-            }
-          }
-
-          Write-Host "================ EXTRACTED MODELS ================"
-          $extractedModels = Get-ChildItem -LiteralPath $extractRoot -Recurse -File | Where-Object { $_.Extension -in @('.fbx', '.glb', '.gltf') }
-          $extractedModels | Select-Object FullName,Length | Format-Table -AutoSize
 
           $body = "$base/main_sponza/NewSponza_Main_Yup_003.fbx"
           $curtains = "$base/pkg_a_curtains/NewSponza_Curtains_FBX_YUp.fbx"
           $tex1 = "$base/main_sponza/textures"
           $tex2 = "$base/pkg_a_curtains/textures"
 
-          # Pick optional Sponza packs (Ivy, Trees, Candles, Knight) if YUp FBX or glTF exists
-          $extraSponza = @()
-          $extraTexDirs = @($tex1, $tex2)
-          foreach ($pack in @('Intel-Sponza-Ivy', 'Intel-Sponza-Trees', 'Intel-Sponza-Emissive-Candles', 'Intel-Sponza-Animated-Knight')) {
-            $pdir = Join-Path $extractRoot $pack
-            if (Test-Path $pdir) {
-              $m = Get-ChildItem -LiteralPath $pdir -Recurse -File | Where-Object { $_.Extension -in @('.gltf', '.glb', '.fbx') -and $_.Name -notlike '*ZUp*' } | Select-Object -First 1
-              if ($m) {
-                $extraSponza += $m
-                $td = Join-Path $m.DirectoryName 'textures'
-                if (Test-Path $td) { $extraTexDirs += $td }
-              }
-            }
-          }
-          Write-Host "Extra Sponza packs loaded: $($extraSponza.FullName -join ', ')"
+          $ivy = "$extractRoot/Intel-Sponza-Ivy/pkg_b_ivy/NewSponza_IvyGrowth_FBX_YUp.fbx"
+          $ivyTex = "$extractRoot/Intel-Sponza-Ivy/pkg_b_ivy/textures"
+          $candles = "$extractRoot/Intel-Sponza-Emissive-Candles/pkg_d_10k_candles/NewSponza_4_Combined_FBX_YUp.fbx"
+          $candlesTex = "$extractRoot/Intel-Sponza-Emissive-Candles/pkg_d_10k_candles/textures"
 
-          # 1) Sponza Full Showcase (Courtyard + Gallery + Curtains) with Chiaroscuro Look-Dev
-          $sponzaShots = @(
-            @{ name = 'sponza-chiaroscuro-courtyard'; eye = '-11,1.7,0'; target = '4,3,0'; fov = '58'; upscaler = 'fsr'; quality = 'quality'; tm = 'agx_punchy'; ev = '-0.35' },
-            @{ name = 'sponza-chiaroscuro-gallery';   eye = '-9,1.6,-4'; target = '10,2,-4'; fov = '56'; upscaler = 'dlaa'; quality = 'native'; tm = 'agx_punchy'; ev = '-0.30' },
-            @{ name = 'sponza-chiaroscuro-curtains';  eye = '-3,3.2,-2'; target = '0,3,-4'; fov = '57'; upscaler = 'dlaa'; quality = 'native'; tm = 'agx_punchy'; ev = '-0.30' }
+          # 1) Chiaroscuro Sponza + Curtains + Ivy (10.8M tris!) — Courtyard, Gallery, Curtains
+          $shots = @(
+            @{ name = 'chiaroscuro-courtyard-ivy'; eye = '-11,1.7,0'; target = '4,3,0'; fov = '58'; upscaler = 'fsr';  quality = 'quality'; tm = 'agx_punchy'; ev = '-0.35'; withIvy = $true },
+            @{ name = 'chiaroscuro-gallery';       eye = '-9,1.6,-4'; target = '10,2,-4'; fov = '56'; upscaler = 'dlaa'; quality = 'native';  tm = 'agx_punchy'; ev = '-0.30'; withIvy = $true },
+            @{ name = 'chiaroscuro-curtains';      eye = '-3,3.2,-2'; target = '0,3,-4'; fov = '57'; upscaler = 'dlaa'; quality = 'native';  tm = 'agx_punchy'; ev = '-0.30'; withIvy = $false }
           )
 
-          foreach ($s in $sponzaShots) {
+          foreach ($s in $shots) {
             Write-Host "================ SHOT: $($s.name) ================"
             $argsList = @(
               '--headless', '--scene', 'model',
@@ -122,6 +86,7 @@ jobs:
               '--check-zero-alloc', '--check-no-sync-pipeline',
               '--model', $body,
               '--model', $curtains, '--two-sided',
+              '--texture-dir', $tex1, '--texture-dir', $tex2,
               '--compress', 'bc', '--texture-max-size', '4096', '--asset-cache', $cache,
               '--upscaler', $s.upscaler, '--upscaler-quality', $s.quality,
               '--tone-map', $s.tm, '--exposure-compensation', $s.ev,
@@ -130,40 +95,42 @@ jobs:
               '--screenshot', "zig-out/sponza-results/$($s.name).png",
               '--metrics-out', "zig-out/sponza-results/metrics-$($s.name)"
             )
-            foreach ($em in $extraSponza) {
-              $argsList += @('--model', $em.FullName)
-              if ($em.FullName -like '*Ivy*' -or $em.FullName -like '*Tree*') { $argsList += @('--two-sided') }
-            }
-            foreach ($td in ($extraTexDirs | Select-Object -Unique)) {
-              $argsList += @('--texture-dir', $td)
+            if ($s.withIvy -and (Test-Path $ivy)) {
+              $argsList += @('--model', $ivy, '--two-sided')
+              if (Test-Path $ivyTex) { $argsList += @('--texture-dir', $ivyTex) }
             }
             & $exe @argsList
             Write-Host "SHOT_$($s.name)_EXIT=$LASTEXITCODE"
           }
 
-          # 2) Intel Jungle Ruins standalone showcase!
-          $jungleDir = Join-Path $extractRoot 'Intel-Jungle-Ruins'
-          if (Test-Path $jungleDir) {
-            $jm = Get-ChildItem -LiteralPath $jungleDir -Recurse -File | Where-Object { $_.Extension -in @('.gltf', '.glb', '.fbx') -and $_.Name -notlike '*ZUp*' } | Sort-Object Length -Descending | Select-Object -First 1
-            if ($jm) {
-              Write-Host "================ JUNGLE RUINS: $($jm.FullName) ================"
-              $jArgs = @(
-                '--headless', '--scene', 'model',
-                '--frames', '16', '--width', '2560', '--height', '1440',
-                '--check-zero-alloc', '--check-no-sync-pipeline',
-                '--model', $jm.FullName, '--two-sided',
-                '--compress', 'bc', '--texture-max-size', '4096', '--asset-cache', $cache,
-                '--upscaler', 'fsr', '--upscaler-quality', 'quality',
-                '--tone-map', 'agx_punchy', '--exposure-compensation', '-0.25',
-                '--sun-elevation', '36', '--sun-azimuth', '130',
-                '--screenshot', 'zig-out/sponza-results/jungle-ruins.png',
-                '--metrics-out', 'zig-out/sponza-results/metrics-jungle-ruins'
-              )
-              $jtd = Join-Path $jm.DirectoryName 'textures'
-              if (Test-Path $jtd) { $jArgs += @('--texture-dir', $jtd) }
-              & $exe @jArgs
-              Write-Host "JUNGLE_RUINS_EXIT=$LASTEXITCODE"
-            }
+          # 2) Test Sponza + Emissive Candles (sunset low sun 12 deg to showcase candle emissive PBR bloom!)
+          if (Test-Path $candles) {
+            Write-Host "================ SHOT: chiaroscuro-candles ================"
+            $cArgs = @(
+              '--headless', '--scene', 'model',
+              '--frames', '16', '--width', '2560', '--height', '1440',
+              '--check-zero-alloc', '--check-no-sync-pipeline',
+              '--model', $body,
+              '--model', $curtains, '--two-sided',
+              '--model', $candles,
+              '--texture-dir', $tex1, '--texture-dir', $tex2,
+              '--compress', 'bc', '--texture-max-size', '4096', '--asset-cache', $cache,
+              '--upscaler', 'fsr', '--upscaler-quality', 'quality',
+              '--tone-map', 'agx_punchy', '--exposure-compensation', '-0.35',
+              '--camera-eye', '-11,1.7,0', '--camera-target', '4,3,0', '--camera-fov', '58',
+              '--shadow-distance', '44', '--sun-elevation', '22', '--sun-azimuth', '125',
+              '--screenshot', 'zig-out/sponza-results/chiaroscuro-candles.png',
+              '--metrics-out', 'zig-out/sponza-results/metrics-chiaroscuro-candles'
+            )
+            if (Test-Path $candlesTex) { $cArgs += @('--texture-dir', $candlesTex) }
+            & $exe @cArgs
+            Write-Host "SHOT_candles_EXIT=$LASTEXITCODE"
+          }
+
+          # 3) Check what formats Intel-Jungle-Ruins contains
+          if (Test-Path "$extractRoot/Intel-Jungle-Ruins") {
+            Write-Host "================ JUNGLE RUINS CONTENTS ================"
+            Get-ChildItem -LiteralPath "$extractRoot/Intel-Jungle-Ruins" -Recurse -File | Where-Object { $_.Extension -notin @('.png', '.jpg', '.tga', '.tif', '.exr') } | Select-Object FullName,Length | Format-Table -AutoSize
           }
 
           Write-Host "================ OUTPUT FILES ================"
