@@ -96,7 +96,7 @@ pub const FontAtlas = struct {
             defer rhi.endFrame();
             var batch = try rhi.UploadBatch.start();
             errdefer batch.cancel();
-            try batch.texture(tex, rgba, .shader_read_only);
+            try batch.texture(tex, rgba, .shader_read);
             _ = try batch.finish();
         }
 
@@ -116,7 +116,6 @@ pub const FontAtlas = struct {
     }
 
     pub fn retire(self: FontAtlas) void {
-        rhi.unregister(self.tex_slot) catch {};
 
         rhi.destroyTextureView(self.view) catch {};
         rhi.destroyTexture(self.texture) catch {};
