@@ -279,10 +279,18 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
 
     float combinedAo = ao * gtaoVis;
     float3 diffuseAo = multiBounceAo(combinedAo, base.rgb);
-    float3 ambientDiffuse = sampleDiffuse(environment, bentN) * hdrUnit * diffuse * (1 - f0);
+    float3 indirectIrr = sampleDiffuse(environment, bentN) * hdrUnit;
+    float skyVis = 1.0;
+    if (surface.alpha != 2 && push.gi_image != 0xffffffff)
+    {
+        float4 giData = sampledImages[push.gi_image].Load(int3(int2(input.clip.xy), 0));
+        indirectIrr = giData.rgb * hdrUnit;
+        skyVis = saturate(giData.a);
+    }
+    float3 ambientDiffuse = indirectIrr * diffuse * (1 - f0);
     float3 specDir = normalize(lerp(reflect(-v, n), bentN, rough * (1.0 - gtaoVis) * 0.5));
     float3 ambientSpecular = sampleSpecular(environment, specDir, rough) * hdrUnit *
-        (f0 * dfg.x + dfg.y) * compensation;
+        (f0 * dfg.x + dfg.y) * compensation * lerp(0.16, 1.0, skyVis);
     float specOcclusion = saturate(pow(nv + combinedAo, exp2(-16 * rough - 1)) - 1 + combinedAo);
     float3 result = emission + diffuseAo * ambientDiffuse + specOcclusion * ambientSpecular;
     result += directBrdf(environment[9].rgb * (visibility * contactShadow), frame->sun, n, v, nv, a2, f0, diffuse, compensation);
