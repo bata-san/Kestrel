@@ -1,6 +1,6 @@
 # Kestrel — 設計まとめ(概要)
 
-最終更新: 2026-11-27
+最終更新: 2026-11-28
 
 > **この文書が概要の原本(Markdown 一本管理)。** 以前は Claude の Doc に同じ内容を置いていたが、二重管理をやめた。変更は必ずリポジトリの Markdown に入れる。Doc は閲覧用の写しで、編集しない。
 > 詳細は [DESIGN.md](DESIGN.md)(全体)、[RENDERING.md](RENDERING.md)(描画)、[ENGINE.md](ENGINE.md)(基盤)、[AUTHORING.md](AUTHORING.md)(将来構想)。数値と判断の根拠はそちらが正で、本書はその要約。
@@ -83,7 +83,9 @@ GI は周波数で分ける。低周波はワールド空間のプローブと�
 
 **RTX 4070 級の WQHD 120fps(8.33 ms)は、条件つきで成立する余地がある。** 4070 の公称は帯域 504 GB/s、FP32 約 29 TFLOPS。これから 1 画素あたり約 1.1 KB、実効約 2 万 FLOP と見積もる机上計算(実測ではない)。画素ごとの処理を軽く保ち、重い仕事を画素から切り離してキャッシュ・更新 Hz 基準にすることが前提で、重い PBR を画素ごとに積む作りでは難しい。120fps を守れないときの縮退順は GI の更新 Hz、プローブ密度、影ページ、光沢追跡、ボリュメトリクス、マテリアル LOD の順で、解像度は最後まで動かさない。
 
-パス別の GPU 時間予算(ms)。**目標値であり、どのパスもまだ計測していない**(出典: [RENDERING.md](RENDERING.md) §6)。120fps には 6.0 ms の削減が要り、その 4 割強を GI と鏡面が占める。
+現在の `main` 実装では、フォワード PBR + GTAO / ベントノーマル + 3D ボクセル GI（6-cone VCT）+ Multi-Scattering PBR + TAA+CAS / FSR / DLAA / XeSS + 5-mip PBR ブルーム + レンダーグラフ非同期コンピュートまで稼働しており、**RTX 5000 Ada（2560×1440 QHD、Intel New Sponza + Curtains 5.74M tris）で Native 6.86 ms（145.8 FPS）・FSR Quality 4.46 ms（224.5 FPS）、RTX 2080（1080p）で 6.43 ms（155.5 FPS）**を実測している（いずれも確保 0・同期パイプライン生成 0）。
+
+以下は将来構成（ビジビリティバッファ + VSM + サーフェスキャッシュ GI）におけるパス別の GPU 時間目標予算(ms)(出典: [RENDERING.md](RENDERING.md) §6)。120fps には 6.0 ms の削減が要り、その 4 割強を GI と鏡面が占める。
 
 | パス | 60fps 版 | 120fps 版 |
 |---|---:|---:|
