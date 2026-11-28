@@ -265,11 +265,45 @@ pub const UpscalePush = extern struct {
     sharpness: f32,
     flags: u32,
 };
+pub const UiSdfInstance = extern struct {
+    rect_min: [2]f32,
+    rect_max: [2]f32,
+    clip_min: [2]f32,
+    clip_max: [2]f32,
+    fill_rgba: [4]f32,
+    border_rgba: [4]f32,
+    shadow_rgba: [4]f32,
+    radius: [4]f32,
+    border_width: f32,
+    shadow_blur: f32,
+    shadow_offset_y: f32,
+    vibrancy_amount: f32,
+    texture_slot: u32,
+    kind: u32,
+    pad0: u32 = 0,
+    pad1: u32 = 0,
+};
+pub const UiSdfPush = extern struct {
+    instances: Address(UiSdfInstance),
+    viewport: [2]f32,
+    backdrop_image: u32,
+    sampler_index: u32,
+};
+pub const UiVectorVertex = extern struct {
+    pos: [2]f32,
+    color: [4]f32,
+};
+pub const UiVectorPush = extern struct {
+    vertices: Address(UiVectorVertex),
+    viewport: [2]f32,
+    pad: [2]f32 = .{ 0, 0 },
+};
 
 pub const types = .{
-    Vertex,        Instance,     CubePush,       Extent,       PostPush, Matrix,   SurfaceMap, Surface,       Placement,
-    Punctual,      DebugVertex,  SceneStreams,   ScenePush,    DfgPush,  TonePush, RtInstance, EmissiveLight, ReflectionInfo,
-    LightingFrame, AerialSample, AtmospherePush, ExposurePush, HizPush,  GtaoPush, GiPush,     SsrPush,       UpscalePush,
+    Vertex,        Instance,       CubePush,       Extent,        PostPush, Matrix,    SurfaceMap,    Surface,        Placement,
+    Punctual,      DebugVertex,    SceneStreams,   ScenePush,     DfgPush,  TonePush,  RtInstance,    EmissiveLight,  ReflectionInfo,
+    LightingFrame, AerialSample,   AtmospherePush, ExposurePush,  HizPush,  GtaoPush,  GiPush,        SsrPush,        UpscalePush,
+    UiSdfInstance, UiSdfPush,      UiVectorVertex, UiVectorPush,
 };
 
 pub fn name(comptime T: type) []const u8 {

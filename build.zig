@@ -19,6 +19,7 @@ const modules = [_]struct { name: []const u8, path: []const u8 }{
     .{ .name = "rendergraph", .path = "src/rendergraph/root.zig" },
     .{ .name = "renderer", .path = "src/renderer/root.zig" },
     .{ .name = "engine", .path = "src/engine/root.zig" },
+    .{ .name = "ui", .path = "src/ui/root.zig" },
     .{ .name = "app", .path = "src/app/main.zig" },
 };
 
@@ -94,6 +95,7 @@ pub fn build(b: *std.Build) void {
             if (tracy_lib) |lib| module.linkLibrary(lib);
         }
         if (std.mem.eql(u8, entry.name, "asset")) addAssetCSources(b, module);
+        if (std.mem.eql(u8, entry.name, "ui")) addUiCSources(b, module);
         if (std.mem.eql(u8, entry.name, "engine")) @import("build/jolt.zig").add(b, module);
         if (std.mem.eql(u8, entry.name, "engine")) @import("build/recast.zig").add(b, module);
         if (std.mem.eql(u8, entry.name, "rhi")) {
@@ -124,6 +126,8 @@ pub fn build(b: *std.Build) void {
     executable.step.dependOn(shader_step);
     b.installArtifact(executable);
     b.installFile("src/platform/third_party/xxhash/LICENSE", "licenses/xxhash.txt");
+    b.installFile("src/platform/third_party/nanosvg/LICENSE.txt", "licenses/nanosvg.txt");
+    b.installFile("src/platform/third_party/earcut/LICENSE", "licenses/earcut.txt");
 
     const run_step = b.step("run", "Run Kestrel");
     const run = b.addRunArtifact(executable);
@@ -368,6 +372,40 @@ fn addAssetCSources(b: *std.Build, asset: *std.Build.Module) void {
     const ufbx_c = translate_ufbx.createModule();
     ufbx_c.link_libc = null;
     asset.addImport("ufbx_c", ufbx_c);
+}
+
+fn addUiCSources(b: *std.Build, ui: *std.Build.Module) void {
+    const third_party = "src/platform/third_party";
+    const c_module = b.createModule(.{
+        .target = ui.resolved_target,
+        .optimize = ui.optimize,
+        .link_libc = true,
+        .link_libcpp = true,
+        .sanitize_c = .off,
+    });
+    c_module.addIncludePath(b.path(third_party ++ "/nanosvg"));
+    c_module.addIncludePath(b.path(third_party ++ "/earcut"));
+    c_module.addCSourceFile(.{ .file = b.path(third_party ++ "/nanosvg/kestrel_nanosvg.c"), .flags = &.{"-std=c11"} });
+    c_module.addCSourceFile(.{ .file = b.path(third_party ++ "/earcut/kestrel_earcut.cpp"), .flags = &.{ "-std=c++17", "-fno-exceptions", "-fno-rtti" } });
+    ui.linkLibrary(b.addLibrary(.{ .name = "kestrel-ui-c", .root_module = c_module }));
+
+    const translate_nanosvg = b.addTranslateC(.{
+        .root_source_file = b.path(third_party ++ "/nanosvg/nanosvg.h"),
+        .target = ui.resolved_target.?,
+        .optimize = .debug,
+    });
+    const nanosvg_c = translate_nanosvg.createModule();
+    nanosvg_c.link_libc = null;
+    ui.addImport("nanosvg_c", nanosvg_c);
+
+    const translate_earcut = b.addTranslateC(.{
+        .root_source_file = b.path(third_party ++ "/earcut/kestrel_earcut.h"),
+        .target = ui.resolved_target.?,
+        .optimize = .debug,
+    });
+    const earcut_c = translate_earcut.createModule();
+    earcut_c.link_libc = null;
+    ui.addImport("earcut_c", earcut_c);
 }
 
 fn sdkTool(b: *std.Build, name: []const u8) ?[]const u8 {
