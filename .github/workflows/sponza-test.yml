@@ -95,7 +95,7 @@ jobs:
               '--two-sided', '--compress', 'bc', '--texture-max-size', '4096', '--asset-cache', $cache,
               '--texture-dir', $tex1, '--texture-dir', $tex2,
               '--camera-eye', $s.eye, '--camera-target', $s.target, '--camera-fov', $s.fov,
-              '--shadow-distance', '44', '--sun-elevation', '65', '--sun-azimuth', '105',
+              '--shadow-distance', '44', '--sun-elevation', '42', '--sun-azimuth', '118',
               '--upscaler', $s.upscaler, '--upscaler-quality', $s.quality, '--tone-map', $s.tm,
               '--screenshot', "zig-out/sponza-results/sponza-$($s.name).png"
             )
