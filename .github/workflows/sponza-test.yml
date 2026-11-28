@@ -204,6 +204,58 @@ jobs:
             Write-Host "ANGLE_$($a.name)_EXIT=$LASTEXITCODE"
           }
 
+
+          # ---------------------------------------------------------------
+          # PART C: AUTO-DISCOVER ANY OTHER 3D ASSETS ON KENJI WORKSPACE
+          # ---------------------------------------------------------------
+          Write-Host "================ SCANNING OTHER 3D ASSETS ================"
+          $scanRoots = @(
+            'C:/ProgramData/kenji/workspace/admin/Kestrel-Sponza-AO-20261128',
+            'C:/ProgramData/kenji/workspace/admin'
+          )
+          $otherModels = @()
+          foreach ($root in $scanRoots) {
+            if (Test-Path $root) {
+              $found = Get-ChildItem -LiteralPath $root -Recurse -Depth 4 -File -ErrorAction SilentlyContinue | Where-Object {
+                $_.Extension -in @('.glb', '.gltf', '.fbx') -and
+                $_.FullName -notlike '*\cache\*' -and
+                $_.FullName -notlike '*before-intel-refresh*' -and
+                $_.FullName -notlike '*engine-src*' -and
+                $_.FullName -notlike '*main_sponza*' -and
+                $_.FullName -notlike '*pkg_a_curtains*' -and
+                $_.FullName -notlike '*Animation_Data_Only*' -and
+                $_.Name -notlike '*ZUp*' -and
+                $_.Length -gt 50000
+              }
+              $otherModels += $found
+            }
+          }
+          $otherModels = $otherModels | Sort-Object FullName -Unique | Select-Object -First 8
+          Write-Host "Found $($otherModels.Count) additional 3D assets:"
+          $otherModels | Select-Object FullName,Length | Format-Table -AutoSize
+          foreach ($om in $otherModels) {
+            $safe = ($om.BaseName -replace '[^A-Za-z0-9_-]', '_')
+            $outPng = "zig-out/sponza-results/other-$safe.png"
+            if (Test-Path $outPng) { continue }
+            Write-Host "================ OTHER ASSET: $safe ($($om.FullName)) ================"
+            $oArgs = @(
+              '--headless', '--scene', 'model',
+              '--frames', '16', '--width', '2560', '--height', '1440',
+              '--check-zero-alloc', '--check-no-sync-pipeline',
+              '--model', $om.FullName, '--two-sided',
+              '--compress', 'bc', '--texture-max-size', '4096', '--asset-cache', $cache,
+              '--upscaler', 'fsr', '--upscaler-quality', 'quality',
+              '--tone-map', 'agx_punchy', '--exposure-compensation', '-0.20',
+              '--sun-elevation', '38', '--sun-azimuth', '125',
+              '--screenshot', $outPng,
+              '--metrics-out', "zig-out/sponza-results/metrics-other-$safe"
+            )
+            $td = Join-Path $om.DirectoryName 'textures'
+            if (Test-Path $td) { $oArgs += @('--texture-dir', $td) }
+            & $exe @oArgs
+            Write-Host "OTHER_${safe}_EXIT=$LASTEXITCODE"
+          }
+
           Write-Host "================ OUTPUT FILES ================"
           Get-ChildItem 'zig-out/sponza-results' -Recurse -File | Select-Object Name,Length | Format-Table
           exit 0
