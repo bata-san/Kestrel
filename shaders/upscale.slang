@@ -214,7 +214,7 @@ void upscaleRcas(uint3 id : SV_DispatchThreadID)
     float hitMinL = mn4L / max(4.0 * mx4L, 1e-4);
     float hitMaxL = (1.0 - mx4L) / max(4.0 * mn4L - 4.0, -1e-4);
     float lobeL = max(-hitMinL, hitMaxL);
-    const float rcasLimit = 0.1875; // 3/16 safe RCAS ceiling
+    const float rcasLimit = 0.22; // Crisp RCAS ceiling below 0.25 overshoot boundary
     float lobe = max(-rcasLimit, min(lobeL, 0.0)) * sharp;
 
     float rcpL = rcp(4.0 * lobe + 1.0);
