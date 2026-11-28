@@ -366,8 +366,8 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
     float4* environment = frame->environment;
     uint cascade = cascadeFor(frame, input.world);
     float visibility = 1;
-    // Early-out shadow map fetches on surfaces facing away from the sun (preserving small margin for cloth wrap).
-    if (frame->sun.y > 0 && (dot(geometricNormal, frame->sun) > -0.15 || push.debug_view == 9))
+    // Both mapped normals and back-lit cloth can receive sunlight; retain occlusion for geometric backfaces.
+    if (frame->sun.y > 0)
     {
         visibility = sunVisibility(cascade, input.world, geometricNormal, input.clip.xy);
         // Smooth cascade transition blend (inspired by nagakagachi/sample_project df_light_pass_ps).
