@@ -267,7 +267,7 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
     float gtaoVis = 1.0;
     float contactShadow = 1.0;
     float3 bentN = n;
-    if (surface.alpha != 2 && push.gtao_image != 0xffffffff)
+    if (push.gtao_image != 0xffffffff)
     {
         float4 gtaoData = sampledImages[push.gtao_image].Load(int3(int2(input.clip.xy), 0));
         gtaoVis = saturate(gtaoData.z);
@@ -281,7 +281,7 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
     float3 diffuseAo = multiBounceAo(combinedAo, base.rgb);
     float3 indirectIrr = sampleDiffuse(environment, bentN) * hdrUnit;
     float skyVis = 1.0;
-    if (surface.alpha != 2 && push.gi_image != 0xffffffff)
+    if (push.gi_image != 0xffffffff)
     {
         float4 giData = sampledImages[push.gi_image].Load(int3(int2(input.clip.xy), 0));
         indirectIrr = giData.rgb * hdrUnit;
