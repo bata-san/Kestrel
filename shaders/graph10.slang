@@ -32,7 +32,10 @@ void computeMain(uint3 id : SV_DispatchThreadID)
     }
     else
     {
-        color = loadSource(xy);
+        bool reducedSource = post.input_size.width != post.output_size.width
+            || post.input_size.height != post.output_size.height;
+        // Glow uses the sixth mip. This is the same nearest lookup as six successive /2 steps.
+        color = loadSource(reducedSource ? xy / 64 : xy);
         if (post.mode == 0)
             color = max(color - 0.35, 0.0);
         else

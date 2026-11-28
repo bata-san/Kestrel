@@ -23,6 +23,7 @@ pub const Post = struct {
         const levels = [4]rhi.Extent2D{
             extent, reduced(extent, 1), reduced(extent, 2), reduced(extent, 3),
         };
+        const glow = try self.addGlow(builder, extent, scene_color);
         var source = try self.computePass(builder, "Extract highlights", .extract, scene_color, scene_color, extent, extent, .rgba8_unorm);
         const down = [_][:0]const u8{ "Downsample 1", "Downsample 2", "Downsample 3" };
         for (down, 1..) |name, i| {
@@ -34,6 +35,7 @@ pub const Post = struct {
             source = try self.computePass(builder, name, .upsample, source, source, levels[level], levels[level - 1], .rgba8_unorm);
         }
         source = try self.computePass(builder, "Composite bloom", .composite, source, scene_color, extent, extent, .rgba8_unorm);
+        source = try self.computePass(builder, "Composite glow", .composite, glow, source, reduced(extent, glow_levels), extent, .rgba8_unorm);
         _ = try self.computePass(builder, "Unused highlights", .extract, scene_color, scene_color, extent, extent, .rgba8_unorm);
         try builder.addPass("Tone map", ToneBindings{
             .source = source.bind(.fragment_sampled),
@@ -78,7 +80,38 @@ pub const Post = struct {
         return source;
     }
 
+    /// Filtering the previous frame's half-resolution scene lets glow run beside the current
+    /// frame's scene draw and bloom. Bootstrap with the current scene after a history reset.
+    fn addGlow(self: Post, builder: *rg.Builder, extent: rhi.Extent2D, scene_color: rg.Resource) !rg.Resource {
+        var levels: [glow_levels + 1]rhi.Extent2D = undefined;
+        for (&levels, 0..) |*level, i| level.* = reduced(extent, @intCast(i));
+        const history = try builder.history(.{ .image = .{
+            .width = levels[1].width,
+            .height = levels[1].height,
+            .format = .rgba8_unorm,
+            .usage = .{ .sampled = true, .storage = true },
+            .name = "Glow source",
+        } });
+        try self.addCompute(builder, .graphics, "Glow source", .downsample, scene_color, scene_color, history.current, levels[0], levels[1]);
+        var source = if (history.valid) history.previous else history.current;
+        const down = [_][:0]const u8{ "Glow downsample 2", "Glow downsample 3", "Glow downsample 4", "Glow downsample 5", "Glow downsample 6" };
+        for (down, 2..) |name, i| {
+            source = try self.asyncPass(builder, name, .downsample, source, levels[i - 1], levels[i]);
+        }
+        // The composite repeats the lowest mip's pixels directly. Each former upsample only
+        // repeated RGBA8 texels, so the five intermediate images cannot change the result.
+        return source;
+    }
+
+    fn asyncPass(self: Post, builder: *rg.Builder, name: [:0]const u8, mode: Mode, source: rg.Resource, input: rhi.Extent2D, output: rhi.Extent2D) !rg.Resource {
+        return self.computePassOn(builder, .compute, name, mode, source, source, input, output, .rgba8_unorm);
+    }
+
     fn computePass(self: Post, builder: *rg.Builder, name: [:0]const u8, mode: Mode, source: rg.Resource, base: rg.Resource, input: rhi.Extent2D, output: rhi.Extent2D, format: rhi.Format) !rg.Resource {
+        return self.computePassOn(builder, .graphics, name, mode, source, base, input, output, format);
+    }
+
+    fn computePassOn(self: Post, builder: *rg.Builder, queue: rg.Queue, name: [:0]const u8, mode: Mode, source: rg.Resource, base: rg.Resource, input: rhi.Extent2D, output: rhi.Extent2D, format: rhi.Format) !rg.Resource {
         const destination = try builder.create(.{ .image = .{
             .width = output.width,
             .height = output.height,
@@ -86,14 +119,25 @@ pub const Post = struct {
             .usage = .{ .sampled = true, .storage = true },
             .name = name.ptr,
         } });
-        try builder.addPass(name, ComputeBindings{
+        try self.addCompute(builder, queue, name, mode, source, base, destination, input, output);
+        return destination;
+    }
+
+    fn addCompute(self: Post, builder: *rg.Builder, queue: rg.Queue, name: [:0]const u8, mode: Mode, source: rg.Resource, base: rg.Resource, destination: rg.Resource, input: rhi.Extent2D, output: rhi.Extent2D) !void {
+        const bindings: ComputeBindings = .{
             .source = source.bind(.compute_sampled),
             .base = base.bind(.compute_sampled),
             .destination = destination.bind(.compute_storage_write),
-        }, Dispatch{ .pipeline = self.compute_pipeline, .input = input, .output = output, .mode = mode }, recordCompute);
-        return destination;
+        };
+        const data: Dispatch = .{ .pipeline = self.compute_pipeline, .input = input, .output = output, .mode = mode };
+        switch (queue) {
+            .graphics => try builder.addPass(name, bindings, data, recordCompute),
+            .compute => try builder.addAsyncComputePass(name, bindings, data, recordCompute),
+        }
     }
 };
+
+const glow_levels = 6;
 
 fn reduced(extent: rhi.Extent2D, shift: u5) rhi.Extent2D {
     const scale = @as(u32, 1) << shift;

@@ -47,6 +47,8 @@ const Options = struct {
     screenshot: ?[]const u8 = null,
     gpu_test: bool = false,
     gpu_test_sky: bool = false,
+    rg_async: rg.AsyncCompute = .auto,
+    rg_no_alias: bool = false,
     rg_paranoid: bool = false,
     rg_dump: ?[]const u8 = null,
     smoke_gpu: bool = false,
@@ -164,6 +166,11 @@ fn parseOptions(iter: *std.process.Args.Iterator, allocator: std.mem.Allocator) 
             const value = iter.next() orelse return error.MissingScreenshotPath;
             if (value.len == 0 or std.mem.startsWith(u8, value, "--")) return error.MissingScreenshotPath;
             opts.screenshot = value;
+        } else if (std.mem.eql(u8, arg, "--rg-async")) {
+            const value = iter.next() orelse return error.MissingGraphAsyncMode;
+            opts.rg_async = std.meta.stringToEnum(rg.AsyncCompute, value) orelse return error.InvalidGraphAsyncMode;
+        } else if (std.mem.eql(u8, arg, "--rg-no-alias")) {
+            opts.rg_no_alias = true;
         } else if (std.mem.eql(u8, arg, "--rg-paranoid")) {
             opts.rg_paranoid = true;
         } else if (std.mem.eql(u8, arg, "--rg-dump")) {
@@ -245,7 +252,7 @@ fn run(args: std.process.Args) !u8 {
         log.write(.err, .app, .{
             .event = .invalid_arguments,
             .reason = err,
-            .usage = "kestrel [--gpu-info PATH] [--headless] [--scene triangle|cubes|graph10|spheres|model] [--model PATH [--two-sided]]... [--texture-dir DIR]... [--asset-cache DIR] [--compress bc|none] [--texture-max-size N] [--camera-index N] [--camera-eye X,Y,Z] [--camera-target X,Y,Z] [--camera-fov DEG] [--exposure auto|manual] [--exposure-compensation EV] [--ev100 EV] [--sun-elevation DEG --sun-azimuth DEG] [--shadow-distance METERS] [--tone-map agx|aces] [--debug-view NAME] [--debug-lines] [--width W --height H] [--rg-paranoid] [--rg-dump PATH] [--frames N] [--metrics-out DIR] [--screenshot PATH] [--present-mode mailbox|immediate|fifo] [--check-zero-alloc] [--check-no-sync-pipeline] [--shader-dir DIR] [--shader-debug-printf] [--record-input PATH] [--replay-input PATH] [--sim-hz N] [--fps-cap N]",
+            .usage = "kestrel [--gpu-info PATH] [--headless] [--scene triangle|cubes|graph10|spheres|model] [--model PATH [--two-sided]]... [--texture-dir DIR]... [--asset-cache DIR] [--compress bc|none] [--texture-max-size N] [--camera-index N] [--camera-eye X,Y,Z] [--camera-target X,Y,Z] [--camera-fov DEG] [--exposure auto|manual] [--exposure-compensation EV] [--ev100 EV] [--sun-elevation DEG --sun-azimuth DEG] [--shadow-distance METERS] [--tone-map agx|aces] [--debug-view NAME] [--debug-lines] [--width W --height H] [--rg-async auto|on|off] [--rg-no-alias] [--rg-paranoid] [--rg-dump PATH] [--frames N] [--metrics-out DIR] [--screenshot PATH] [--present-mode mailbox|immediate|fifo] [--check-zero-alloc] [--check-no-sync-pipeline] [--shader-dir DIR] [--shader-debug-printf] [--record-input PATH] [--replay-input PATH] [--sim-hz N] [--fps-cap N]",
         });
         return 1;
     };
@@ -338,6 +345,10 @@ fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.m
     defer pass.retire() catch {};
     var graph: renderer.FrameGraph = .{};
     defer graph.retire() catch {};
+    // The graph10 glow workload is faster on graphics on the RTX 2080. Keep the dedicated
+    // compute path available for diagnostics, and leave the tier default for other scenes.
+    graph.graph.async_compute = if (opts.scene == .graph10 and opts.rg_async == .auto) .off else opts.rg_async;
+    graph.graph.aliasing = !opts.rg_no_alias;
     graph.graph.paranoid = opts.rg_paranoid;
     var gpu_timings: ?rg.GpuTimings = if (opts.metrics_out != null) try .init(allocator, core.metrics.default_capacity) else null;
     defer if (gpu_timings) |*timings| timings.deinit(allocator);
