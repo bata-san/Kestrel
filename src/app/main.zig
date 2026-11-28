@@ -29,6 +29,9 @@ const Options = struct {
     camera: viewer.Options = .{},
     debug_view: renderer.render_scene.DebugView = .shaded,
     tone_map: renderer.render_scene.ToneMap = .agx,
+    upscaler: renderer.render_scene.Upscaler = .taa,
+    upscaler_quality: renderer.render_scene.UpscalerQuality = .quality,
+    sharpness: f32 = 0.72,
     ev100: f32 = 14,
     debug_lines: bool = false,
     extent: rhi.Extent2D = headless.extent,
@@ -130,6 +133,15 @@ fn parseOptions(iter: *std.process.Args.Iterator, allocator: std.mem.Allocator) 
         } else if (std.mem.eql(u8, arg, "--tone-map")) {
             const value = iter.next() orelse return error.MissingToneMap;
             opts.tone_map = std.meta.stringToEnum(renderer.render_scene.ToneMap, value) orelse return error.InvalidToneMap;
+        } else if (std.mem.eql(u8, arg, "--upscaler")) {
+            const value = iter.next() orelse return error.MissingUpscaler;
+            opts.upscaler = std.meta.stringToEnum(renderer.render_scene.Upscaler, value) orelse return error.InvalidUpscaler;
+        } else if (std.mem.eql(u8, arg, "--upscaler-quality")) {
+            const value = iter.next() orelse return error.MissingUpscalerQuality;
+            opts.upscaler_quality = std.meta.stringToEnum(renderer.render_scene.UpscalerQuality, value) orelse return error.InvalidUpscalerQuality;
+        } else if (std.mem.eql(u8, arg, "--sharpness")) {
+            opts.sharpness = try viewer.parseFinite(iter.next() orelse return error.MissingSharpness);
+            if (opts.sharpness < 0 or opts.sharpness > 1) return error.InvalidSharpness;
         } else if (std.mem.eql(u8, arg, "--debug-view")) {
             const value = iter.next() orelse return error.MissingDebugView;
             opts.debug_view = std.meta.stringToEnum(renderer.render_scene.DebugView, value) orelse return error.InvalidDebugView;
@@ -587,6 +599,9 @@ fn loadRenderScene(opts: Options, persistent: *core.memory.Arena, pipelines: ren
         .ev100 = opts.ev100,
         .debug_view = opts.debug_view,
         .tone_map = opts.tone_map,
+        .upscaler = opts.upscaler,
+        .upscaler_quality = opts.upscaler_quality,
+        .sharpness = opts.sharpness,
         .draw_lines = opts.debug_lines,
     };
     const upload_start = platform.time.now();
@@ -642,7 +657,7 @@ fn updateViewer(view: *renderer.render_scene.View, input: *const input_map.Sampl
     if (input.keys['J'].pressed != 0) view.sun_azimuth = @mod(view.sun_azimuth - 5, 360);
     if (input.keys['U'].pressed != 0) view.sun_azimuth = @mod(view.sun_azimuth + 5, 360);
     if (input.keys['X'].pressed != 0) view.exposure = if (view.exposure == .auto) .manual else .auto;
-    if (input.keys['T'].pressed != 0) view.tone_map = if (view.tone_map == .agx) .aces else .agx;
+    if (input.keys['T'].pressed != 0) view.tone_map = switch (view.tone_map) { .agx => .agx_punchy, .agx_punchy => .tony, .tony => .aces, .aces => .agx };
     if (input.keys['L'].pressed != 0) view.draw_lines = !view.draw_lines;
     const ev_delta = 0.5 * (@as(f32, @floatFromInt(input.keys[0xbb].pressed)) - @as(f32, @floatFromInt(input.keys[0xbd].pressed)));
     if (view.exposure == .auto) {

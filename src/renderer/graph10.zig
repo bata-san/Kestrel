@@ -44,17 +44,37 @@ pub const Post = struct {
     }
 
     pub fn addHdr(self: Post, builder: *rg.Builder, extent: rhi.Extent2D, scene: rg.Resource) !rg.Resource {
-        const levels = [4]rhi.Extent2D{ extent, reduced(extent, 1), reduced(extent, 2), reduced(extent, 3) };
-        const down = [_][:0]const u8{ "Bloom downsample 1", "Bloom downsample 2", "Bloom downsample 3" };
+        const levels = [6]rhi.Extent2D{
+            extent,
+            reduced(extent, 1),
+            reduced(extent, 2),
+            reduced(extent, 3),
+            reduced(extent, 4),
+            reduced(extent, 5),
+        };
+        const down = [_][:0]const u8{
+            "Bloom downsample 1",
+            "Bloom downsample 2",
+            "Bloom downsample 3",
+            "Bloom downsample 4",
+            "Bloom downsample 5",
+        };
         var chain: [levels.len]rg.Resource = undefined;
         chain[0] = scene;
         for (down, 1..) |name, i| {
-            chain[i] = try self.computePass(builder, name, .downsample, chain[i - 1], chain[i - 1], levels[i - 1], levels[i], .rgba16_float);
+            // Mip 1 uses Karis-weighted 13-tap filter (.extract) to suppress specular fireflies.
+            const mode: Mode = if (i == 1) .extract else .downsample;
+            chain[i] = try self.computePass(builder, name, mode, chain[i - 1], chain[i - 1], levels[i - 1], levels[i], .rgba16_float);
         }
-        var source = chain[3];
-        const up = [_][:0]const u8{ "Bloom upsample 2", "Bloom upsample 1" };
+        var source = chain[5];
+        const up = [_][:0]const u8{
+            "Bloom upsample 4",
+            "Bloom upsample 3",
+            "Bloom upsample 2",
+            "Bloom upsample 1",
+        };
         for (up, 0..) |name, i| {
-            const level = 3 - i;
+            const level = 5 - i;
             source = try self.computePass(builder, name, .upsample, source, chain[level - 1], levels[level], levels[level - 1], .rgba16_float);
         }
         return source;
