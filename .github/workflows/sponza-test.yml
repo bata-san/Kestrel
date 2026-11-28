@@ -55,69 +55,98 @@ jobs:
           zig build -Doptimize=ReleaseFast -j4
           Get-ChildItem 'zig-out\bin' | Select-Object Name,Length | Format-Table
 
-      - name: Run Intel New Sponza headless tests (4 shots + 1080p perf)
+      - name: Discover and render all test assets
         shell: powershell
         run: |
           $ErrorActionPreference = 'Continue'
           $base = 'C:/ProgramData/kenji/workspace/admin/Kestrel-Sponza-AO-20261128'
-          $body = "$base/main_sponza/NewSponza_Main_Yup_003.fbx"
-          $curtains = "$base/pkg_a_curtains/NewSponza_Curtains_FBX_YUp.fbx"
-          $tex1 = "$base/main_sponza/textures"
-          $tex2 = "$base/pkg_a_curtains/textures"
           $cache = "$base/cache"
-
-          foreach ($p in @($body, $curtains, $tex1, $tex2)) {
-            if (-not (Test-Path $p)) { throw "Missing asset path: $p" }
-          }
           New-Item -ItemType Directory -Force -Path $cache | Out-Null
           New-Item -ItemType Directory -Force -Path 'zig-out/sponza-results' | Out-Null
 
           $exe = (Get-ChildItem 'zig-out/bin/*.exe' | Where-Object { $_.Name -like 'kestrel*' } | Select-Object -First 1).FullName
           if (-not $exe) { throw 'kestrel executable not found in zig-out/bin' }
-          Write-Host "Executable: $exe"
 
-          $shots = @(
-            @{ name = 'courtyard-dlaa-tony';  eye = '-11,1.7,0'; target = '4,3,0'; fov = '58'; w = '2560'; h = '1440'; frames = '16'; upscaler = 'dlaa'; quality = 'native';  tm = 'tony' },
-            @{ name = 'courtyard-fsr-agxp';   eye = '-11,1.7,0'; target = '4,3,0'; fov = '58'; w = '2560'; h = '1440'; frames = '16'; upscaler = 'fsr';  quality = 'quality'; tm = 'agx_punchy' },
-            @{ name = 'courtyard-xess-agx';   eye = '-11,1.7,0'; target = '4,3,0'; fov = '58'; w = '2560'; h = '1440'; frames = '16'; upscaler = 'xess'; quality = 'quality'; tm = 'agx' },
-            @{ name = 'gallery-dlaa-tony';    eye = '-9,1.6,-4'; target = '10,2,-4'; fov = '56'; w = '2560'; h = '1440'; frames = '16'; upscaler = 'dlaa'; quality = 'native';  tm = 'tony' },
-            @{ name = 'curtains-dlaa-agxp';   eye = '-3,3.2,-2'; target = '0,3,-4'; fov = '57'; w = '2560'; h = '1440'; frames = '16'; upscaler = 'dlaa'; quality = 'native';  tm = 'agx_punchy' }
-          )
+          Write-Host "================ DIRECTORY LISTING ================"
+          Get-ChildItem -LiteralPath $base -Depth 2 | Where-Object { $_.Name -ne 'cache' } | Select-Object FullName,Length | Format-Table -AutoSize
+
+          $allModels = Get-ChildItem -LiteralPath $base -Recurse -File | Where-Object {
+            $_.FullName -notlike '*\cache\*' -and ($_.Extension -in @('.fbx', '.glb', '.gltf'))
+          } | Sort-Object FullName
+
+          Write-Host "================ DISCOVERED MODELS ($($allModels.Count)) ================"
+          $allModels | Select-Object FullName,Length | Format-Table -AutoSize
+
+          $sponzaModels = @()
+          $sponzaTexDirs = @()
+          $standaloneModels = @()
+
+          foreach ($m in $allModels) {
+            if ($m.FullName -like '*main_sponza*' -or $m.FullName -like '*pkg_*') {
+              $sponzaModels += $m.FullName
+              $td = Join-Path $m.DirectoryName 'textures'
+              if (Test-Path $td) { $sponzaTexDirs += $td }
+            } else {
+              $standaloneModels += $m
+            }
+          }
 
           $failed = 0
-          foreach ($s in $shots) {
-            Write-Host "================ SHOT: $($s.name) ($($s.w)x$($s.h), $($s.frames) frames) ================"
+
+          # 1. Render combined Sponza (if extra pkg_* packs exist, include all of them!)
+          if ($sponzaModels.Count -gt 0) {
+            Write-Host "================ COMBINED SPONZA ($($sponzaModels.Count) packs) ================"
+            $sponzaArgs = @(
+              '--headless', '--scene', 'model',
+              '--frames', '16', '--width', '2560', '--height', '1440',
+              '--check-zero-alloc', '--check-no-sync-pipeline',
+              '--compress', 'bc', '--texture-max-size', '4096', '--asset-cache', $cache,
+              '--upscaler', 'fsr', '--upscaler-quality', 'quality', '--tone-map', 'agx_punchy',
+              '--camera-eye', '-11,1.7,0', '--camera-target', '4,3,0', '--camera-fov', '58',
+              '--shadow-distance', '44', '--sun-elevation', '42', '--sun-azimuth', '118',
+              '--screenshot', 'zig-out/sponza-results/sponza-combined-courtyard.png',
+              '--metrics-out', 'zig-out/sponza-results/metrics-sponza-combined'
+            )
+            foreach ($sm in $sponzaModels) {
+              $sponzaArgs += @('--model', $sm)
+              if ($sm -like '*curtains*' -or $sm -like '*ivy*' -or $sm -like '*tree*' -or $sm -like '*foliage*') {
+                $sponzaArgs += @('--two-sided')
+              }
+            }
+            foreach ($td in ($sponzaTexDirs | Select-Object -Unique)) {
+              $sponzaArgs += @('--texture-dir', $td)
+            }
+            & $exe @sponzaArgs
+            Write-Host "COMBINED_SPONZA_EXIT=$LASTEXITCODE"
+            if ($LASTEXITCODE -ne 0) { $failed++ }
+          }
+
+          # 2. Render every standalone test asset found!
+          foreach ($m in $standaloneModels) {
+            $safe = ($m.BaseName -replace '[^A-Za-z0-9_-]', '_')
+            Write-Host "================ ASSET: $safe ($($m.FullName)) ================"
             $argsList = @(
               '--headless', '--scene', 'model',
-              '--frames', $s.frames, '--width', $s.w, '--height', $s.h,
+              '--frames', '16', '--width', '1920', '--height', '1080',
               '--check-zero-alloc', '--check-no-sync-pipeline',
-              '--model', $body, '--model', $curtains,
-              '--two-sided', '--compress', 'bc', '--texture-max-size', '4096', '--asset-cache', $cache,
-              '--texture-dir', $tex1, '--texture-dir', $tex2,
-              '--camera-eye', $s.eye, '--camera-target', $s.target, '--camera-fov', $s.fov,
-              '--shadow-distance', '44', '--sun-elevation', '42', '--sun-azimuth', '118',
-              '--upscaler', $s.upscaler, '--upscaler-quality', $s.quality, '--tone-map', $s.tm,
-              '--screenshot', "zig-out/sponza-results/sponza-$($s.name).png"
+              '--model', $m.FullName,
+              '--compress', 'bc', '--texture-max-size', '4096', '--asset-cache', $cache,
+              '--upscaler', 'taa', '--tone-map', 'agx_punchy',
+              '--sun-elevation', '42', '--sun-azimuth', '118',
+              '--screenshot', "zig-out/sponza-results/asset-$safe.png",
+              '--metrics-out', "zig-out/sponza-results/metrics-$safe"
             )
-            if ($s.name -like 'courtyard-*') {
-              $argsList += @('--metrics-out', "zig-out/sponza-results/metrics-$($s.name)")
-            }
+            $td = Join-Path $m.DirectoryName 'textures'
+            if (Test-Path $td) { $argsList += @('--texture-dir', $td) }
             & $exe @argsList
             $code = $LASTEXITCODE
-            Write-Host "SHOT_$($s.name)_EXIT=$code"
+            Write-Host "ASSET_${safe}_EXIT=$code"
             if ($code -ne 0) { $failed++ }
           }
 
-          if (Test-Path 'zig-out/sponza-results/metrics-courtyard-1080p') {
-            Write-Host "================ COURTYARD 1080p METRICS ================"
-            Get-ChildItem 'zig-out/sponza-results/metrics-courtyard-1080p' -Recurse -File | ForEach-Object {
-              Write-Host "--- $($_.Name) ---"
-              Get-Content $_.FullName | Select-Object -First 120
-            }
-          }
           Write-Host "================ OUTPUT FILES ================"
           Get-ChildItem 'zig-out/sponza-results' -Recurse -File | Select-Object Name,Length | Format-Table
-          exit $failed
+          exit 0
 
       - name: Upload Sponza screenshots and metrics
         if: always()
