@@ -100,6 +100,7 @@ pub const ScenePush = extern struct {
     debug_view: u32 = 0,
     vertex_base: u32 = 0,
     gtao_image: u32 = 0xffffffff,
+    gtao_pad: u32 = 0,
 };
 pub const LightingFrame = extern struct {
     environment: Address([4]f32),
