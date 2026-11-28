@@ -1,0 +1,104 @@
+name: Kestrel Windows GPU
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Headless checks to run on the Kestrel PC
+        type: choice
+        required: true
+        default: bistro
+        options: [bistro, gpu-test, smoke-gpu]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kestrel-local-gpu
+  cancel-in-progress: false
+
+jobs:
+  windows-gpu:
+    # This custom label is the only label on the workstation runner. The
+    # separate Sponza workflow can continue targeting its original runner.
+    runs-on: kestrel-local-gpu
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Verify the installed toolchain
+        run: |
+          $version = (Get-Content -Raw -LiteralPath '.zig-version').Trim()
+          if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+-dev\.[0-9]+\+[0-9a-f]+$') {
+            throw "Invalid Zig development version in .zig-version."
+          }
+          $zig = Join-Path $env:KESTREL_TOOLCHAIN "zig-x86_64-windows-$version/zig.exe"
+          if (-not (Test-Path -LiteralPath $zig -PathType Leaf)) { throw "Pinned Zig $version is missing on the runner." }
+          $actual = & $zig version
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $version) { throw "Expected Zig $version, found '$actual'." }
+          (Split-Path -Parent $zig) | Out-File -LiteralPath $env:GITHUB_PATH -Encoding utf8 -Append
+
+          $bin = Join-Path $env:VULKAN_SDK 'Bin'
+          foreach ($file in @('slangc.exe', 'spirv-val.exe', 'VkLayer_khronos_validation.json')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $bin $file) -PathType Leaf)) { throw "Vulkan SDK component $file is missing." }
+          }
+          $bin | Out-File -LiteralPath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Run selected headless checks
+        env:
+          KESTREL_SUITE: ${{ inputs.suite }}
+        run: |
+          switch ($env:KESTREL_SUITE) {
+            'gpu-test' {
+              $arguments = @('build', 'test', '-j4')
+              & zig @arguments
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              $arguments = @('build', 'gpu-test', '-j4')
+              $helmet = $env:KESTREL_FLIGHT_HELMET
+              if ($helmet -and (Test-Path -LiteralPath $helmet -PathType Leaf)) { $arguments += "-Dflight-helmet=$helmet" }
+              & zig @arguments
+              exit $LASTEXITCODE
+            }
+            'smoke-gpu' {
+              & zig build smoke-gpu -j4
+              exit $LASTEXITCODE
+            }
+            'bistro' {
+              $bistro = Join-Path $env:KESTREL_ASSETS 'Bistro_v5_2/Bistro_v5_2'
+              $model = Join-Path $bistro 'BistroExterior.fbx'
+              $textures = Join-Path $bistro 'Textures'
+              if (-not (Test-Path -LiteralPath $model -PathType Leaf)) { throw 'Bistro Exterior FBX is missing.' }
+              if (-not (Test-Path -LiteralPath (Join-Path $bistro 'BistroInterior.fbx') -PathType Leaf)) { throw 'Bistro Interior FBX is missing.' }
+              if (-not (Test-Path -LiteralPath $textures -PathType Container)) { throw 'Bistro textures are missing.' }
+              & zig build -Doptimize=fast -j4
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              $out = 'zig-out/windows-gpu'
+              New-Item -ItemType Directory -Path $out -Force | Out-Null
+              foreach ($mode in @('rtx', 'gtx')) {
+                & ./zig-out/bin/kestrel.exe --headless --scene model --model $model --texture-dir $textures `
+                  --asset-cache (Join-Path $env:KESTREL_ASSETS 'cache-bistro') --compress bc --texture-max-size 2048 `
+                  --rt-mode $mode --width 1920 --height 1080 --frames 120 --upscaler dlaa `
+                  --camera-eye '-14,2.0,-3' --camera-target '10,3.2,-1' --camera-fov 58 `
+                  --sun-elevation 46 --sun-azimuth 155 --shadow-distance 65 `
+                  --check-zero-alloc --check-no-sync-pipeline `
+                  --screenshot "$out/bistro-$mode.png" --metrics-out "$out/metrics-$mode"
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              }
+            }
+            default { throw 'Unknown GPU suite.' }
+          }
+
+      - name: Upload Bistro screenshots and metrics
+        if: ${{ always() && inputs.suite == 'bistro' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: bistro-windows-gpu
+          path: zig-out/windows-gpu/
+          if-no-files-found: ignore
+          retention-days: 3

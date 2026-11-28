@@ -110,6 +110,8 @@ FBX はエクスポーターが出力した PBR 透過率・粗さ・IOR を読�
 ```
 
 ### Self-Hosted GPU CI
+この PC の Windows ランナーでは、Actions の **Kestrel Windows GPU** からブランチと検証項目を選んで手動実行できます。項目は Bistro の RTX・非 RT 描画、GPU テスト、GPU スモークテストです。Bistro のスクリーンショットと計測結果は実行結果から取得できます。
+
 Windows GPU ランナー向けの Sponza・多アセット検証ワークフローは `.github/workflows/sponza-test.yml` として `main` に統合済みです（GitHub Actions の `workflow_dispatch` から手動実行）。
 
 ---
