@@ -429,7 +429,7 @@ fn addUiCSources(b: *std.Build, ui: *std.Build.Module) void {
     ui.addImport("earcut_c", earcut_c);
 
     const translate_stbtt = b.addTranslateC(.{
-        .root_source_file = b.path(third_party ++ "/stb/stb_truetype.h"),
+        .root_source_file = b.path(third_party ++ "/stb/kestrel_stb_truetype.h"),
         .target = ui.resolved_target.?,
         .optimize = .debug,
     });
