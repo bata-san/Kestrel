@@ -114,6 +114,7 @@ const TraceBindings = struct {
 const UpsampleBindings = struct {
     depth: rg.Ref(.compute_sampled),
     source: rg.Ref(.compute_sampled),
+    lighting: rg.Ref(.compute_storage_read),
     output: rg.Ref(.compute_storage_write),
 };
 
@@ -238,6 +239,7 @@ pub fn add(
     try builder.addPass("GI bilateral upsample", UpsampleBindings{
         .depth = depth.bind(.compute_sampled),
         .source = gi_raw.bind(.compute_sampled),
+        .lighting = lighting.bind(.compute_storage_read),
         .output = gi_full.bind(.compute_storage_write),
     }, TraceArgs{
         .state = state,
@@ -334,6 +336,7 @@ fn recordTrace(ctx: rg.Context(TraceBindings), args: TraceArgs) anyerror!void {
 
 fn recordUpsample(ctx: rg.Context(UpsampleBindings), args: TraceArgs) anyerror!void {
     var push = basePush(args.state);
+    push.frame.value = try rhi.bufferDeviceAddress(ctx.buffer(.lighting, 0));
     push.depth_image = ctx.image(.depth, 0).sampled.?;
     push.source_image = ctx.image(.source, 0).sampled.?;
     push.destination_image = ctx.image(.output, 0).storage.?;

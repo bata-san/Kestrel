@@ -235,7 +235,8 @@ void gtaoCompute(uint3 id : SV_DispatchThreadID)
     gtaoOutput[push.destination_image][p] = float4(octEncode(bentNormal), visibility, contactShadow);
 }
 
-// Depth-aware bilateral spatial filter to remove slice jitter noise while preserving crisp edges.
+// Strict 3x3 Plane-to-Plane Distance + Normal Edge-Stopping spatial filter:
+// removes slice jitter while preserving razor-sharp corners, moldings, and curtain folds.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void gtaoFilterCompute(uint3 id : SV_DispatchThreadID)
@@ -245,6 +246,7 @@ void gtaoFilterCompute(uint3 id : SV_DispatchThreadID)
 
     int2 p = int2(id.xy);
     int2 maxCoord = int2(uSize) - 1;
+    float2 invSize = 1.0 / float2(uSize);
     float centerDepth = loadDepth(p, maxCoord);
     if (centerDepth <= 1e-6)
     {
@@ -252,46 +254,50 @@ void gtaoFilterCompute(uint3 id : SV_DispatchThreadID)
         return;
     }
 
+    LightingFrame* frame = push.frame;
+    float3 centerWorld = reconstructWorld(p, invSize, centerDepth);
+    float3 viewVec = frame->eye - centerWorld;
+    float viewDist = max(length(viewVec), 1e-4);
+    float3 V = frame->orthographic != 0 ? -frame->view_direction : (viewVec / viewDist);
+    float3 centerN = reconstructNormal(p, maxCoord, invSize, centerDepth, centerWorld, V);
+
     float4 centerVal = sampledImages[push.source_image].Load(int3(p, 0));
     float3 bentAcc = float3(0, 0, 0);
     float visAcc = 0.0;
     float shadowAcc = 0.0;
     float weightSum = 0.0;
-    float shadowWeightSum = 0.0;
 
-    // Relative depth threshold for Reversed-Z edge preservation.
-    float depthEps = max(centerDepth * 0.025, 1e-5);
+    // Strict plane-to-plane tolerance (1.2% of view distance, floor 1.5cm) prevents cross-edge bleed.
+    float planeEps = max(viewDist * 0.012, 0.015);
 
-    [unroll] for (int dy = -2; dy <= 2; ++dy)
+    [unroll] for (int dy = -1; dy <= 1; ++dy)
     {
-        [unroll] for (int dx = -2; dx <= 2; ++dx)
+        [unroll] for (int dx = -1; dx <= 1; ++dx)
         {
             int2 sp = clamp(p + int2(dx, dy), int2(0, 0), maxCoord);
             float sd = sampledImages[push.depth_image].Load(int3(sp, 0)).x;
             if (sd <= 1e-6) continue;
 
-            float depthDiff = abs(sd - centerDepth) / depthEps;
-            float spatialW = exp(-0.22 * float(dx * dx + dy * dy));
-            float depthW = exp(-depthDiff * depthDiff);
-            float w = spatialW * depthW;
+            float3 sampleWorld = reconstructWorld(sp, invSize, sd);
+            float3 sampleN = reconstructNormal(sp, maxCoord, invSize, sd, sampleWorld, V);
+
+            float planeDist = abs(dot(sampleWorld - centerWorld, centerN));
+            float wPlane = exp(-(planeDist / planeEps) * (planeDist / planeEps));
+            float wNormal = pow(saturate(dot(centerN, sampleN)), 16.0);
+            float wSpatial = exp(-0.45 * float(dx * dx + dy * dy));
+            float w = wSpatial * wPlane * wNormal;
 
             float4 sv = sampledImages[push.source_image].Load(int3(sp, 0));
             bentAcc += octDecode(sv.xy) * w;
             visAcc += sv.z * w;
+            shadowAcc += sv.w * w;
             weightSum += w;
-
-            // Tighter 3x3 filter for sun contact shadow to keep contact lines sharp.
-            if (abs(dx) <= 1 && abs(dy) <= 1)
-            {
-                shadowAcc += sv.w * w;
-                shadowWeightSum += w;
-            }
         }
     }
 
     float3 filteredBent = length(bentAcc) > 1e-4 ? normalize(bentAcc) : octDecode(centerVal.xy);
     float filteredVis = weightSum > 1e-4 ? saturate(visAcc / weightSum) : centerVal.z;
-    float filteredShadow = shadowWeightSum > 1e-4 ? saturate(shadowAcc / shadowWeightSum) : centerVal.w;
+    float filteredShadow = weightSum > 1e-4 ? saturate(shadowAcc / weightSum) : centerVal.w;
 
     gtaoOutput[push.destination_image][p] = float4(octEncode(filteredBent), filteredVis, filteredShadow);
 }

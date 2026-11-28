@@ -161,13 +161,13 @@ void upscaleTemporal(uint3 id : SV_DispatchThreadID)
     float3 mean = m1 / 9.0;
     float3 stddev = sqrt(max(m2 / 9.0 - mean * mean, 0.0));
     uint mode = (push.flags >> 1u) & 7u; // 0=fsr, 1=dlaa, 2=dlss, 3=xess
-    float gamma = (mode == 1u) ? 1.35 : 1.15;
+    float gamma = (mode == 1u) ? 1.10 : 1.02;
     float3 clippedHistory = yCoCgToRgb(clipAabb(mean - gamma * stddev, mean + gamma * stddev, historyYcc));
 
     // Motion-adaptive blend factor: converges smoothly when static, responds rapidly under camera motion.
     float2 motionPx = (prevUv - uv) * dispF;
     float motionMag = length(motionPx);
-    float baseAlpha = (mode == 1u) ? 0.10 : 0.125;
+    float baseAlpha = (mode == 1u) ? 0.16 : 0.15;
     float alpha = saturate(baseAlpha + saturate(motionMag * 0.04) * 0.18);
 
     float3 blendedKaris = lerp(clippedHistory, currentKaris, alpha);
