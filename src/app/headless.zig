@@ -53,7 +53,7 @@ const Target = extern struct {
             .width = size.width,
             .height = size.height,
             .format = .rgba8_unorm,
-            .usage = .{ .color_attachment = true, .transfer_src = true },
+            .usage = .{ .color_attachment = true, .transfer_src = true, .sampled = true },
             .name = name,
         });
         errdefer rhi.destroyTexture(texture) catch {};

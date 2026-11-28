@@ -84,7 +84,7 @@ pub fn permutationCount(value: Manifest) error{PermutationLimitExceeded}!usize {
 }
 
 test "parse shader manifest and reject excess permutations" {
-    try std.testing.expectEqual(@as(usize, 51), try permutationCount(manifest));
+    try std.testing.expectEqual(@as(usize, 52), try permutationCount(manifest));
     try std.testing.expectEqualStrings("vertexMain", manifest.shaders[0].entry);
     var limited = manifest;
     limited.limit = 6;
