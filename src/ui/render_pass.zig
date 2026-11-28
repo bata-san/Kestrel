@@ -9,6 +9,11 @@ pub const UiBindings = struct {
     color: rg.Ref(.color_load),
 };
 
+pub const UiBindingsSimple = struct {
+    instances: rg.Ref(.graphics_storage_read),
+    color: rg.Ref(.color_load),
+};
+
 pub const UiPassArgs = struct {
     sdf_pipeline: rhi.Pipeline,
     vector_pipeline: rhi.Pipeline = .none,
@@ -38,32 +43,59 @@ pub fn addUiPass(
     }, args, recordUi);
 }
 
+pub fn addUiPassSimple(
+    builder: *rg.Builder,
+    output: rg.Resource,
+    instance_buffer: rg.Resource,
+    args: UiPassArgs,
+) !void {
+    if (args.instance_count == 0 and args.vector_index_count == 0) return;
+
+    try builder.addPass("UI composite", UiBindingsSimple{
+        .instances = instance_buffer.bind(.graphics_storage_read),
+        .color = output.bind(.color_load),
+    }, args, recordUiSimple);
+}
+
+fn recordUiSimple(ctx: rg.Context(UiBindingsSimple), args: UiPassArgs) anyerror!void {
+    try recordUiCommon(ctx.cmd, ctx.buffer(.instances, 0), ctx.image(.color, 0).view, 0xffff_ffff, args);
+}
+
 fn recordUi(ctx: rg.Context(UiBindings), args: UiPassArgs) anyerror!void {
+    try recordUiCommon(ctx.cmd, ctx.buffer(.instances, 0), ctx.image(.color, 0).view, ctx.image(.backdrop, 0).sampled.?, args);
+}
+
+fn recordUiCommon(
+    cmd: rhi.CommandBuffer,
+    inst_buf: rhi.Buffer,
+    color_view: rhi.TextureView,
+    backdrop_slot: u32,
+    args: UiPassArgs,
+) anyerror!void {
     const vp = [2]f32{
         @floatFromInt(args.viewport.width),
         @floatFromInt(args.viewport.height),
     };
 
-    try rhi.beginRendering(ctx.cmd, args.viewport, .{
-        .view = ctx.image(.color, 0).view,
+    try rhi.beginRendering(cmd, args.viewport, .{
+        .view = color_view,
         .layout = .color_attachment,
         .load = true,
     });
-    defer rhi.endRendering(ctx.cmd) catch {};
+    defer rhi.endRendering(cmd) catch {};
 
-    try rhi.setViewportAndScissor(ctx.cmd, args.viewport);
+    try rhi.setViewportAndScissor(cmd, args.viewport);
 
     if (args.instance_count > 0) {
         const push: gpu.UiSdfPush = .{
-            .instances = .{ .value = try rhi.bufferDeviceAddress(ctx.buffer(.instances, 0)) },
+            .instances = .{ .value = try rhi.bufferDeviceAddress(inst_buf) },
             .viewport = vp,
-            .backdrop_image = ctx.image(.backdrop, 0).sampled.?,
+            .backdrop_image = backdrop_slot,
             .sampler_index = args.sampler_index,
         };
-        try rhi.bindGraphicsPipeline(ctx.cmd, args.sdf_pipeline);
-        try rhi.pushConstants(ctx.cmd, args.sdf_pipeline, std.mem.asBytes(&push));
-        // 6 vertices per instanced SDF quad (2 triangles), fetched from BDA in vertex shader.
-        try rhi.draw(ctx.cmd, 6 * args.instance_count);
+        try rhi.bindGraphicsPipeline(cmd, args.sdf_pipeline);
+        try rhi.pushConstants(cmd, args.sdf_pipeline, std.mem.asBytes(&push));
+        try rhi.draw(cmd, 6 * args.instance_count);
     }
 
     if (args.vector_index_count > 0 and args.vector_pipeline.bits != 0) {
@@ -72,9 +104,10 @@ fn recordUi(ctx: rg.Context(UiBindings), args: UiPassArgs) anyerror!void {
             .viewport = vp,
             .pad = .{ 0, 0 },
         };
-        try rhi.bindGraphicsPipeline(ctx.cmd, args.vector_pipeline);
-        try rhi.pushConstants(ctx.cmd, args.vector_pipeline, std.mem.asBytes(&vpush));
-        try rhi.bindIndices32(ctx.cmd, args.vector_index_buffer);
-        try rhi.drawIndexedRange(ctx.cmd, 0, args.vector_index_count, 0);
+        try rhi.bindGraphicsPipeline(cmd, args.vector_pipeline);
+        try rhi.pushConstants(cmd, args.vector_pipeline, std.mem.asBytes(&vpush));
+        try rhi.bindIndices32(cmd, args.vector_index_buffer);
+        try rhi.drawIndexedRange(cmd, 0, args.vector_index_count, 0);
     }
 }
+

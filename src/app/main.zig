@@ -4,6 +4,7 @@ const core = @import("core");
 const rhi = @import("rhi");
 const rg = @import("rendergraph");
 const renderer = @import("renderer");
+const ui = @import("ui");
 const asset = @import("asset");
 const app_options = @import("app_options");
 const windowed = @import("windowed.zig");
@@ -39,6 +40,7 @@ const Options = struct {
     rt_mode: renderer.render_scene.RtMode = .auto,
     ev100: f32 = 14,
     debug_lines: bool = false,
+    ui_demo: bool = false,
     extent: rhi.Extent2D = headless.extent,
     frames: ?u64 = null,
     exposure: ?renderer.render_scene.Exposure = null,
@@ -155,6 +157,8 @@ fn parseOptions(iter: *std.process.Args.Iterator, allocator: std.mem.Allocator) 
             opts.debug_view = std.meta.stringToEnum(renderer.render_scene.DebugView, value) orelse return error.InvalidDebugView;
         } else if (std.mem.eql(u8, arg, "--debug-lines")) {
             opts.debug_lines = true;
+        } else if (std.mem.eql(u8, arg, "--ui-demo")) {
+            opts.ui_demo = true;
         } else if (std.mem.eql(u8, arg, "--width")) {
             opts.extent.width = try std.fmt.parseUnsigned(u32, iter.next() orelse return error.MissingWidth, 10);
         } else if (std.mem.eql(u8, arg, "--height")) {
@@ -352,8 +356,17 @@ fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.m
     else
         try renderer.Scene.init(opts.scene, pipelines);
     defer pass.retire() catch {};
+    var ui_scratch = try core.memory.Arena.init(16 * 1024 * 1024);
+    defer ui_scratch.deinit() catch {};
+    var ui_overlay: ?ui.demo_overlay.DemoOverlay = if (opts.ui_demo)
+        try ui.demo_overlay.DemoOverlay.init(persistent, &ui_scratch, pipelines, opts.extent)
+    else
+        null;
+    defer if (ui_overlay) |overlay| overlay.retire();
+
     var graph: renderer.FrameGraph = .{};
     defer graph.retire() catch {};
+    if (ui_overlay) |*overlay| graph.overlay = overlay.hook();
     // The graph10 glow workload is faster on graphics on the RTX 2080. Keep the dedicated
     // compute path available for diagnostics, and leave the tier default for other scenes.
     graph.graph.async_compute = if (opts.scene == .graph10 and opts.rg_async == .auto) .off else opts.rg_async;
