@@ -34,12 +34,13 @@ Kestrel は Zig 製の 3D ゲームエンジンです。GTX 10 世代から RTX 
 M0〜M2c（基盤・RHI・レンダーグラフ）、R0 以降のモダン PBR 描画パイプライン、および T17〜T22 のゲームエンジン基盤が `main` に統合され、実機 GPU で検証されています。
 
 ### 稼働中の主要サブシステム
-- **レンダーグラフ（M2a〜M2c / C4・C5）**: 64 パス / 64 リソース対応（`u64` マスク）、自動バリア、VRAM メモリエイリアシング（`-42%〜-50%`）、履歴リソース、専用非同期コンピュートキュー、キュー別 GPU タイムスタンプ、偏執モード検証。
-- **現行 PBR 描画パイプライン**:
-  - **影・大気**: カスケードシャドウマップ（CSM）＋スクリーン空間太陽接触影＋ボリューメトリックサンシャフト＋物理ベース大気。
+- **RHI / レンダーグラフ（M1a〜M2c / C4・C5 / HW RT）**: Vulkan bindless、HW レイトレーシング（`src/rhi/rt.zig`: BLAS/TLAS 構築 + `VK_KHR_ray_query`）、64 パス / 64 リソース対応レンダーグラフ、自動バリア、VRAM エイリアシング（`-42%〜-50%`）、履歴リソース、専用非同期コンピュートキュー、キュー別 GPU タイムスタンプ、偏執モード検証。
+- **現行ハイブリッド PBR 描画パイプライン**:
+  - **ハイブリッド反射・Hi-Z**: Hi-Z 深度ピラミッド（`hiz.zig`）＋ HDR ミップチェーン（`hdr_mip.slang`）＋ ハイブリッド鏡面反射（`ssr.zig` / `rt_common.slang`：Hi-Z SSR ＋ 選択的 RTX 反射 ＋ ボクセルフォールバック。`--rt-mode auto|rtx|gtx` で切替）。
+  - **光源・影・大気**: CSM ＋ 太陽接触影 ＋ ボリューメトリックサンシャフト ＋ 物理ベース大気。加えて、エミッシブ幾何から最大 128 灯を抽出する `16×4×16` 128bit ビットマスクグリッド（`emissive.zig`：境界シームなし・16 KB L1 常駐）＋ ソフト局所シャドウ。
   - **AO / GI**: GTAO ＋ ワールド空間ベントノーマル ＋ 3×3 Plane-to-Plane エッジ保持デノイザ。ワールド空間 3D ボクセル GI（`128×64×128` mip0 + `64×32×64` mip1、水密重心ボクセル化、境界ゼロ保護付きブランチレス trilinear 6-cone VCT）。
-  - **マテリアル・ポスト**: Fdez-Agüera（2019）Multi-Scattering PBR ＋ Burley 拡散 ＋ 16× 異方性フィルタ ＋ 布地 SSS/Sheen ＋ 石床マイクロラフネス ＋ 暖色太陽光／寒色 GI 対比。5-mip Karis PBR ブルーム、AgX / AgX Punchy / Tony McMapface / ACES、統一テンポラル AA / アップスケール（TAA+CAS・DLAA・FSR・DLSS・XeSS）。
-- **エンジン・アセット基盤（T17〜T22）**: glTF 2.0 / FBX（ufbx）、BC7/BC5 圧縮 & KTX2 キャッシュ（上流 XXH3 互換）、ECS & Transform 階層、CPU ワイド BVH / BLAS / TLAS（T17）、Tracy（T18）、XInput & アクションマッピング & 決定論リプレイ（T19）、Jolt Physics（T20）、Recast/Detour（T21）、クッカー / pak / `kestrel build` 基盤（T22）。
+  - **マテリアル・ポスト**: Fdez-Agüera（2019）Multi-Scattering PBR ＋ Burley 拡散 ＋ 16× AF ＋ 薄板ガラス透過/抑制反射（Bistro 対応）＋ 布地 SSS/Sheen ＋ 石床マイクロラフネス ＋ 暖色太陽光／寒色 GI 対比。5-mip Karis ブルーム、AgX / AgX Punchy / Tony McMapface / ACES、統一テンポラル AA / アップスケール（TAA+CAS・DLAA・FSR・DLSS・XeSS）。
+- **エンジン・アセット基盤（T17〜T22）**: glTF 2.0 / FBX（ufbx・ORCA Bistro 内外装自動合成 & 重複メッシュ除去）、PNG / JPEG / DDS（BC1〜BC5・RGBA8・BGRA8）、BC7/BC5 圧縮 & KTX2 キャッシュ（上流 XXH3 互換）、ECS & Transform 階層、CPU ワイド BVH / BLAS / TLAS（T17）、Tracy（T18）、XInput & アクションマッピング & 決定論リプレイ（T19）、Jolt Physics（T20）、Recast/Detour（T21）、クッカー / pak / `kestrel build` 基盤（T22）。
 
 ### 実機ベンチマーク抜粋（確保 0・同期パイプライン生成 0・検証エラー 0）
 
@@ -82,8 +83,8 @@ flowchart TB
 |---|---|---|
 | **ジオメトリ** | フォワード描画 + 深度プリパス | クラスタ階層 LOD + 2 パス Hi-Z カリング + ビジビリティバッファ（T1+ メッシュシェーダ / 微小三角形 SW ラスタ） |
 | **影** | カスケードシャドウマップ（CSM）+ 接触影 | キャッシュ式仮想シャドウマップ（VSM、ダーティページのみ更新） |
-| **GI / AO** | GTAO + ベントノーマル + 3D ボクセル GI（6-cone VCT） | サーフェスキャッシュ + ワールド空間プローブ GI + スクリーンスペース接触 GI |
-| **追跡バックエンド** | CPU ワイド BVH / BLAS / TLAS 基盤済み（T17） | T0/T1: 自前 GPU SW BVH、T2: HW ray query（Slang 特殊化で GI ロジック 1 本化） |
+| **GI / AO / 鏡面** | GTAO + ベントノーマル + 3D ボクセル GI + Hi-Z SSR / 選択的 RTX 反射 + エミッシブ 128 灯グリッド | サーフェスキャッシュ + ワールド空間プローブ GI + スクリーンスペース接触 GI + 統合鏡面 |
+| **追跡バックエンド** | CPU ワイド BVH（T17）+ Vulkan HW BLAS/TLAS & `ray_query`（`--rt-mode auto\|rtx\|gtx`）稼働中 | T0/T1: 自前 GPU SW BVH、T2: HW ray query による GI 統一バックエンド |
 | **AA / アップスケール** | TAA+CAS / DLAA / FSR / DLSS / XeSS | ビジビリティバッファ カバレッジ AA + 任意オプションのアップスケール |
 
 ### 将来構成（M3〜M6）のパス別 GPU 目標予算（ms / RTX 4070 級 WQHD）
