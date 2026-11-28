@@ -95,10 +95,113 @@ float3 decodeSrgb(float3 x)
     return select(x <= 0.04045, x / 12.92, pow((x + 0.055) / 1.055, 2.4));
 }
 
+float perceptualLuma(float3 hdr, float expScale)
+{
+    float3 c = max(hdr * expScale, 0.0);
+    float y = dot(c, float3(0.2126, 0.7152, 0.0722));
+    // Fast perceptual luma in [0, 1] matching display contrast for edge detection.
+    return sqrt(y / (1.0 + y));
+}
+
+float3 tonemapHdr(float3 hdr, float3 bloom, float expScale)
+{
+    float3 c = lerp(hdr, bloom, 0.045) * expScale;
+    return tone.aces != 0 ? aces(c) : agx(c);
+}
+
+float3 loadHdrClamped(int2 p, int2 maxCoord)
+{
+    return sampledImages[tone.image].Load(int3(clamp(p, int2(0, 0), maxCoord), 0)).rgb;
+}
+
+// Native-resolution edge-aware anti-aliasing (FXAA 3.11 style) evaluated in display space
+// with zero extra render passes or VRAM.
+float3 applyNativeFxaa(int2 p, int2 maxCoord, float3 centerHdr, float3 bloom, float expScale)
+{
+    float3 centerDisplay = tonemapHdr(centerHdr, bloom, expScale);
+
+    float lM  = perceptualLuma(centerHdr, expScale);
+    float lN  = perceptualLuma(loadHdrClamped(p + int2( 0, -1), maxCoord), expScale);
+    float lS  = perceptualLuma(loadHdrClamped(p + int2( 0,  1), maxCoord), expScale);
+    float lW  = perceptualLuma(loadHdrClamped(p + int2(-1,  0), maxCoord), expScale);
+    float lE  = perceptualLuma(loadHdrClamped(p + int2( 1,  0), maxCoord), expScale);
+
+    float lMin = min(lM, min(min(lN, lS), min(lW, lE)));
+    float lMax = max(lM, max(max(lN, lS), max(lW, lE)));
+    float lRange = lMax - lMin;
+    if (lRange < max(0.0312, lMax * 0.125))
+        return centerDisplay;
+
+    float lNW = perceptualLuma(loadHdrClamped(p + int2(-1, -1), maxCoord), expScale);
+    float lNE = perceptualLuma(loadHdrClamped(p + int2( 1, -1), maxCoord), expScale);
+    float lSW = perceptualLuma(loadHdrClamped(p + int2(-1,  1), maxCoord), expScale);
+    float lSE = perceptualLuma(loadHdrClamped(p + int2( 1,  1), maxCoord), expScale);
+
+    float edgeH = abs((lNW + lNE) - 2.0 * lN) + 2.0 * abs((lW + lE) - 2.0 * lM) + abs((lSW + lSE) - 2.0 * lS);
+    float edgeV = abs((lNW + lSW) - 2.0 * lW) + 2.0 * abs((lN + lS) - 2.0 * lM) + abs((lNE + lSE) - 2.0 * lE);
+    bool isHorizontal = edgeH >= edgeV;
+
+    float l1 = isHorizontal ? lN : lW;
+    float l2 = isHorizontal ? lS : lE;
+    float grad1 = abs(l1 - lM);
+    float grad2 = abs(l2 - lM);
+    int stepSign = grad1 >= grad2 ? -1 : 1;
+    int2 perpStep = isHorizontal ? int2(0, stepSign) : int2(stepSign, 0);
+    int2 edgeStep = isHorizontal ? int2(1, 0) : int2(0, 1);
+
+    float lOpp = stepSign < 0 ? l1 : l2;
+    float gradScaled = max(grad1, grad2) * 0.25;
+    float lEdgeAvg = 0.5 * (lM + lOpp);
+
+    // Search along the edge in both directions (up to 6 texels each way).
+    int distN = 6;
+    int distP = 6;
+    float lEndN = 0.0;
+    float lEndP = 0.0;
+    [unroll] for (int i = 1; i <= 6; ++i)
+    {
+        if (distN == 6)
+        {
+            int2 q = p - edgeStep * i;
+            float lq = 0.5 * (perceptualLuma(loadHdrClamped(q, maxCoord), expScale) +
+                              perceptualLuma(loadHdrClamped(q + perpStep, maxCoord), expScale));
+            if (abs(lq - lEdgeAvg) >= gradScaled) { distN = i; lEndN = lq - lEdgeAvg; }
+        }
+        if (distP == 6)
+        {
+            int2 q = p + edgeStep * i;
+            float lq = 0.5 * (perceptualLuma(loadHdrClamped(q, maxCoord), expScale) +
+                              perceptualLuma(loadHdrClamped(q + perpStep, maxCoord), expScale));
+            if (abs(lq - lEdgeAvg) >= gradScaled) { distP = i; lEndP = lq - lEdgeAvg; }
+        }
+    }
+
+    bool closerN = distN < distP;
+    float lEndCloser = closerN ? lEndN : lEndP;
+    bool goodSpan = (lEndCloser < 0.0) != ((lM - lEdgeAvg) < 0.0);
+    float spanLen = float(distN + distP);
+    float edgeBlend = goodSpan ? saturate(0.5 - float(min(distN, distP)) / max(spanLen, 1.0)) : 0.0;
+
+    // Gentle subpixel anti-aliasing capped to preserve crisp stone & fabric detail.
+    float lAvg = (2.0 * (lN + lS + lW + lE) + (lNW + lNE + lSW + lSE)) / 12.0;
+    float subpix = saturate(abs(lAvg - lM) / lRange);
+    float subpixBlend = smoothstep(0.0, 1.0, subpix);
+    subpixBlend = subpixBlend * subpixBlend * 0.45;
+
+    float finalBlend = max(edgeBlend, subpixBlend);
+    if (finalBlend <= 1e-4)
+        return centerDisplay;
+
+    float3 neighborDisplay = tonemapHdr(loadHdrClamped(p + perpStep, maxCoord), bloom, expScale);
+    return lerp(centerDisplay, neighborDisplay, finalBlend);
+}
+
 [shader("fragment")]
 float4 toneFragment(float4 pixel : SV_Position) : SV_Target
 {
-    float3 color = sampledImages[tone.image].Load(int3(int2(pixel.xy), 0)).rgb;
+    int2 p = int2(pixel.xy);
+    int2 maxCoord = int2(int(tone.size.width) - 1, int(tone.size.height) - 1);
+    float3 color = sampledImages[tone.image].Load(int3(p, 0)).rgb;
     float2 uv = pixel.xy / float2(tone.size.width, tone.size.height);
     if (tone.debug_view == 10)
     {
@@ -125,8 +228,11 @@ float4 toneFragment(float4 pixel : SV_Position) : SV_Target
     {
         float3 blurred = sampledImages[tone.bloom].SampleLevel(globalSamplers[2], uv, 0).rgb;
         float ev = tone.automatic != 0 ? (*tone.adapted).x : tone.ev100;
-        color = lerp(color, blurred, 0.045) * hdrUnit * exp2(-ev + tone.compensation) / 1.2;
-        color = tone.aces != 0 ? aces(color) : agx(color);
+        float expScale = hdrUnit * exp2(-ev + tone.compensation) / 1.2;
+        if (tone.debug_view == 0)
+            color = applyNativeFxaa(p, maxCoord, color, blurred, expScale);
+        else
+            color = tonemapHdr(color, blurred, expScale);
     }
     // Dither in the 8-bit output domain, including on sRGB attachments.
     float noise = frac(52.9829189 * frac(dot(floor(pixel.xy), float2(0.06711056, 0.00583715))));
