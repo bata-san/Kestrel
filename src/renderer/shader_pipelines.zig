@@ -99,6 +99,7 @@ pub fn request(format: rhi.Format, codes: Codes) !Handles {
                 .gi => @sizeOf(gpu.GiPush),
                 .ssr => @sizeOf(gpu.SsrPush),
                 .upscale => @sizeOf(gpu.UpscalePush),
+                .ui_blur => @sizeOf(gpu.UiBlurPush),
                 .ui_sdf => @sizeOf(gpu.UiSdfPush),
                 .ui_vector => @sizeOf(gpu.UiVectorPush),
             };

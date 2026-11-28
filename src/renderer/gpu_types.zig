@@ -283,6 +283,8 @@ pub const UiSdfInstance = extern struct {
     border_rgba: [4]f32,
     shadow_rgba: [4]f32,
     radius: [4]f32,
+    uv_min: [2]f32,
+    uv_max: [2]f32,
     border_width: f32,
     shadow_blur: f32,
     shadow_offset_y: f32,
@@ -291,6 +293,13 @@ pub const UiSdfInstance = extern struct {
     kind: u32,
     pad0: u32 = 0,
     pad1: u32 = 0,
+};
+pub const UiBlurPush = extern struct {
+    source_image: u32,
+    destination_image: u32,
+    sampler_index: u32,
+    pad: u32 = 0,
+    dst_size: Extent,
 };
 pub const UiSdfPush = extern struct {
     instances: Address(UiSdfInstance),
@@ -312,7 +321,7 @@ pub const types = .{
     Vertex,        Instance,       CubePush,       Extent,        PostPush, Matrix,    SurfaceMap,    Surface,        Placement,
     Punctual,      DebugVertex,    SceneStreams,   ScenePush,     DfgPush,  TonePush,  RtInstance,    EmissiveLight,  ReflectionInfo,
     LightingFrame, AerialSample,   AtmospherePush, ExposurePush,  HizPush,  GtaoPush,  GiPush,        SsrPush,        UpscalePush,
-    UiSdfInstance, UiSdfPush,      UiVectorVertex, UiVectorPush,
+    UiSdfInstance, UiSdfPush,      UiBlurPush,     UiVectorVertex, UiVectorPush,
 };
 
 pub fn name(comptime T: type) []const u8 {

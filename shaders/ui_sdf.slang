@@ -33,8 +33,9 @@ UiSdfVarying uiSdfVertex(uint vertex_id : SV_VertexID)
     uint corner_id = vertex_id % 6;
     UiSdfInstance inst = push.instances[inst_id];
 
-    // Expand quad bounds by shadow blur + offset so soft shadows never clip at quad edges.
-    float pad = inst.shadow_blur * 2.0 + abs(inst.shadow_offset_y) + inst.border_width + 2.0;
+    float pad = (inst.kind == 3)
+        ? 0.0
+        : (inst.shadow_blur * 2.0 + abs(inst.shadow_offset_y) + inst.border_width + 2.0);
     float2 expand_min = inst.rect_min - pad;
     float2 expand_max = inst.rect_max + pad;
     float2 corner = kQuadCorners[corner_id];
@@ -55,9 +56,22 @@ float4 uiSdfFragment(UiSdfVarying input) : SV_Target
 {
     UiSdfInstance inst = push.instances[input.instance_id];
 
-    // Hierarchical scissor clipping
     if (any(input.screen_pos < inst.clip_min) || any(input.screen_pos > inst.clip_max))
         discard;
+
+    // Kind 3: Crisp antialiased TrueType glyph atlas
+    if (inst.kind == 3)
+    {
+        if (inst.texture_slot == 0xffffffff) discard;
+        float2 atlas_uv = lerp(inst.uv_min, inst.uv_max, saturate(input.uv));
+        float glyph_a = sampledImages[NonUniformResourceIndex(inst.texture_slot)].Sample(
+            globalSamplers[NonUniformResourceIndex(push.sampler_index)],
+            atlas_uv
+        ).a;
+        float a = inst.fill_rgba.a * glyph_a;
+        if (a <= 1e-3) discard;
+        return float4(inst.fill_rgba.rgb, a);
+    }
 
     float2 center = 0.5 * (inst.rect_min + inst.rect_max);
     float2 half_size = max(0.5 * (inst.rect_max - inst.rect_min), float2(0.5, 0.5));
@@ -66,9 +80,8 @@ float4 uiSdfFragment(UiSdfVarying input) : SV_Target
     float d = sdRoundedBox(local, half_size, inst.radius);
     float aa = max(fwidth(d), 0.75);
 
-    // Soft elevation shadow (Apple HIG / shadcn card lift)
     float4 out_col = float4(0.0, 0.0, 0.0, 0.0);
-    if (inst.shadow_rgba.a > 1e-4 && inst.shadow_blur > 0.25)
+    if (inst.kind != 4 && inst.kind != 5 && inst.shadow_rgba.a > 1e-4 && inst.shadow_blur > 0.25)
     {
         float sd_shadow = sdRoundedBox(local - float2(0.0, inst.shadow_offset_y), half_size, inst.radius);
         float shadow_cov = 1.0 - smoothstep(-inst.shadow_blur * 0.25, inst.shadow_blur, sd_shadow);
@@ -76,29 +89,33 @@ float4 uiSdfFragment(UiSdfVarying input) : SV_Target
         out_col = float4(inst.shadow_rgba.rgb * sa, sa);
     }
 
-    // Surface fill (solid, Apple vibrancy backdrop, bindless image, or MSDF text)
     float fill_cov = 1.0 - smoothstep(-aa, aa, d);
     if (fill_cov > 1e-4)
     {
         float4 surface = inst.fill_rgba;
-        if (inst.kind == 1 && inst.texture_slot != 0xffffffff)
+        if (inst.kind == 4)
         {
+            // Vertical gradient (fill_rgba = top, shadow_rgba = bottom) for Sky Time-of-Day card
+            surface = lerp(inst.fill_rgba, inst.shadow_rgba, saturate(input.uv.y));
+        }
+        else if (inst.kind == 5)
+        {
+            // Horizontal 3-stop Kelvin temperature gradient (warm orange -> white -> cool blue)
+            float u = saturate(input.uv.x);
+            float3 warm = float3(0.98, 0.55, 0.24);
+            float3 mid  = float3(0.98, 0.96, 0.94);
+            float3 cool = float3(0.42, 0.68, 1.00);
+            surface.rgb = (u < 0.5) ? lerp(warm, mid, u * 2.0) : lerp(mid, cool, (u - 0.5) * 2.0);
+            surface.a = 1.0;
+        }
+        else if (inst.kind == 1 && inst.texture_slot != 0xffffffff)
+        {
+            float2 sub_uv = lerp(inst.uv_min, inst.uv_max, saturate(input.uv));
             float4 tex = sampledImages[NonUniformResourceIndex(inst.texture_slot)].Sample(
                 globalSamplers[NonUniformResourceIndex(push.sampler_index)],
-                saturate(input.uv)
+                sub_uv
             );
             surface *= tex;
-        }
-        else if (inst.kind == 2 && inst.texture_slot != 0xffffffff)
-        {
-            // Multi-channel SDF (MSDF) glyph rendering for crisp text at any infinite-canvas zoom
-            float3 msdf = sampledImages[NonUniformResourceIndex(inst.texture_slot)].Sample(
-                globalSamplers[NonUniformResourceIndex(push.sampler_index)],
-                saturate(input.uv)
-            ).rgb;
-            float sig_dist = max(min(msdf.r, msdf.g), min(max(msdf.r, msdf.g), msdf.b)) - 0.5;
-            float glyph_cov = saturate(sig_dist / max(fwidth(sig_dist), 1e-4) + 0.5);
-            surface.a *= glyph_cov;
         }
         else if (inst.vibrancy_amount > 1e-4 && push.backdrop_image != 0xffffffff)
         {
@@ -107,12 +124,12 @@ float4 uiSdfFragment(UiSdfVarying input) : SV_Target
                 globalSamplers[NonUniformResourceIndex(push.sampler_index)],
                 saturate(screen_uv)
             ).rgb;
-            // Subtle vibrancy tint blend: frosted glass lifts dark zinc surfaces cleanly
-            surface.rgb = lerp(surface.rgb, lerp(backdrop, surface.rgb, surface.a), inst.vibrancy_amount);
-            surface.a = max(surface.a, inst.vibrancy_amount * 0.92);
+            float luma = dot(backdrop, float3(0.2126, 0.7152, 0.0722));
+            float3 vibrant_bg = lerp(float3(luma, luma, luma), backdrop, 1.15) * 0.65;
+            surface.rgb = lerp(vibrant_bg, surface.rgb, surface.a);
+            surface.a = max(surface.a, 0.96);
         }
 
-        // Crisp 1px shadcn hairline inner border
         if (inst.border_width > 0.01 && inst.border_rgba.a > 1e-4)
         {
             float border_mask = smoothstep(-inst.border_width - aa, -inst.border_width + aa, d);

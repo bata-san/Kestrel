@@ -404,7 +404,9 @@ fn addUiCSources(b: *std.Build, ui: *std.Build.Module) void {
     });
     c_module.addIncludePath(b.path(third_party ++ "/nanosvg"));
     c_module.addIncludePath(b.path(third_party ++ "/earcut"));
+    c_module.addIncludePath(b.path(third_party ++ "/stb"));
     c_module.addCSourceFile(.{ .file = b.path(third_party ++ "/nanosvg/kestrel_nanosvg.c"), .flags = &.{"-std=c11"} });
+    c_module.addCSourceFile(.{ .file = b.path(third_party ++ "/stb/kestrel_stb_truetype.c"), .flags = &.{"-std=c11"} });
     c_module.addCSourceFile(.{ .file = b.path(third_party ++ "/earcut/kestrel_earcut.cpp"), .flags = &.{ "-std=c++17", "-fno-exceptions", "-fno-rtti" } });
     ui.linkLibrary(b.addLibrary(.{ .name = "kestrel-ui-c", .root_module = c_module }));
 
@@ -425,6 +427,15 @@ fn addUiCSources(b: *std.Build, ui: *std.Build.Module) void {
     const earcut_c = translate_earcut.createModule();
     earcut_c.link_libc = null;
     ui.addImport("earcut_c", earcut_c);
+
+    const translate_stbtt = b.addTranslateC(.{
+        .root_source_file = b.path(third_party ++ "/stb/kestrel_stb_truetype.h"),
+        .target = ui.resolved_target.?,
+        .optimize = .debug,
+    });
+    const stbtt_c = translate_stbtt.createModule();
+    stbtt_c.link_libc = null;
+    ui.addImport("stb_truetype_c", stbtt_c);
 }
 
 fn sdkTool(b: *std.Build, name: []const u8) ?[]const u8 {

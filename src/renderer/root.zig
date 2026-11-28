@@ -156,7 +156,7 @@ pub const FrameTarget = struct {
             .width = self.extent.width,
             .height = self.extent.height,
             .format = self.format,
-            .usage = .{ .color_attachment = true, .transfer_src = true },
+            .usage = .{ .color_attachment = true, .transfer_src = true, .sampled = true },
             .name = "Frame color",
         } }, .{ .image = self.image }, self.initial);
     }
