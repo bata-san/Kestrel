@@ -7,6 +7,9 @@ const pipelines = @import("../shader_pipelines.zig");
 const atmosphere = @import("atmosphere.zig");
 const exposure = @import("exposure.zig");
 const shadows = @import("shadows.zig");
+const gtao = @import("gtao.zig");
+const gi = @import("gi.zig");
+const upscaler = @import("upscaler.zig");
 const Post = @import("../graph10.zig").Post;
 const Arena = @import("core").memory.Arena;
 
@@ -33,6 +36,8 @@ const Texture = struct {
 pub const Pass = struct {
     pipelines: pipelines.Handles,
     atmosphere_state: *atmosphere.State,
+    gi_state: *gi.State,
+    upscaler_state: *upscaler.State,
     adapted: rhi.Buffer = .none,
     textures: []Texture,
     scene: rhi.Buffer = .none,
@@ -56,8 +61,14 @@ pub const Pass = struct {
         @memcpy(transparent, source.transparent);
         const atmosphere_state = try persistent.create(atmosphere.State);
         atmosphere_state.* = try .init();
+        const gi_state = try persistent.create(gi.State);
+        gi_state.* = try gi.State.init(source.bounds);
+        const upscaler_state = try persistent.create(upscaler.State);
+        upscaler_state.* = upscaler.State.init(view.upscaler);
         var self: Pass = .{
             .atmosphere_state = atmosphere_state,
+            .gi_state = gi_state,
+            .upscaler_state = upscaler_state,
             .pipelines = handles,
             .view = view,
             .textures = textures,
@@ -113,6 +124,7 @@ pub const Pass = struct {
         self.index_desc = .{
             .size = @max(4, source.indices.len * @sizeOf(u32)),
             .usage = .{ .transfer_dst = true, .storage = true, .index = true },
+            .device_address = true,
             .name = "Scene indices",
         };
         self.scene = try rhi.createBuffer(self.scene_desc);
@@ -145,6 +157,8 @@ pub const Pass = struct {
     }
 
     pub fn retire(self: Pass) void {
+        self.upscaler_state.retire();
+        self.gi_state.retire();
         self.atmosphere_state.retire();
         if (self.adapted.bits != 0) rhi.destroyBuffer(self.adapted) catch {};
         if (self.dfg.bits != 0) rhi.destroyBuffer(self.dfg) catch {};
@@ -193,6 +207,8 @@ pub const Pass = struct {
         environment: rg.Ref(.graphics_storage_read),
         aerial: rg.Ref(.graphics_storage_read),
         shadow_maps: [shadows.count]rg.Ref(.fragment_sampled),
+        gtao_map: rg.Ref(.fragment_sampled),
+        gi_map: rg.Ref(.fragment_sampled),
         color: rg.Ref(.color_load),
     };
     const LineBindings = struct {
@@ -212,6 +228,7 @@ pub const Pass = struct {
     const Frame = struct {
         pass: *const Pass,
         extent: rhi.Extent2D,
+        jitter: [2]f32 = .{ 0, 0 },
 
         fn aspect(self: Frame) f32 {
             return @as(f32, @floatFromInt(self.extent.width)) / @as(f32, @floatFromInt(self.extent.height));
@@ -220,7 +237,14 @@ pub const Pass = struct {
     const ShadowFrame = struct { frame: Frame, cascade: usize };
     const ColorFrame = struct { frame: Frame, blend: bool };
 
-    pub fn add(self: *const Pass, builder: *rg.Builder, extent: rhi.Extent2D, output: rg.Resource, depth: rg.Resource) !void {
+    pub fn renderExtent(self: *const Pass, display: rhi.Extent2D) rhi.Extent2D {
+        return upscaler.renderExtent(display, self.view.upscaler, self.view.upscaler_quality);
+    }
+
+    pub fn add(self: *const Pass, builder: *rg.Builder, display_extent: rhi.Extent2D, output: rg.Resource, depth: rg.Resource) !void {
+        const extent = self.renderExtent(display_extent);
+        const temporal = upscaler.isTemporal(self.view.upscaler);
+        const jitter = upscaler.jitterPixels(self.upscaler_state.frame_index, self.view.upscaler);
         const scene = try builder.import(.{ .buffer = self.scene_desc }, .{ .buffer = self.scene }, .after(.graphics_storage_read));
         const indices = try builder.import(.{ .buffer = self.index_desc }, .{ .buffer = self.indices }, .after(.vertex_index_storage_read));
         const dfg = try builder.import(.{ .buffer = dfg_desc }, .{ .buffer = self.dfg }, .after(.compute_storage_write));
@@ -231,7 +255,8 @@ pub const Pass = struct {
             .usage = .{ .color_attachment = true, .sampled = true },
             .name = "PBR HDR scene color",
         } });
-        const frame: Frame = .{ .pass = self, .extent = extent };
+        const frame: Frame = .{ .pass = self, .extent = extent, .jitter = jitter };
+        const display_frame: Frame = .{ .pass = self, .extent = display_extent, .jitter = .{ 0, 0 } };
         const air = try self.atmosphere_state.add(builder, self.view, extent, self.pipelines);
         const shadow_names = [_][:0]const u8{ "Sun shadow 1", "Sun shadow 2", "Sun shadow 3", "Sun shadow 4" };
         var shadow_maps: [shadows.count]rg.Ref(.fragment_sampled) = undefined;
@@ -255,6 +280,9 @@ pub const Pass = struct {
             .indices = indices.bind(.vertex_index_storage_read),
             .depth = depth.bind(.depth_output),
         }, frame, recordDepth);
+        const gtao_tex = try gtao.add(builder, extent, depth, air.frame, self.view, self.pipelines);
+        const sun_dir = atmosphere.sunDirection(self.view);
+        const gi_tex = try gi.add(self.gi_state, builder, extent, scene, indices, depth, gtao_tex, air.frame, air.environment, self.draws, .{ sun_dir.x, sun_dir.y, sun_dir.z }, self.pipelines);
         try atmosphere.addSky(builder, air, hdr, depth, self.view, extent, self.pipelines.get("sky_draw"));
         const color: ColorBindings = .{
             .scene = scene.bind(.graphics_storage_read),
@@ -265,6 +293,8 @@ pub const Pass = struct {
             .environment = air.environment.bind(.graphics_storage_read),
             .aerial = air.aerial.bind(.graphics_storage_read),
             .shadow_maps = shadow_maps,
+            .gtao_map = gtao_tex.bind(.fragment_sampled),
+            .gi_map = gi_tex.bind(.fragment_sampled),
             .color = hdr.bind(.color_load),
         };
         try builder.addPass("Forward opaque", color, ColorFrame{ .frame = frame, .blend = false }, recordColor);
@@ -276,18 +306,34 @@ pub const Pass = struct {
                 .depth = depth.bind(.depth_read),
                 .color = hdr.bind(.color_load),
             }, frame, recordLines);
+        const display_hdr = if (temporal)
+            try upscaler.add(
+                self.upscaler_state,
+                builder,
+                extent,
+                display_extent,
+                hdr,
+                depth,
+                air.frame,
+                self.view.camera.viewProjection(display_frame.aspect()),
+                jitter,
+                self.view,
+                self.pipelines,
+            )
+        else
+            hdr;
         const post: Post = .{ .compute_pipeline = self.pipelines.get("pbr_bloom"), .tone_pipeline = self.pipelines.get("pbr_tone") };
-        const bloom = try post.addHdr(builder, extent, hdr);
-        const meter = try exposure.add(builder, hdr, self.adapted, extent, self.view, self.pipelines);
+        const bloom = try post.addHdr(builder, display_extent, display_hdr);
+        const meter = try exposure.add(builder, display_hdr, self.adapted, display_extent, self.view, self.pipelines);
         try builder.addPass("Tone mapping", ToneBindings{
-            .hdr = hdr.bind(.fragment_sampled),
+            .hdr = display_hdr.bind(.fragment_sampled),
             .bloom = bloom.bind(.fragment_sampled),
             .shadow_maps = shadow_maps,
             .adapted = meter.adapted.bind(.graphics_storage_read),
             .histogram = meter.histogram.bind(.graphics_storage_read),
             .sky = air.sky_view.bind(.graphics_storage_read),
             .color = output.bind(.color_output),
-        }, frame, recordTone);
+        }, display_frame, recordTone);
     }
 
     pub fn verifyAtmosphere(self: *const Pass) !void {
@@ -313,8 +359,10 @@ pub const Pass = struct {
     }
 
     fn makePush(frame: Frame, scene: rhi.Buffer) !gpu.ScenePush {
+        const unjittered = frame.pass.view.camera.viewProjection(frame.aspect());
+        const vp = upscaler.jitteredViewProjection(unjittered, frame.extent, frame.jitter);
         return .{
-            .vp = .from(frame.pass.view.camera.viewProjection(frame.aspect()).m),
+            .vp = .from(vp.m),
             .streams = .{ .value = try rhi.bufferDeviceAddress(scene) },
             .dfg = .{ .value = 0 },
             .frame = .{ .value = 0 },
@@ -353,6 +401,8 @@ pub const Pass = struct {
         push.dfg.value = try rhi.bufferDeviceAddress(ctx.buffer(.dfg, 0));
         push.frame.value = try rhi.bufferDeviceAddress(ctx.buffer(.lighting, 0));
         for (&push.shadows, 0..) |*slot, i| slot.* = ctx.image(.shadow_maps, i).sampled.?;
+        push.gtao_image = ctx.image(.gtao_map, 0).sampled.?;
+        push.gi_image = ctx.image(.gi_map, 0).sampled.?;
         const pipeline = if (draw.blend) frame.pass.pipelines.get("pbr_blend") else frame.pass.pipelines.get("pbr_opaque");
         try drawGeometry(ctx.cmd, frame, ctx.buffer(.indices, 0), push, pipeline, draw.blend);
         try rhi.endRendering(ctx.cmd);
@@ -415,7 +465,7 @@ pub const Pass = struct {
             .automatic = @intFromBool(frame.pass.view.exposure == .auto),
             .image = ctx.image(.hdr, 0).sampled.?,
             .ev100 = frame.pass.view.ev100,
-            .aces = @intFromBool(frame.pass.view.tone_map == .aces),
+            .tone_map = @intFromEnum(frame.pass.view.tone_map),
             .srgb_attachment = @intFromBool(frame.pass.srgb_attachment),
             .debug_view = @intFromEnum(frame.pass.view.debug_view),
         };

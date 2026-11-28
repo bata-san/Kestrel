@@ -112,13 +112,14 @@ pub const Backend = struct {
         for (&self.samplers, 0..) |*sampler, i| {
             const nearest = i % 2 == 1;
             const address: vk.VkSamplerAddressMode = if (i / 2 % 2 == 0) vk.VK_SAMPLER_ADDRESS_MODE_REPEAT else vk.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-            const anisotropy: f32 = if (i >= 4 and device.caps.sampler_anisotropy)
-                @min(device.limits.maxSamplerAnisotropy, if (i >= 8) @as(f32, 16) else 4)
-            else
-                1;
             const asset_sampler = i >= legacy_sampler_count;
             const config = i -| legacy_sampler_count;
             const mip = config / 9 % 3;
+            const asset_linear_mip = asset_sampler and (config / 27 % 2 != 0) and (mip != 0);
+            const anisotropy: f32 = if (device.caps.sampler_anisotropy and (asset_linear_mip or (!asset_sampler and i >= 4)))
+                @min(device.limits.maxSamplerAnisotropy, if (asset_linear_mip or i >= 8) @as(f32, 16) else 4)
+            else
+                1;
             const info: vk.VkSamplerCreateInfo = .{
                 .sType = vk.VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
                 .magFilter = if (if (asset_sampler) config / 54 == 0 else nearest) vk.VK_FILTER_NEAREST else vk.VK_FILTER_LINEAR,
@@ -127,7 +128,7 @@ pub const Backend = struct {
                 .addressModeU = if (asset_sampler) addresses[config / 3 % 3] else address,
                 .addressModeV = if (asset_sampler) addresses[config % 3] else address,
                 .addressModeW = address,
-                .anisotropyEnable = @intFromBool(!asset_sampler and anisotropy > 1),
+                .anisotropyEnable = @intFromBool(anisotropy > 1),
                 .maxAnisotropy = anisotropy,
                 // Nearest mip selection keeps LOD 0 while allowing independent minification filtering.
                 .maxLod = if (asset_sampler and mip == 0) 0.25 else vk.VK_LOD_CLAMP_NONE,

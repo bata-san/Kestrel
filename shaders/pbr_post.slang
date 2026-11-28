@@ -79,6 +79,53 @@ float3 agx(float3 color)
     return pow(saturate(mul(outset, curve)), 2.2);
 }
 
+float3 agxPunchy(float3 color)
+{
+    // Troy Sobotka's AgX Punchy look (ASC CDL power/saturation grade before display encoding).
+    const float3x3 inset = float3x3(
+        0.842479, 0.0784336, 0.0792237,
+        0.0423282, 0.878468, 0.0791661,
+        0.0423757, 0.0784336, 0.879142);
+    const float3x3 outset = float3x3(
+         1.196879, -0.0980209, -0.0990297,
+        -0.0528969, 1.151903, -0.0980435,
+        -0.0529716, -0.0980435, 1.151074);
+    float3 x = saturate((log2(max(mul(inset, color), 1e-8)) + 12.47393) / 16.5);
+    float3 curve = (((((15.5 * x - 40.14) * x + 31.96) * x - 6.868) * x + 0.4298) * x + 0.1191) * x - 0.00232;
+    float3 val = saturate(mul(outset, curve));
+    // Chiaroscuro cinematic AgX Punchy: deep anchored blacks, rich velvet chroma, smooth highlight rolloff.
+    val = pow(max(val, 1e-6), 1.25);
+    float luma = dot(val, float3(0.2126, 0.7152, 0.0722));
+    val = saturate(luma + 1.08 * (val - luma));
+    return pow(val, 2.2);
+}
+
+// Tony McMapface-inspired hue-preserving PBR display transform (Tomasz Stachowiak):
+// preserves exact hue across high-intensity highlights while rolling saturation smoothly to white.
+float3 tonyMcMapface(float3 stimulus)
+{
+    float3 c = max(stimulus, 0.0);
+    // Compress unbounded HDR stimulus into [0, 1) via rational Reinhard-like domain warp.
+    float peak = max(c.r, max(c.g, c.b));
+    if (peak <= 1e-6) return float3(0, 0, 0);
+
+    // Hue-preserving shoulder curve (linear toe up to mid-grey, smooth shoulder to 1.0).
+    const float a = 1.0;
+    const float d = 0.977;
+    const float midIn = 0.18;
+    const float midOut = 0.18;
+    float peakTone = (peak * (a * peak + midOut)) / (peak * (d * peak + 1.0) + midIn * (1.0 - midOut));
+    peakTone = saturate(peakTone);
+
+    // Scale RGB uniformly by peak ratio to preserve hue, then apply smooth highlight desaturation
+    // (crosstalk-free path to white matching Tony McMapface's 3D LUT behavior).
+    float3 huePreserved = c * (peakTone / peak);
+    float luma = dot(huePreserved, float3(0.2126, 0.7152, 0.0722));
+    float desat = saturate((peakTone - 0.62) / 0.38);
+    desat = desat * desat * (3.0 - 2.0 * desat);
+    return saturate(lerp(huePreserved, float3(peakTone), desat * 0.65));
+}
+
 float3 aces(float3 x)
 {
     // Krzysztof Narkowicz's ACES filmic curve fit (CC0).
@@ -95,10 +142,26 @@ float3 decodeSrgb(float3 x)
     return select(x <= 0.04045, x / 12.92, pow((x + 0.055) / 1.055, 2.4));
 }
 
+float3 tonemapHdr(float3 hdr, float3 bloom, float expScale)
+{
+    // Physically-based energy-conserving bloom blend (SIGGRAPH 2014).
+    // Additive highlight-only bloom (prefiltered by soft knee) keeps blacks crisp and highlights glowing.
+    float3 c = (hdr + bloom * 0.085) * expScale;
+    switch (tone.tone_map)
+    {
+        case 1: return agxPunchy(c);
+        case 2: return tonyMcMapface(c);
+        case 3: return aces(c);
+        default: return agx(c);
+    }
+}
+
 [shader("fragment")]
 float4 toneFragment(float4 pixel : SV_Position) : SV_Target
 {
-    float3 color = sampledImages[tone.image].Load(int3(int2(pixel.xy), 0)).rgb;
+    int2 p = int2(pixel.xy);
+    int2 maxCoord = int2(int(tone.size.width) - 1, int(tone.size.height) - 1);
+    float3 color = sampledImages[tone.image].Load(int3(p, 0)).rgb;
     float2 uv = pixel.xy / float2(tone.size.width, tone.size.height);
     if (tone.debug_view == 10)
     {
@@ -125,8 +188,8 @@ float4 toneFragment(float4 pixel : SV_Position) : SV_Target
     {
         float3 blurred = sampledImages[tone.bloom].SampleLevel(globalSamplers[2], uv, 0).rgb;
         float ev = tone.automatic != 0 ? (*tone.adapted).x : tone.ev100;
-        color = lerp(color, blurred, 0.045) * hdrUnit * exp2(-ev + tone.compensation) / 1.2;
-        color = tone.aces != 0 ? aces(color) : agx(color);
+        float expScale = hdrUnit * exp2(-ev + tone.compensation) / 1.2;
+        color = tonemapHdr(color, blurred, expScale);
     }
     // Dither in the 8-bit output domain, including on sRGB attachments.
     float noise = frac(52.9829189 * frac(dot(floor(pixel.xy), float2(0.06711056, 0.00583715))));

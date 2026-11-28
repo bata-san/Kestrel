@@ -1,14 +1,14 @@
 const std = @import("std");
 const rhi = @import("rhi");
 
-pub const max_passes = 32;
-pub const max_resources = 32;
+pub const max_passes = 64;
+pub const max_resources = 64;
 pub const max_histories = 8;
 const max_alias_heaps = 4;
 pub const GpuTimings = @import("timings.zig").Timings(max_passes);
 const max_uses = 24;
-const PassMask = u32;
-const ResourceMask = u32;
+const PassMask = u64;
+const ResourceMask = u64;
 const Index = u8;
 const unused = std.math.maxInt(Index);
 
@@ -537,8 +537,8 @@ const Plan = struct {
     }
 };
 
-fn bit(i: usize) u32 {
-    return @as(u32, 1) << @as(u5, @intCast(i));
+fn bit(i: usize) u64 {
+    return @as(u64, 1) << @as(u6, @intCast(i));
 }
 
 fn needsBarrier(before: State, after: State, image: bool) bool {
