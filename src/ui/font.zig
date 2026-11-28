@@ -19,8 +19,6 @@ pub const FontAtlas = struct {
     texture: rhi.Texture,
     view: rhi.TextureView,
     tex_slot: rhi.BindingSlot,
-    sampler: rhi.Sampler,
-    sampler_slot: rhi.BindingSlot,
     texture_index: u32,
     sampler_index: u32,
     baked: [char_count]stbtt.stbtt_bakedchar,
@@ -106,23 +104,13 @@ pub const FontAtlas = struct {
         const tex_slot = try rhi.registerTexture(view, .sampled_image);
         const tex_idx = try rhi.bindingIndex(tex_slot);
 
-        const sampler = try rhi.createSampler(.{
-            .filter = .linear,
-            .address = .clamp_to_edge,
-            .name = "UI linear clamp",
-        });
-        errdefer rhi.destroySampler(sampler) catch {};
-        const sampler_slot = try rhi.registerSampler(sampler);
-        const sampler_idx = try rhi.bindingIndex(sampler_slot);
-
         return .{
             .texture = tex,
             .view = view,
             .tex_slot = tex_slot,
-            .sampler = sampler,
-            .sampler_slot = sampler_slot,
             .texture_index = tex_idx,
-            .sampler_index = sampler_idx,
+            // Pre-registered bindless linear clamp sampler in descriptor_sets.zig
+            .sampler_index = 1,
             .baked = baked,
             .is_truetype = loaded_ttf,
         };
@@ -130,8 +118,7 @@ pub const FontAtlas = struct {
 
     pub fn retire(self: FontAtlas) void {
         rhi.unregister(self.tex_slot) catch {};
-        rhi.unregister(self.sampler_slot) catch {};
-        rhi.destroySampler(self.sampler) catch {};
+
         rhi.destroyTextureView(self.view) catch {};
         rhi.destroyTexture(self.texture) catch {};
     }
