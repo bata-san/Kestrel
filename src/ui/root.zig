@@ -9,6 +9,7 @@ pub const motion = @import("motion.zig");
 pub const theme = @import("theme.zig");
 pub const drop_bridge = @import("drop_bridge.zig");
 pub const font = @import("font.zig");
+pub const icons = @import("icons.zig");
 pub const demo_overlay = @import("demo_overlay.zig");
 pub const render_pass = @import("render_pass.zig");
 
