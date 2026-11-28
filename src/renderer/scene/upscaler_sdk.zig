@@ -15,11 +15,16 @@ pub const ActiveBackend = enum {
     intel_xess_sdk,
 };
 
+const Handle = if (builtin.os.tag == .windows) *anyopaque else std.DynLib;
+
+extern "kernel32" fn LoadLibraryA(name: [*:0]const u8) callconv(.winapi) ?*anyopaque;
+extern "kernel32" fn FreeLibrary(module: *anyopaque) callconv(.winapi) i32;
+
 pub const Probe = struct {
     requested: data.Upscaler = .taa,
     active: ActiveBackend = .builtin_taa_cas,
     dll_loaded: bool = false,
-    lib: ?std.DynLib = null,
+    lib: ?Handle = null,
 
     pub fn init(requested: data.Upscaler) Probe {
         var self: Probe = .{ .requested = requested };
@@ -59,30 +64,38 @@ pub const Probe = struct {
 
     pub fn deinit(self: *Probe) void {
         if (self.lib) |*lib| {
-            lib.close();
+            if (builtin.os.tag == .windows) {
+                _ = FreeLibrary(lib.*);
+            } else {
+                lib.close();
+            }
             self.lib = null;
         }
     }
 };
 
 const fsr_libs = if (builtin.os.tag == .windows)
-    [_][]const u8{ "ffx_fsr3upscaler_x64.dll", "amd_fidelityfx_vk.dll" }
+    [_][:0]const u8{ "ffx_fsr3upscaler_x64.dll", "amd_fidelityfx_vk.dll" }
 else
-    [_][]const u8{ "libffx_fsr3upscaler_x64.so", "libamd_fidelityfx_vk.so" };
+    [_][:0]const u8{ "libffx_fsr3upscaler_x64.so", "libamd_fidelityfx_vk.so" };
 
 const dlss_libs = if (builtin.os.tag == .windows)
-    [_][]const u8{ "sl.interposer.dll", "nvngx_dlss.dll" }
+    [_][:0]const u8{ "sl.interposer.dll", "nvngx_dlss.dll" }
 else
-    [_][]const u8{ "libnvidia-ngx-dlss.so", "libsl.interposer.so" };
+    [_][:0]const u8{ "libnvidia-ngx-dlss.so", "libsl.interposer.so" };
 
 const xess_libs = if (builtin.os.tag == .windows)
-    [_][]const u8{"libxess.dll"}
+    [_][:0]const u8{"libxess.dll"}
 else
-    [_][]const u8{"libxess.so"};
+    [_][:0]const u8{"libxess.so"};
 
-fn tryOpenAny(names: []const []const u8) ?std.DynLib {
+fn tryOpenAny(names: []const [:0]const u8) ?Handle {
     for (names) |name| {
-        if (std.DynLib.open(name)) |lib| return lib else |_| {}
+        if (builtin.os.tag == .windows) {
+            if (LoadLibraryA(name.ptr)) |h| return h;
+        } else {
+            if (std.DynLib.open(name)) |lib| return lib else |_| {}
+        }
     }
     return null;
 }
