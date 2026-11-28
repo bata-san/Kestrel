@@ -289,8 +289,10 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
     }
     float3 ambientDiffuse = indirectIrr * diffuse * (1 - f0);
     float3 specDir = normalize(lerp(reflect(-v, n), bentN, rough * (1.0 - gtaoVis) * 0.5));
-    float3 ambientSpecular = sampleSpecular(environment, specDir, rough) * hdrUnit *
-        (f0 * dfg.x + dfg.y) * compensation * lerp(0.16, 1.0, skyVis);
+    float3 skySpec = sampleSpecular(environment, specDir, rough) * hdrUnit;
+    // Replace occluded sky reflection with local bounced GI radiance so shaded metals & stone reflect warm bounce.
+    float3 indirectSpecRadiance = lerp(indirectIrr * lerp(0.55, 1.0, rough), skySpec, skyVis);
+    float3 ambientSpecular = indirectSpecRadiance * (f0 * dfg.x + dfg.y) * compensation;
     float specOcclusion = saturate(pow(nv + combinedAo, exp2(-16 * rough - 1)) - 1 + combinedAo);
     float3 result = emission + diffuseAo * ambientDiffuse + specOcclusion * ambientSpecular;
     result += directBrdf(environment[9].rgb * (visibility * contactShadow), frame->sun, n, v, nv, a2, f0, diffuse, compensation);

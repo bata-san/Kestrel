@@ -178,10 +178,11 @@ void giRelight(uint3 id : SV_DispatchThreadID)
             skyOpen += 0.2;
     }
 
-    float3 sunIrradiance = env[9].rgb * sunVis * 0.65; // Average diffuse incidence factor on sunlit surfaces.
-    float3 skyIrradiance = sampleDiffuse(env, float3(0, 1, 0)) * hdrUnit * skyOpen;
+    // env[9].rgb is direct sun irradiance E; sampleDiffuse already returns E_sky / pi.
+    float3 sunRadiance = env[9].rgb * sunVis * (0.65 / pi);
+    float3 skyRadiance = sampleDiffuse(env, float3(0, 1, 0)) * hdrUnit * skyOpen;
     // Radiance leaving the voxel surface (Lambertian L = albedo * E / pi, with gentle multi-bounce boost).
-    float3 leavingRadiance = albedo * (sunIrradiance + skyIrradiance) * (1.35 / pi);
+    float3 leavingRadiance = albedo * (sunRadiance + skyRadiance) * 1.35;
     push.voxel_mip0[idx] = float4(min(leavingRadiance / hdrUnit, 65000.0), 1.0);
 }
 
