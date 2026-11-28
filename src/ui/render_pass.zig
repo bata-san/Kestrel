@@ -23,7 +23,7 @@ pub const UiBindings = struct {
 pub const UiBindingsWithVectors = struct {
     instances: rg.Ref(.graphics_storage_read),
     vector_vertices: rg.Ref(.graphics_storage_read),
-    vector_indices: rg.Ref(.index_read),
+    vector_indices: rg.Ref(.graphics_storage_read),
     backdrop: rg.Ref(.fragment_sampled),
     color: rg.Ref(.color_load),
 };
@@ -74,7 +74,7 @@ pub fn addUiPassWithBlur(
         try builder.addPass("UI composite", UiBindingsWithVectors{
             .instances = instance_buffer.bind(.graphics_storage_read),
             .vector_vertices = vector_vertices.?.bind(.graphics_storage_read),
-            .vector_indices = vector_indices.?.bind(.index_read),
+            .vector_indices = vector_indices.?.bind(.graphics_storage_read),
             .backdrop = backdrop.bind(.fragment_sampled),
             .color = output.bind(.color_load),
         }, args, recordUiWithVectors);
