@@ -485,7 +485,7 @@ pub const DemoOverlay = struct {
         });
         const vector_ib = try rhi.createBuffer(.{
             .size = ib_size,
-            .usage = .{ .index = true, .transfer_dst = true },
+            .usage = .{ .index = true, .storage = true, .transfer_dst = true },
             .name = "UI vector indices",
         });
         if (vb_bytes.len > 0) try uploadStaticBuffer(vector_vb, vb_bytes);
@@ -535,7 +535,7 @@ pub const DemoOverlay = struct {
 
         const ib_res = try builder.import(.{ .buffer = .{
             .size = self.vector_ib_bytes,
-            .usage = .{ .index = true, .transfer_dst = true },
+            .usage = .{ .index = true, .storage = true, .transfer_dst = true },
             .name = "UI vector indices",
         } }, .{ .buffer = self.vector_ib }, .after(.transfer_dst));
 
