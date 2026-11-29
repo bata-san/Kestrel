@@ -249,7 +249,6 @@ pub const DemoOverlay = struct {
         const top_h: f32 = 38;
         const rail_w: f32 = 44;
         const left_w: f32 = 324;
-        const vp_bar_h: f32 = 34;
         const bottom_h: f32 = 248;
         const lx = rail_w;
         const vp_x = rail_w + left_w;
