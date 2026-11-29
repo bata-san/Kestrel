@@ -553,6 +553,9 @@ fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.m
                 }
             }
             if (opts.scene.isPbr()) {
+                if (ui_overlay) |*overlay| {
+                    overlay.runtime.syncMeshPlacements(&pass);
+                }
                 view.delta_seconds = if (opts.headless) 1.0 / 60.0 else @min(@as(f32, @floatFromInt(elapsed_ns)) / ns_per_second, 0.25);
                 pass.updateView(view);
             }

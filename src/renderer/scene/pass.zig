@@ -14,7 +14,8 @@ const ssr = @import("ssr.zig");
 const emissive = @import("emissive.zig");
 const upscaler = @import("upscaler.zig");
 const Post = @import("../graph10.zig").Post;
-const Arena = @import("core").memory.Arena;
+const core = @import("core");
+const Arena = core.memory.Arena;
 
 const dfg_size = 64;
 const dfg_desc: rhi.BufferDesc = .{
@@ -57,9 +58,18 @@ pub const Pass = struct {
     draws: []const data.Draw,
     transparent: []data.Transparent,
     has_transmission: bool,
+    placements_offset: u64 = 0,
+    placement_count: u32 = 0,
+    pending_placements: [64]PendingPlacement = undefined,
+    pending_placement_count: u32 = 0,
     view: data.View,
     line_count: u32,
     srgb_attachment: bool,
+
+    pub const PendingPlacement = struct {
+        index: u32,
+        placement: gpu.Placement,
+    };
 
     pub fn init(persistent: *Arena, scratch: *Arena, source: data.Data, view: data.View, handles: pipelines.Handles, format: rhi.Format) !Pass {
         if (!try rhi.graphicsQueueSupportsCompute()) return error.GraphicsQueueDoesNotSupportCompute;
@@ -168,6 +178,9 @@ pub const Pass = struct {
             .acceleration_structure_build_input = rt_input,
             .name = "Scene indices",
         };
+        self.placements_offset = offsets[7];
+        self.placement_count = @intCast(source.placements.len);
+        self.pending_placement_count = 0;
         self.scene = try rhi.createBuffer(self.scene_desc);
         self.indices = try rhi.createBuffer(self.index_desc);
         const base = try rhi.bufferDeviceAddress(self.scene);
@@ -298,6 +311,12 @@ pub const Pass = struct {
         ssr_depth: rg.Ref(.fragment_sampled),
         color: rg.Ref(.color_load),
     };
+    const PlacementUploadBindings = struct {
+        scene: rg.Ref(.transfer_dst),
+    };
+    const PlacementUploadArgs = struct {
+        pass: *const Pass,
+    };
     const LineBindings = struct {
         scene: rg.Ref(.graphics_storage_read),
         depth: rg.Ref(.depth_read),
@@ -340,6 +359,11 @@ pub const Pass = struct {
         const temporal = upscaler.isTemporal(self.view.upscaler);
         const jitter = upscaler.jitterPixels(self.upscaler_state.frame_index, self.view.upscaler);
         const scene = try builder.import(.{ .buffer = self.scene_desc }, .{ .buffer = self.scene }, .after(.graphics_storage_read));
+        if (self.pending_placement_count > 0) {
+            try builder.addPass("ECS placement upload", PlacementUploadBindings{
+                .scene = scene.bind(.transfer_dst),
+            }, PlacementUploadArgs{ .pass = self }, recordPlacementUpload);
+        }
         const indices = try builder.import(.{ .buffer = self.index_desc }, .{ .buffer = self.indices }, .after(.vertex_index_storage_read));
         const rt_instances = try builder.import(.{ .buffer = self.rt_instances_desc }, .{ .buffer = self.rt_instances }, .after(.graphics_storage_read));
         const dfg = try builder.import(.{ .buffer = dfg_desc }, .{ .buffer = self.dfg }, .after(.compute_storage_write));
@@ -508,6 +532,37 @@ pub const Pass = struct {
     pub fn updateView(self: *Pass, view: data.View) void {
         self.view = view;
         self.sortTransparent();
+    }
+
+    pub fn clearPendingPlacements(self: *Pass) void {
+        self.pending_placement_count = 0;
+    }
+
+    pub fn updatePlacement(self: *Pass, index: u32, world: core.math.Mat4, normal: core.math.Mat4, flags: u32) void {
+        if (index >= self.placement_count) return;
+        const p: gpu.Placement = .{
+            .world = .from(world.m),
+            .normal = .from(normal.m),
+            .flags = flags,
+        };
+        for (self.pending_placements[0..self.pending_placement_count]) |*slot| {
+            if (slot.index == index) {
+                slot.placement = p;
+                return;
+            }
+        }
+        if (self.pending_placement_count < self.pending_placements.len) {
+            self.pending_placements[self.pending_placement_count] = .{ .index = index, .placement = p };
+            self.pending_placement_count += 1;
+        }
+    }
+
+    fn recordPlacementUpload(ctx: rg.Context(PlacementUploadBindings), args: PlacementUploadArgs) anyerror!void {
+        const dst = ctx.buffer(.scene, 0);
+        for (args.pass.pending_placements[0..args.pass.pending_placement_count]) |item| {
+            const off = args.pass.placements_offset + @as(u64, item.index) * @sizeOf(gpu.Placement);
+            try rhi.updateBuffer(ctx.cmd, dst, off, std.mem.asBytes(&item.placement));
+        }
     }
 
     fn sortTransparent(self: *Pass) void {

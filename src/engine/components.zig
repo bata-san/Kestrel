@@ -130,9 +130,13 @@ pub const PostProcessVolume = extern struct {
     rcas_sharpness: f32 = 0.72,
 };
 
+pub const invalid_placement: u32 = 0xffffffff;
+
 pub const MeshRenderer = extern struct {
     mesh_asset_id: u64 = 0,
     material_asset_id: u64 = 0,
+    /// Live index into the Vulkan PBR renderer's `placements` buffer (`invalid_placement` if unbound).
+    placement_index: u32 = invalid_placement,
     cast_shadows: bool = true,
     receive_shadows: bool = true,
     debug_wireframe: bool = false,

@@ -192,9 +192,10 @@ pub const KestrelEditor = struct {
         if (fs.entry_count == 0) fs.navigate(".");
 
         var console: log_console.EditorLog = .{};
-        console.pushFmt(.ok, "EngineRuntime ready: scene='{s}', ECS={d} objects, Assets={d} GUIDs", .{
+        console.pushFmt(.ok, "EngineRuntime ready: scene='{s}', ECS={d} objs ({d} archetypes), Assets={d} GUIDs", .{
             scene_label,
             rt.entityCount(),
+            rt.archetypeCount(),
             rt.assets.count,
         });
         console.push(.info, "Unity-like lifecycle: Edit <-> Play snapshot/restore + Jolt Physics + C-ABI v2");
@@ -748,17 +749,20 @@ pub const KestrelEditor = struct {
         graph: ?*renderer.FrameGraph,
         snap: LiveSnapshot,
     ) void {
+        _ = view;
         _ = graph;
         var ecs_buf: [32]u8 = undefined;
         var phys_buf: [32]u8 = undefined;
-        const ecs_tag = std.fmt.bufPrint(&ecs_buf, "{d} objs", .{self.runtime.entityCount()}) catch "ECS";
+        var sync_buf: [32]u8 = undefined;
+        const ecs_tag = std.fmt.bufPrint(&ecs_buf, "{d}o/{d}a", .{ self.runtime.entityCount(), self.runtime.archetypeCount() }) catch "ECS";
         const phys_tag = std.fmt.bufPrint(&phys_buf, "{d} bodies", .{self.runtime.physics_body_count}) catch "Jolt";
+        const sync_tag = std.fmt.bufPrint(&sync_buf, "{d} synced", .{self.runtime.synced_mesh_count}) catch "PBR";
 
         const rows = [_]struct { ic: icons.Icon, name: []const u8, status: []const u8 }{
-            .{ .ic = .box, .name = "EngineRuntime (Unity-like ECS + Snapshot/Restore + Undo/Redo + .kestrel)", .status = ecs_tag },
-            .{ .ic = .layers, .name = "Jolt Physics World (Rigidbody + Collider sync in Play Mode)", .status = phys_tag },
+            .{ .ic = .box, .name = "EngineRuntime (Sparse Archetype ECS + SoA Query + Undo/Redo + .kestrel)", .status = ecs_tag },
+            .{ .ic = .layers, .name = "ECS MeshRenderer -> Vulkan PBR Placements (Live GPU Upload)", .status = sync_tag },
+            .{ .ic = .box, .name = "Jolt Physics World (Query-Driven Rigidbody + Collider Sync)", .status = phys_tag },
             .{ .ic = .cpu, .name = "RenderGraph (64-pass Vulkan, VRAM Aliasing, Async Compute)", .status = if (snap.rg_aliasing) "Aliased" else "Unaliased" },
-            .{ .ic = .sun, .name = "Hybrid PBR + Voxel GI + GTAO + Hi-Z SSR / RTX", .status = @tagName(view.rt_mode) },
             .{ .ic = .code, .name = "Zig ScriptHost C-ABI v2 (Shadow-Copy Hot-Reload + ECS Transform API)", .status = if (snap.script_dll_loaded) "DLL Loaded" else "Static" },
         };
         var y = r.y + 4.0;
@@ -929,13 +933,35 @@ pub const KestrelEditor = struct {
             }
         }
 
-        // 7. MeshRenderer Component
-        if (meta.components.mesh_renderer and y + 54.0 < r.bottom()) {
-            _ = ui.sectionHeader(widgets.hashId("sec_mr", 0), .{ .x = body.x, .y = y, .w = body.w, .h = 24.0 }, "MeshRenderer", &self.sec_renderer, "PBR");
-            y += 28.0;
-            if (self.sec_renderer) {
-                _ = ui.toggleSwitch(widgets.hashId("t_lines", 0), .{ .x = body.x, .y = y, .w = body.w, .h = 22.0 }, "Debug Wireframe Lines", &view.draw_lines);
+        // 7. MeshRenderer Component (Live Vulkan PBR Placement Binding)
+        if (meta.components.mesh_renderer and y + 84.0 < r.bottom()) {
+            if (self.runtime.scene.world.getMut(sel, components.MeshRenderer)) |mr| {
+                var pl_buf: [24]u8 = undefined;
+                const pl_tag = if (mr.placement_index != components.MeshRenderer.invalid_placement)
+                    std.fmt.bufPrint(&pl_buf, "GPU #{d}", .{mr.placement_index}) catch "Bound"
+                else
+                    "Unbound";
+                _ = ui.sectionHeader(widgets.hashId("sec_mr", 0), .{ .x = body.x, .y = y, .w = body.w, .h = 24.0 }, "MeshRenderer (PBR)", &self.sec_renderer, pl_tag);
                 y += 28.0;
+                if (self.sec_renderer) {
+                    var btn_buf: [48]u8 = undefined;
+                    const btn_lbl = if (mr.placement_index != components.MeshRenderer.invalid_placement)
+                        std.fmt.bufPrint(&btn_buf, "GPU Placement: #{d} (Next)", .{mr.placement_index}) catch "Cycle GPU Placement"
+                    else
+                        "GPU Placement: Unbound (Bind #0)";
+                    if (ui.button(widgets.hashId("btn_bind_pl", 0), .{ .x = body.x, .y = y, .w = body.w, .h = 24.0 }, btn_lbl, .layers, .secondary)) {
+                        if (mr.placement_index == components.MeshRenderer.invalid_placement) {
+                            mr.placement_index = 0;
+                        } else if (mr.placement_index >= 7) {
+                            mr.placement_index = components.MeshRenderer.invalid_placement;
+                        } else {
+                            mr.placement_index += 1;
+                        }
+                    }
+                    y += 28.0;
+                    _ = ui.toggleSwitch(widgets.hashId("t_lines", 0), .{ .x = body.x, .y = y, .w = body.w, .h = 22.0 }, "Debug Wireframe Lines", &view.draw_lines);
+                    y += 28.0;
+                }
             }
         }
 
