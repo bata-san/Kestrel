@@ -8,34 +8,34 @@ pub const Rect = dock.Rect;
 
 /// Apple HIG x shadcn/ui zinc dark surface & semantic tokens.
 pub const Colors = struct {
-    // Hybrid Blender x shadcn/ui Deep Charcoal-Zinc Palette
-    pub const bg_gutter: [4]f32 = .{ 0.055, 0.055, 0.065, 1.0 }; // #0E0E11 deep divider gutter
-    pub const bg_0: [4]f32 = .{ 0.075, 0.075, 0.088, 1.0 }; // #131316 topbar / statusbar / wells
-    pub const bg_1: [4]f32 = .{ 0.102, 0.102, 0.118, 1.0 }; // #1A1A1E dock surface
-    pub const bg_2: [4]f32 = .{ 0.133, 0.135, 0.153, 1.0 }; // #222227 panel / card / header
-    pub const bg_3: [4]f32 = .{ 0.173, 0.176, 0.200, 1.0 }; // #2C2D33 button / input field
-    pub const bg_4: [4]f32 = .{ 0.220, 0.224, 0.255, 1.0 }; // #383941 hover / slider track
-    pub const border: [4]f32 = .{ 0.184, 0.188, 0.216, 1.0 }; // #2F3037 crisp shadcn hairline
-    pub const border_hi: [4]f32 = .{ 0.275, 0.282, 0.322, 1.0 }; // #464852 focus border
+    // Monotone shadcn/ui Zinc Dark + Single Restrained Accent (Blender-density hybrid)
+    pub const bg_gutter: [4]f32 = .{ 0.035, 0.035, 0.043, 1.0 }; // #09090B zinc-950
+    pub const bg_0: [4]f32 = .{ 0.043, 0.043, 0.051, 1.0 }; // #0B0B0D topbar / statusbar / wells
+    pub const bg_1: [4]f32 = .{ 0.067, 0.067, 0.075, 1.0 }; // #111113 dock surface
+    pub const bg_2: [4]f32 = .{ 0.094, 0.094, 0.106, 1.0 }; // #18181B zinc-900 header / card
+    pub const bg_3: [4]f32 = .{ 0.125, 0.125, 0.141, 1.0 }; // #202024 idle button / input
+    pub const bg_4: [4]f32 = .{ 0.153, 0.153, 0.165, 1.0 }; // #27272A zinc-800 active tab / hover
+    pub const border: [4]f32 = .{ 0.153, 0.153, 0.165, 1.0 }; // #27272A zinc-800 hairline
+    pub const border_hi: [4]f32 = .{ 0.247, 0.247, 0.275, 1.0 }; // #3F3F46 zinc-700 active border
 
-    pub const accent: [4]f32 = .{ 0.290, 0.471, 0.761, 1.0 }; // #4A78C2 muted Blender Steel Blue
-    pub const accent_dim: [4]f32 = .{ 0.290, 0.471, 0.761, 0.20 }; // subtle active row
-    pub const accent_mid: [4]f32 = .{ 0.345, 0.525, 0.816, 1.0 }; // hover steel blue
-    pub const white_btn: [4]f32 = .{ 0.925, 0.929, 0.945, 1.0 }; // #ECEEF1
-    pub const dark_fg: [4]f32 = .{ 0.075, 0.075, 0.088, 1.0 }; // #131316
+    pub const accent: [4]f32 = .{ 0.310, 0.459, 0.878, 1.0 }; // #4F75E0 single restrained cobalt accent
+    pub const accent_dim: [4]f32 = .{ 0.310, 0.459, 0.878, 0.16 }; // subtle selection tint
+    pub const accent_mid: [4]f32 = .{ 0.380, 0.525, 0.920, 1.0 }; // accent hover
+    pub const white_btn: [4]f32 = .{ 0.961, 0.961, 0.969, 1.0 }; // #F5F5F7
+    pub const dark_fg: [4]f32 = .{ 0.035, 0.035, 0.043, 1.0 }; // #09090B
 
-    pub const text_hi: [4]f32 = .{ 0.925, 0.929, 0.945, 1.0 }; // #ECEEF1 primary text
-    pub const text_mid: [4]f32 = .{ 0.675, 0.686, 0.725, 1.0 }; // #ACAFBA secondary label
-    pub const text_lo: [4]f32 = .{ 0.470, 0.482, 0.525, 1.0 }; // #787B86 muted hint
+    pub const text_hi: [4]f32 = .{ 0.961, 0.961, 0.969, 1.0 }; // #F5F5F7 zinc-50
+    pub const text_mid: [4]f32 = .{ 0.631, 0.631, 0.667, 1.0 }; // #A1A1AA zinc-400
+    pub const text_lo: [4]f32 = .{ 0.443, 0.443, 0.478, 1.0 }; // #71717A zinc-500
 
-    pub const emerald: [4]f32 = .{ 0.240, 0.745, 0.480, 1.0 }; // calm emerald (Y-axis / Play)
-    pub const emerald_bg: [4]f32 = .{ 0.240, 0.745, 0.480, 0.16 };
-    pub const amber: [4]f32 = .{ 0.910, 0.580, 0.180, 1.0 }; // calm amber (Lights / Active)
-    pub const amber_bg: [4]f32 = .{ 0.910, 0.580, 0.180, 0.16 };
-    pub const red: [4]f32 = .{ 0.920, 0.290, 0.365, 1.0 }; // calm rose (X-axis)
-    pub const red_bg: [4]f32 = .{ 0.920, 0.290, 0.365, 0.16 };
-    pub const purple: [4]f32 = .{ 0.635, 0.520, 0.890, 1.0 }; // camera accent
-    pub const cyan: [4]f32 = .{ 0.240, 0.640, 0.940, 1.0 }; // sky blue (Z-axis / Volume)
+    pub const emerald: [4]f32 = .{ 0.204, 0.753, 0.494, 1.0 }; // Y-axis / Play indicator
+    pub const emerald_bg: [4]f32 = .{ 0.204, 0.753, 0.494, 0.14 };
+    pub const amber: [4]f32 = .{ 0.910, 0.620, 0.200, 1.0 }; // Light indicator
+    pub const amber_bg: [4]f32 = .{ 0.910, 0.620, 0.200, 0.14 };
+    pub const red: [4]f32 = .{ 0.925, 0.282, 0.361, 1.0 }; // X-axis / Danger
+    pub const red_bg: [4]f32 = .{ 0.925, 0.282, 0.361, 0.14 };
+    pub const purple: [4]f32 = .{ 0.631, 0.631, 0.667, 1.0 }; // monotone zinc-400
+    pub const cyan: [4]f32 = .{ 0.220, 0.655, 0.945, 1.0 }; // Z-axis
     pub const clear: [4]f32 = .{ 0, 0, 0, 0 };
 };
 
