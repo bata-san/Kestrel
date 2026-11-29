@@ -472,7 +472,7 @@ pub const KestrelEditor = struct {
             ui.icon(.layout, card.x + 14.0, card.y + 14.0, 16.0, Colors.accent);
             ui.text(card.x + 38.0, card.y + 14.0, "Infinite 2D Drop-Board & UI Canvas", 12.5, Colors.text_hi);
             var dbuf: [64]u8 = undefined;
-            const dtxt = std.fmt.bufPrint(&dbuf, "Nodes: {d}   Dropped Assets: {d}", .{ self.doc.nodes.live, snap.dropped_files }) catch "";
+            const dtxt = std.fmt.bufPrint(&dbuf, "Nodes: {d}   Dropped Assets: {d}", .{ self.doc.root_count, snap.dropped_files }) catch "";
             ui.text(card.x + 14.0, card.y + 46.0, dtxt, 11.5, Colors.text_mid);
             ui.text(card.x + 14.0, card.y + 72.0, "Drop .svg / .png / .dds files directly onto window", 11.0, Colors.text_lo);
             ui.text(card.x + 14.0, card.y + 94.0, "NanoSVG + earcut vector editing & runtime promotion", 11.0, Colors.text_lo);
