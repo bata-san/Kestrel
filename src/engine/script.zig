@@ -1,9 +1,12 @@
 const std = @import("std");
 const core = @import("core");
 const platform = @import("platform");
+const ecs = @import("ecs/root.zig");
+const scene_mod = @import("scene/root.zig");
+const runtime_mod = @import("runtime.zig");
 const Arena = core.memory.Arena;
 
-pub const abi_version: u32 = 1;
+pub const abi_version: u32 = 2;
 pub const max_signals: usize = 64;
 
 /// C-ABI event message bridging UI StateMachine/Timeline custom signals and Zig scripts.
@@ -11,6 +14,13 @@ pub const Signal = extern struct {
     target_node: u32,
     signal_id: u32,
     payload: [4]f32 = .{ 0, 0, 0, 0 },
+};
+
+/// C-ABI 3D vector for script <-> ECS Transform interop.
+pub const Vec3C = extern struct {
+    x: f32 = 0,
+    y: f32 = 0,
+    z: f32 = 0,
 };
 
 /// Engine-owned C-ABI callback table passed into Zig game/script DLLs.
@@ -25,6 +35,10 @@ pub const HostApi = extern struct {
 
     emit_signal: *const fn (ctx: *anyopaque, signal: *const Signal) callconv(.c) void,
     log_message: *const fn (ctx: *anyopaque, ptr: [*]const u8, len: usize) callconv(.c) void,
+    /// Returns opaque entity handle (`u64`, `0` if not found) by GameObject name.
+    find_game_object: *const fn (ctx: *anyopaque, name_ptr: [*]const u8, name_len: usize) callconv(.c) u64,
+    get_position: *const fn (ctx: *anyopaque, entity_raw: u64, out_pos: *Vec3C) callconv(.c) u32,
+    set_position: *const fn (ctx: *anyopaque, entity_raw: u64, pos: *const Vec3C) callconv(.c) u32,
 };
 
 /// Function table exported by every Zig game/script DLL (`export fn kestrel_script_api()`).
@@ -68,7 +82,7 @@ pub const SignalQueue = struct {
 };
 
 /// Manages a Zig-compiled game/script module with zero-alloc frame stepping,
-/// engine-owned state persistence, and Windows shadow-copy DLL hot-reloading.
+/// engine-owned state persistence, ECS GameObject bindings, and Windows shadow-copy DLL hot-reloading.
 pub const ScriptHost = struct {
     state_buf: []u8,
     vtable: ?*const ScriptVTable = null,
@@ -83,11 +97,16 @@ pub const ScriptHost = struct {
 
     outgoing_signals: SignalQueue = .{},
     last_log_len: usize = 0,
+    runtime: ?*runtime_mod.EngineRuntime = null,
 
     pub fn init(persistent: *Arena, state_capacity: usize) !ScriptHost {
         const buf = try persistent.allocSlice(u8, state_capacity);
         @memset(buf, 0);
         return .{ .state_buf = buf };
+    }
+
+    pub fn attachRuntime(self: *ScriptHost, rt: *runtime_mod.EngineRuntime) void {
+        self.runtime = rt;
     }
 
     /// Binds a statically linked Zig script (used for Shipping builds and unit tests).
@@ -105,12 +124,12 @@ pub const ScriptHost = struct {
         }
     }
 
-    /// Shadow-copies `dll_path` to `<shadow_dir>/kestrel_game_gen_XXXX.dll` before loading
-    /// so Windows never locks the compiler's output DLL/PDB during live rebuilds.
+    /// Loads (or hot-reloads) a Zig-compiled game DLL from `dll_path` using a shadow copy
+    /// in `shadow_dir` so `zig build game-dll` never hits Windows DLL/PDB file locks.
     pub fn loadDll(self: *ScriptHost, dll_path: []const u8, shadow_dir: []const u8) !void {
-        if (dll_path.len == 0 or dll_path.len > self.dll_source_path.len) return error.PathTooLong;
-        if (shadow_dir.len == 0 or shadow_dir.len > self.shadow_dir.len) return error.PathTooLong;
-
+        if (dll_path.len >= self.dll_source_path.len or shadow_dir.len >= self.shadow_dir.len) {
+            return error.PathTooLong;
+        }
         @memcpy(self.dll_source_path[0..dll_path.len], dll_path);
         self.dll_source_len = dll_path.len;
         @memcpy(self.shadow_dir[0..shadow_dir.len], shadow_dir);
@@ -196,6 +215,9 @@ pub const ScriptHost = struct {
             .state_size = self.state_buf.len,
             .emit_signal = hostEmitSignal,
             .log_message = hostLogMessage,
+            .find_game_object = hostFindGameObject,
+            .get_position = hostGetPosition,
+            .set_position = hostSetPosition,
         };
     }
 
@@ -207,6 +229,33 @@ pub const ScriptHost = struct {
     fn hostLogMessage(ctx: *anyopaque, _: [*]const u8, len: usize) callconv(.c) void {
         const self: *ScriptHost = @ptrCast(@alignCast(ctx));
         self.last_log_len = len;
+    }
+
+    fn hostFindGameObject(ctx: *anyopaque, name_ptr: [*]const u8, name_len: usize) callconv(.c) u64 {
+        const self: *ScriptHost = @ptrCast(@alignCast(ctx));
+        const rt = self.runtime orelse return 0;
+        const e = rt.scene.findByName(name_ptr[0..name_len]) orelse return 0;
+        return @as(u64, e.bits);
+    }
+
+    fn hostGetPosition(ctx: *anyopaque, entity_raw: u64, out_pos: *Vec3C) callconv(.c) u32 {
+        const self: *ScriptHost = @ptrCast(@alignCast(ctx));
+        const rt = self.runtime orelse return 0;
+        if (entity_raw == 0) return 0;
+        const e: ecs.Entity = .{ .bits = @truncate(entity_raw) };
+        const lt = rt.scene.world.get(e, scene_mod.LocalTransform) orelse return 0;
+        out_pos.* = .{ .x = lt.value.translation.x, .y = lt.value.translation.y, .z = lt.value.translation.z };
+        return 1;
+    }
+
+    fn hostSetPosition(ctx: *anyopaque, entity_raw: u64, pos: *const Vec3C) callconv(.c) u32 {
+        const self: *ScriptHost = @ptrCast(@alignCast(ctx));
+        const rt = self.runtime orelse return 0;
+        if (entity_raw == 0) return 0;
+        const e: ecs.Entity = .{ .bits = @truncate(entity_raw) };
+        const lt = rt.scene.world.getMut(e, scene_mod.LocalTransform) orelse return 0;
+        lt.value.translation = core.math.Vec3.init(pos.x, pos.y, pos.z);
+        return 1;
     }
 };
 
@@ -264,7 +313,6 @@ test "ScriptHost preserves arena-owned state across hot-reload and routes UI sig
     host.fixedUpdate(1.0 / 120.0);
     host.fixedUpdate(1.0 / 120.0);
 
-    // Simulate hot-reload: engine-owned state_buf persists ticks == 2 while reloads increments.
     try host.bindStatic(&DemoScript.vtable);
     try std.testing.expectEqual(@as(u32, 1), host.reload_count);
 

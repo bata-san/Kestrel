@@ -10,7 +10,11 @@ pub const theme = @import("theme.zig");
 pub const drop_bridge = @import("drop_bridge.zig");
 pub const font = @import("font.zig");
 pub const icons = @import("icons.zig");
-pub const demo_overlay = @import("demo_overlay.zig");
+pub const dock = @import("dock.zig");
+pub const widgets = @import("widgets.zig");
+pub const editor = @import("editor/editor.zig");
+pub const filesystem = @import("editor/filesystem.zig");
+pub const log_console = @import("editor/log_console.zig");
 pub const render_pass = @import("render_pass.zig");
 
 pub const Node = model.Node;
@@ -23,6 +27,7 @@ pub const EditorChrome = theme.EditorChrome;
 
 test {
     _ = render_pass;
+    _ = dock;
 }
 
 test "unified board-to-runtime promotion, frustum culling, and hit-testing" {
