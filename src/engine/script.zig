@@ -128,8 +128,8 @@ pub const ScriptHost = struct {
         var shadow_buf: [512]u8 = undefined;
         const shadow_path = std.fmt.bufPrint(&shadow_buf, "{s}/kestrel_game_gen_{d:0>4}.dll", .{ dir, self.generation }) catch return error.PathTooLong;
 
-        try platform.library.copyFileForHotReload(src, shadow_path);
-        const new_lib = try platform.library.openPath(shadow_path);
+        try platform.Library.copyFileForHotReload(src, shadow_path);
+        const new_lib = try platform.Library.openPath(shadow_path);
         errdefer new_lib.close();
 
         const raw_sym = new_lib.symbol(export_symbol_name) orelse return error.MissingScriptExport;
