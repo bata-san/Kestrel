@@ -1,6 +1,6 @@
 # Kestrel — 設計・現状まとめ（概要）
 
-最終更新: 2026-11-28
+最終更新: 2026-11-29
 
 > **本書が概要の原本（Markdown 一本管理）。**  
 > 詳細仕様は [DESIGN.md](DESIGN.md)（全体）、[RENDERING.md](RENDERING.md)（描画）、[ENGINE.md](ENGINE.md)（基盤）、[AUTHORING.md](AUTHORING.md)（将来構想）、実装順は [ROADMAP.md](ROADMAP.md) を参照してください。
@@ -29,7 +29,7 @@ Kestrel は Zig 製の 3D ゲームエンジンです。GTX 10 世代から RTX 
 
 ---
 
-## 2. 現在の実装状況と実機計測（2026-11-28 / `main`）
+## 2. 現在の実装状況と実機計測（2026-11-29 / `main`）
 
 M0〜M2c（基盤・RHI・レンダーグラフ）、R0 以降のモダン PBR 描画パイプライン、および T17〜T22 のゲームエンジン基盤が `main` に統合され、実機 GPU で検証されています。
 
@@ -39,8 +39,9 @@ M0〜M2c（基盤・RHI・レンダーグラフ）、R0 以降のモダン PBR �
   - **ハイブリッド反射・Hi-Z**: Hi-Z 深度ピラミッド（`hiz.zig`）＋ HDR ミップチェーン（`hdr_mip.slang`）＋ ハイブリッド鏡面反射（`ssr.zig` / `rt_common.slang`：Hi-Z SSR ＋ 選択的 RTX 反射 ＋ ボクセルフォールバック。`--rt-mode auto|rtx|gtx` で切替）。
   - **光源・影・大気**: CSM ＋ 太陽接触影 ＋ ボリューメトリックサンシャフト ＋ 物理ベース大気。加えて、エミッシブ幾何から最大 128 灯を抽出する `16×4×16` 128bit ビットマスクグリッド（`emissive.zig`：境界シームなし・16 KB L1 常駐）＋ ソフト局所シャドウ。
   - **AO / GI**: GTAO ＋ ワールド空間ベントノーマル ＋ 3×3 Plane-to-Plane エッジ保持デノイザ。ワールド空間 3D ボクセル GI（`128×64×128` mip0 + `64×32×64` mip1、水密重心ボクセル化、境界ゼロ保護付きブランチレス trilinear 6-cone VCT）。
-  - **マテリアル・ポスト**: Fdez-Agüera（2019）Multi-Scattering PBR ＋ Burley 拡散 ＋ 16× AF ＋ 材質の透過率・粗さ・IOR に基づく薄板／体積ガラス＋ 布地 SSS/Sheen ＋ 石床マイクロラフネス ＋ 暖色太陽光／寒色 GI 対比。5-mip Karis ブルーム、AgX / AgX Punchy / Tony McMapface / ACES、統一テンポラル AA / アップスケール（TAA+CAS・DLAA・FSR・DLSS・XeSS）。
-- **エンジン・アセット基盤（T17〜T22）**: glTF 2.0 / FBX（ufbx・ORCA Bistro 内外装自動合成 & 重複メッシュ除去）、PNG / JPEG / DDS（BC1〜BC5・RGBA8・BGRA8）、BC7/BC5 圧縮 & KTX2 キャッシュ（上流 XXH3 互換）、ECS & Transform 階層、CPU ワイド BVH / BLAS / TLAS（T17）、Tracy（T18）、XInput & アクションマッピング & 決定論リプレイ（T19）、Jolt Physics（T20）、Recast/Detour（T21）、クッカー / pak / `kestrel build` 基盤（T22）。
+  - **マテリアル・ポスト**: Fdez-Agüera（2019）Multi-Scattering PBR ＋ Burley 拡散 ＋ 16× AF ＋ 物理太陽コースティクス（TLAS mask `0x04`）＋スムーズ法線ガラス屈折＆全反射（TIR）＋ 布地 SSS/Sheen ＋ 石床マイクロラフネス ＋ 暖色太陽光／寒色 GI 対比。5-mip Karis ブルーム、AgX / AgX Punchy / Tony McMapface / ACES、統一テンポラル AA / アップスケール（TAA+CAS・DLAA・FSR・DLSS・XeSS）。
+- **エンジン・アセット基盤（T17〜T22 / ECS ランタイム）**: glTF 2.0 / FBX（ufbx・ORCA Bistro 内外装自動合成 & 重複メッシュ除去）、PNG / JPEG / DDS（BC1〜BC5・RGBA8・BGRA8）、BC7/BC5 圧縮 & KTX2 キャッシュ（上流 XXH3 互換）、スパースアーキタイプ ECS（`world.add`/`world.remove` ＋ SoA `world.query`）と `MeshRenderer` → Vulkan PBR `placements` 毎フレーム GPU 同期、Edit ↔ Play スナップショット復元、`.kestrel` シーン保存／読込、Undo/Redo、GUID アセットレジストリ、C-ABI v2 ホットリロード `kestrel_game.dll`、CPU ワイド BVH / BLAS / TLAS（T17）、Tracy（T18）、XInput & 決定論リプレイ（T19）、Jolt Physics（T20）、Recast/Detour（T21）、クッカー / pak / `kestrel build` 基盤（T22）。
+- **エディタ UI（`src/ui/`）**: Clay v0.14 宣言的 Flexbox レイアウト（静的アリーナ・フレーム中確保 0）＋自作 Vulkan 2D SDF レンダーパス（`ui_sdf` / `ui_blur` / `ui_vector`）、IBM Plex Sans JP TrueType フォントアトラス、40 種 Lucide SVG アイコン（NanoSVG + earcut）、高密度 2 ペインアセットブラウザ（カタログツリー＋サムネイルグリッド）。
 
 ### 実機ベンチマーク抜粋（確保 0・同期パイプライン生成 0・検証エラー 0）
 
@@ -59,7 +60,8 @@ M0〜M2c（基盤・RHI・レンダーグラフ）、R0 以降のモダン PBR �
 
 ```mermaid
 flowchart TB
-    game["game（ゲーム DLL。境界は C ABI。V1 予定）"]
+    game["game（kestrel_game.dll。C-ABI v2 ホットリロード）"]
+    ui["ui（src/ui: Clay v0.14 + Vulkan 2D SDF + NanoSVG）"]
     engine["engine（src/engine: ECS・シーン・入力・Jolt・Recast）"]
     renderer["renderer（src/renderer + shaders: PBR・GTAO・GI・ポスト）"]
     rendergraph["rendergraph（src/rendergraph: 自動バリア・エイリアシング・非同期）"]
@@ -68,6 +70,8 @@ flowchart TB
     platform["platform（src/platform: Win32・スレッド・I/O・C ライブラリ連携）"]
     asset["asset / bvh（src/asset, src/bvh: glTF・FBX・KTX2・クッカー・ワイド BVH）"]
     game --> engine --> renderer --> rendergraph --> rhi --> core --> platform
+    ui --> engine
+    ui --> renderer
     asset -.-> core
 ```
 

@@ -8,32 +8,34 @@ pub const Rect = dock.Rect;
 
 /// Apple HIG x shadcn/ui zinc dark surface & semantic tokens.
 pub const Colors = struct {
-    pub const bg_0: [4]f32 = .{ 0.035, 0.035, 0.043, 1.0 }; // #09090B canvas / topbar
-    pub const bg_1: [4]f32 = .{ 0.055, 0.055, 0.067, 1.0 }; // #0E0E11 dock surface
-    pub const bg_2: [4]f32 = .{ 0.078, 0.082, 0.094, 1.0 }; // #141518 elevated header / card
-    pub const bg_3: [4]f32 = .{ 0.114, 0.118, 0.133, 1.0 }; // #1D1E22 input / track / hover
-    pub const bg_4: [4]f32 = .{ 0.153, 0.157, 0.176, 1.0 }; // #27282D active / button hover
-    pub const border: [4]f32 = .{ 0.153, 0.157, 0.176, 1.0 }; // #27272A hairline
-    pub const border_hi: [4]f32 = .{ 0.247, 0.247, 0.275, 1.0 }; // #3F3F46 focus border
+    // Unadorned AAA Engine Flat Charcoal Palette (RE ENGINE inspired)
+    pub const bg_gutter: [4]f32 = .{ 0.090, 0.094, 0.102, 1.0 }; // #17181A 1px pane separator
+    pub const bg_0: [4]f32 = .{ 0.114, 0.118, 0.125, 1.0 }; // #1D1E20 deep input / tree / topbar
+    pub const bg_1: [4]f32 = .{ 0.145, 0.149, 0.161, 1.0 }; // #252629 panel body
+    pub const bg_2: [4]f32 = .{ 0.176, 0.180, 0.196, 1.0 }; // #2D2E32 titlebar / section header
+    pub const bg_3: [4]f32 = .{ 0.216, 0.224, 0.243, 1.0 }; // #37393E flat button / control
+    pub const bg_4: [4]f32 = .{ 0.263, 0.271, 0.294, 1.0 }; // #43454B hover / active control
+    pub const border: [4]f32 = .{ 0.235, 0.243, 0.267, 1.0 }; // #3C3E44 crisp 1px hairline
+    pub const border_hi: [4]f32 = .{ 0.345, 0.357, 0.392, 1.0 }; // #585B64 focus / hover border
 
-    pub const accent: [4]f32 = .{ 0.231, 0.510, 0.965, 1.0 }; // #3B82F6 Apple / shadcn blue
-    pub const accent_dim: [4]f32 = .{ 0.231, 0.510, 0.965, 0.18 };
-    pub const accent_mid: [4]f32 = .{ 0.231, 0.510, 0.965, 0.30 };
-    pub const white_btn: [4]f32 = .{ 0.960, 0.965, 0.975, 1.0 };
-    pub const dark_fg: [4]f32 = .{ 0.050, 0.050, 0.060, 1.0 };
+    pub const accent: [4]f32 = .{ 0.294, 0.482, 0.710, 1.0 }; // #4B7BB5 understated slate-blue focus
+    pub const accent_dim: [4]f32 = .{ 0.200, 0.290, 0.400, 1.0 }; // #334A66 calm selection row
+    pub const accent_mid: [4]f32 = .{ 0.345, 0.541, 0.780, 1.0 };
+    pub const white_btn: [4]f32 = .{ 0.855, 0.863, 0.882, 1.0 };
+    pub const dark_fg: [4]f32 = .{ 0.114, 0.118, 0.125, 1.0 };
 
-    pub const text_hi: [4]f32 = .{ 0.965, 0.969, 0.976, 1.0 }; // #F6F7F9
-    pub const text_mid: [4]f32 = .{ 0.650, 0.665, 0.700, 1.0 }; // #A6AAB3
-    pub const text_lo: [4]f32 = .{ 0.440, 0.455, 0.495, 1.0 }; // #70747E
+    pub const text_hi: [4]f32 = .{ 0.831, 0.839, 0.855, 1.0 }; // #D4D6DA crisp readable grey-white
+    pub const text_mid: [4]f32 = .{ 0.588, 0.600, 0.627, 1.0 }; // #9699A0 secondary label
+    pub const text_lo: [4]f32 = .{ 0.408, 0.420, 0.447, 1.0 }; // #686B72 muted hint
 
-    pub const emerald: [4]f32 = .{ 0.145, 0.765, 0.520, 1.0 };
-    pub const emerald_bg: [4]f32 = .{ 0.145, 0.765, 0.520, 0.14 };
-    pub const amber: [4]f32 = .{ 0.945, 0.690, 0.240, 1.0 };
-    pub const amber_bg: [4]f32 = .{ 0.945, 0.690, 0.240, 0.14 };
-    pub const red: [4]f32 = .{ 0.935, 0.325, 0.315, 1.0 };
-    pub const red_bg: [4]f32 = .{ 0.935, 0.325, 0.315, 0.15 };
-    pub const purple: [4]f32 = .{ 0.655, 0.545, 0.980, 1.0 };
-    pub const cyan: [4]f32 = .{ 0.220, 0.745, 0.975, 1.0 };
+    pub const emerald: [4]f32 = .{ 0.220, 0.680, 0.460, 1.0 };
+    pub const emerald_bg: [4]f32 = .{ 0.220, 0.680, 0.460, 0.16 };
+    pub const amber: [4]f32 = .{ 0.820, 0.560, 0.200, 1.0 };
+    pub const amber_bg: [4]f32 = .{ 0.820, 0.560, 0.200, 0.16 };
+    pub const red: [4]f32 = .{ 0.840, 0.300, 0.340, 1.0 };
+    pub const red_bg: [4]f32 = .{ 0.840, 0.300, 0.340, 0.16 };
+    pub const purple: [4]f32 = .{ 0.560, 0.450, 0.820, 1.0 };
+    pub const cyan: [4]f32 = .{ 0.240, 0.620, 0.860, 1.0 };
     pub const clear: [4]f32 = .{ 0, 0, 0, 0 };
 };
 
