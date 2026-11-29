@@ -16,6 +16,7 @@ pub const editor = @import("editor/editor.zig");
 pub const filesystem = @import("editor/filesystem.zig");
 pub const log_console = @import("editor/log_console.zig");
 pub const render_pass = @import("render_pass.zig");
+pub const clay_backend = @import("clay_backend.zig");
 
 pub const Node = model.Node;
 pub const NodeId = model.NodeId;
@@ -28,6 +29,7 @@ pub const EditorChrome = theme.EditorChrome;
 test {
     _ = render_pass;
     _ = dock;
+    _ = clay_backend;
 }
 
 test "unified board-to-runtime promotion, frustum culling, and hit-testing" {

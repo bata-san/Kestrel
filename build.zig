@@ -128,6 +128,7 @@ pub fn build(b: *std.Build) void {
     b.installFile("src/platform/third_party/xxhash/LICENSE", "licenses/xxhash.txt");
     b.installFile("src/platform/third_party/nanosvg/LICENSE.txt", "licenses/nanosvg.txt");
     b.installFile("src/platform/third_party/earcut/LICENSE", "licenses/earcut.txt");
+    b.installFile("src/platform/third_party/clay/LICENSE.md", "licenses/clay.txt");
     b.installFile("assets/fonts/OFL.txt", "licenses/ibm-plex-sans-jp-ofl.txt");
 
     const game_dll_mod = b.createModule(.{
@@ -374,6 +375,7 @@ fn addAssetCSources(b: *std.Build, asset: *std.Build.Module) void {
     });
     c_module.addIncludePath(b.path(third_party ++ "/libc-shim"));
     c_module.addIncludePath(b.path(third_party ++ "/stb"));
+    c_module.addIncludePath(b.path(third_party ++ "/clay"));
     c_module.addIncludePath(b.path(third_party ++ "/mikktspace"));
     const flags: []const []const u8 = &.{"-std=c99"};
     c_module.addCSourceFile(.{ .file = b.path(third_party ++ "/stb/stb_image.c"), .flags = flags });
@@ -408,6 +410,7 @@ fn addUiCSources(b: *std.Build, ui: *std.Build.Module) void {
     c_module.addIncludePath(b.path(third_party ++ "/stb"));
     c_module.addCSourceFile(.{ .file = b.path(third_party ++ "/nanosvg/kestrel_nanosvg.c"), .flags = &.{"-std=c11"} });
     c_module.addCSourceFile(.{ .file = b.path(third_party ++ "/stb/kestrel_stb_truetype.c"), .flags = &.{"-std=c11"} });
+    c_module.addCSourceFile(.{ .file = b.path(third_party ++ "/clay/kestrel_clay.c"), .flags = &.{"-std=c99"} });
     c_module.addCSourceFile(.{ .file = b.path(third_party ++ "/earcut/kestrel_earcut.cpp"), .flags = &.{ "-std=c++17", "-fno-exceptions", "-fno-rtti" } });
     ui.linkLibrary(b.addLibrary(.{ .name = "kestrel-ui-c", .root_module = c_module }));
 
@@ -437,6 +440,16 @@ fn addUiCSources(b: *std.Build, ui: *std.Build.Module) void {
     const stbtt_c = translate_stbtt.createModule();
     stbtt_c.link_libc = null;
     ui.addImport("stb_truetype_c", stbtt_c);
+
+    const translate_clay = b.addTranslateC(.{
+        .root_source_file = b.path(third_party ++ "/clay/clay.h"),
+        .target = ui.resolved_target.?,
+        .optimize = .debug,
+    });
+    translate_clay.defineCMacro("CLAY_DISABLE_SIMD", "1");
+    const clay_c = translate_clay.createModule();
+    clay_c.link_libc = null;
+    ui.addImport("clay_c", clay_c);
 }
 
 fn sdkTool(b: *std.Build, name: []const u8) ?[]const u8 {
