@@ -459,8 +459,8 @@ pub const KestrelEditor = struct {
 
         const dbg_r: Rect = .{ .x = fov_r.x - 94.0, .y = bar.y + 4.0, .w = 88.0, .h = 26.0 };
         if (ui.button(widgets.hashId("vp_dbg", 0), dbg_r, @tagName(view.debug_view), .eye, .secondary)) {
-            const fields = @typeInfo(renderer.scene.data.DebugView).@"enum".fields;
-            const next_val = (@intFromEnum(view.debug_view) + 1) % fields.len;
+            const all_views = std.enums.values(renderer.scene.data.DebugView);
+            const next_val = (@intFromEnum(view.debug_view) + 1) % all_views.len;
             view.debug_view = @enumFromInt(next_val);
         }
 

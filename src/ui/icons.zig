@@ -148,7 +148,8 @@ pub fn svgSource(icon: Icon) []const u8 {
 /// Parsed ONCE via NanoSVG + earcut at startup; stamped dynamically every frame
 /// at any `(x, y, size, color)` with ZERO allocations and ZERO C calls per frame.
 pub const IconCache = struct {
-    pub const count = @typeInfo(Icon).@"enum".fields.len;
+    pub const all_icons = std.enums.values(Icon);
+    pub const count = all_icons.len;
 
     pub const Span = struct {
         v_start: u32 = 0,
@@ -165,8 +166,7 @@ pub const IconCache = struct {
         var tmp_doc = try model.UiDocument.init(scratch, .{ .nodes = 8, .paths = 16, .cubic_segs = 16, .vector_vertices = 16384, .vector_indices = 49152 });
         var spans: [count]Span = @splat(.{});
 
-        inline for (@typeInfo(Icon).@"enum".fields, 0..) |field, idx| {
-            const ic: Icon = @enumFromInt(field.value);
+        for (all_icons, 0..) |ic, idx| {
             const v0: u32 = @intCast(tmp_doc.vector_vertex_count);
             const idx0: u32 = @intCast(tmp_doc.vector_index_count);
             appendIcon(&tmp_doc, scratch, ic, 0.0, 0.0, 1.0, .{ 1, 1, 1, 1 });
