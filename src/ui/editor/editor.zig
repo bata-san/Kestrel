@@ -801,7 +801,7 @@ pub const KestrelEditor = struct {
 
     fn buildProjectBrowser(self: *KestrelEditor) void {
         const ui = &self.clay_ctx;
-        // Toolbar row
+        // 1. Professional Asset Browser Toolbar (Nav + Breadcrumb + Search + View Controls)
         ui.open(null, .{
             .layout = .{
                 .sizing = .{ .width = clay_ui.sizingGrow(0, 0), .height = clay_ui.sizingFixed(26) },
@@ -810,17 +810,36 @@ pub const KestrelEditor = struct {
                 .layoutDirection = @intCast(c.CLAY_LEFT_TO_RIGHT),
             },
         });
-        if (ui.iconButton(clay_ui.idStr("FsUp"), .chevron_up, false, 24)) self.fs.navigateUp();
-        if (ui.iconButton(clay_ui.idStr("FsRef"), .refresh, false, 24)) {
+        if (ui.iconButton(clay_ui.idStr("FsUp"), .chevron_up, false, 22)) self.fs.navigateUp();
+        if (ui.iconButton(clay_ui.idStr("FsRef"), .refresh, false, 22)) {
             self.fs.refresh();
             self.runtime.refreshAssets();
         }
-        ui.text(ui.fmt("Project / {s}   ({d} indexed GUIDs)", .{ self.fs.cwd(), self.runtime.assets.count }), 11, Colors.text_hi);
-        ui.spacer();
-        ui.searchField("Search assets or drop files...", clay_ui.sizingFixed(220));
+        // Breadcrumb pill well
+        ui.open(null, .{
+            .layout = .{
+                .sizing = .{ .width = clay_ui.sizingFit(0, 0), .height = clay_ui.sizingFixed(22) },
+                .padding = clay_ui.padXY(8, 0),
+                .childGap = 5,
+                .childAlignment = .{ .y = @intCast(c.CLAY_ALIGN_Y_CENTER) },
+                .layoutDirection = @intCast(c.CLAY_LEFT_TO_RIGHT),
+            },
+            .backgroundColor = clay_ui.color(Colors.bg_0),
+            .cornerRadius = clay_ui.radiusAll(4),
+            .border = .{ .color = clay_ui.color(Colors.border), .width = .{ .left = 1, .right = 1, .top = 1, .bottom = 1 } },
+        });
+        ui.icon(.folder, 12, Colors.text_lo);
+        ui.text(ui.fmt("Assets  /  {s}", .{self.fs.cwd()}), 11, Colors.text_hi);
+        ui.text(ui.fmt("({d} GUIDs)", .{self.runtime.assets.count}), 10, Colors.text_lo);
         ui.close();
 
-        // Split: Quick Dirs | File List
+        ui.spacer();
+        ui.searchField("Search assets...", clay_ui.sizingFixed(190));
+        _ = ui.iconButton(clay_ui.idStr("FsGrid"), .grid, true, 22);
+        _ = ui.iconButton(clay_ui.idStr("FsFilter"), .sliders, false, 22);
+        ui.close();
+
+        // 2. 2-Pane Split: Left Asset Catalog Tree | Right Thumbnail Card Grid
         ui.open(null, .{
             .layout = .{
                 .sizing = .{ .width = clay_ui.sizingGrow(0, 0), .height = clay_ui.sizingGrow(0, 0) },
@@ -828,63 +847,111 @@ pub const KestrelEditor = struct {
                 .layoutDirection = @intCast(c.CLAY_LEFT_TO_RIGHT),
             },
         });
-        // Left quick dirs
-        ui.open(clay_ui.idStr("QuickDirs"), .{
+
+        // Left Catalog Tree
+        ui.open(clay_ui.idStr("AssetCatalog"), .{
             .layout = .{
-                .sizing = .{ .width = clay_ui.sizingFixed(175), .height = clay_ui.sizingGrow(0, 0) },
+                .sizing = .{ .width = clay_ui.sizingFixed(172), .height = clay_ui.sizingGrow(0, 0) },
+                .padding = .{ .left = 2, .right = 6, .top = 2, .bottom = 2 },
                 .childGap = 1,
                 .layoutDirection = @intCast(c.CLAY_TOP_TO_BOTTOM),
             },
             .border = .{ .color = clay_ui.color(Colors.border), .width = .{ .right = 1 } },
             .clip = .{ .vertical = true },
         });
-        const quick_dirs = [_]struct { label: []const u8, path: []const u8 }{
-            .{ .label = "src", .path = "src" },
-            .{ .label = "src/engine", .path = "src/engine" },
-            .{ .label = "src/ui", .path = "src/ui" },
-            .{ .label = "src/game", .path = "src/game" },
-            .{ .label = "shaders", .path = "shaders" },
-            .{ .label = "assets/fonts", .path = "assets/fonts" },
+        const catalogs = [_]struct { label: []const u8, path: []const u8, depth: u32, ic: icons.Icon }{
+            .{ .label = "All Assets", .path = "src", .depth = 0, .ic = .layers },
+            .{ .label = "Engine ECS", .path = "src/engine", .depth = 1, .ic = .box },
+            .{ .label = "UI & Clay", .path = "src/ui", .depth = 1, .ic = .layout },
+            .{ .label = "Game Scripts", .path = "src/game", .depth = 1, .ic = .code },
+            .{ .label = "Shaders (Slang)", .path = "shaders", .depth = 1, .ic = .sparkles },
+            .{ .label = "Fonts & Media", .path = "assets/fonts", .depth = 1, .ic = .folder },
         };
-        for (quick_dirs, 0..) |qd, i| {
-            var dummy_exp = false;
-            const act = ui.treeRow(clay_ui.idIdx("FsQuick", @intCast(i)), 0, false, &dummy_exp, std.mem.eql(u8, self.fs.cwd(), qd.path), .folder, Colors.amber, qd.label, null);
-            if (act == .clicked) self.fs.navigate(qd.path);
+        for (catalogs, 0..) |cat, i| {
+            var dummy_exp = true;
+            const act = ui.treeRow(
+                clay_ui.idIdx("FsQuick", @intCast(i)),
+                cat.depth,
+                cat.depth == 0,
+                &dummy_exp,
+                std.mem.eql(u8, self.fs.cwd(), cat.path),
+                cat.ic,
+                if (std.mem.eql(u8, self.fs.cwd(), cat.path)) Colors.accent else Colors.text_mid,
+                cat.label,
+                null,
+            );
+            if (act == .clicked) self.fs.navigate(cat.path);
         }
         ui.close();
 
-        // Right file entries (2 columns via Clay flexbox)
-        ui.open(clay_ui.idStr("FsFiles"), .{
+        // Right Visual Thumbnail Card Grid (5 cards per row, scrollable)
+        ui.open(clay_ui.idStr("AssetGrid"), .{
             .layout = .{
                 .sizing = .{ .width = clay_ui.sizingGrow(0, 0), .height = clay_ui.sizingGrow(0, 0) },
-                .childGap = 2,
+                .childGap = 8,
                 .layoutDirection = @intCast(c.CLAY_TOP_TO_BOTTOM),
             },
             .clip = .{ .vertical = true, .childOffset = c.Clay_GetScrollOffset() },
         });
         var idx: usize = 0;
-        while (idx < self.fs.entry_count) : (idx += 2) {
+        const per_row: usize = 5;
+        while (idx < self.fs.entry_count) : (idx += per_row) {
             ui.open(null, .{
                 .layout = .{
-                    .sizing = .{ .width = clay_ui.sizingGrow(0, 0), .height = clay_ui.sizingFixed(23) },
+                    .sizing = .{ .width = clay_ui.sizingGrow(0, 0), .height = clay_ui.sizingFixed(94) },
                     .childGap = 8,
                     .layoutDirection = @intCast(c.CLAY_LEFT_TO_RIGHT),
                 },
             });
-            for (0..2) |col| {
+            for (0..per_row) |col| {
                 const i = idx + col;
                 if (i >= self.fs.entry_count) break;
                 const entry = &self.fs.entries[i];
-                const right_lbl: ?[]const u8 = if (entry.is_dir)
-                    "Dir"
-                else if (entry.size >= 1024)
-                    ui.fmt("{d} KB", .{entry.size / 1024})
-                else
-                    ui.fmt("{d} B", .{entry.size});
-                var dummy_exp = false;
                 const sel = if (self.fs.selected_idx) |si| si == i else false;
-                const act = ui.treeRow(clay_ui.idIdx("FsEntry", @intCast(i)), 0, false, &dummy_exp, sel, entry.icon(), entry.tint(), entry.name(), right_lbl);
-                if (act == .clicked) {
+                const cid = clay_ui.idIdx("AssetCard", @intCast(i));
+                const over = ui.hovered(cid);
+
+                ui.open(cid, .{
+                    .layout = .{
+                        .sizing = .{ .width = clay_ui.sizingFixed(108), .height = clay_ui.sizingFixed(92) },
+                        .padding = clay_ui.padAll(4),
+                        .childGap = 4,
+                        .layoutDirection = @intCast(c.CLAY_TOP_TO_BOTTOM),
+                    },
+                    .backgroundColor = clay_ui.color(if (sel) Colors.bg_4 else if (over) Colors.bg_3 else Colors.bg_2),
+                    .cornerRadius = clay_ui.radiusAll(5),
+                    .border = .{
+                        .color = clay_ui.color(if (sel) Colors.accent else if (over) Colors.border_hi else Colors.border),
+                        .width = .{ .left = 1, .right = 1, .top = 1, .bottom = 1 },
+                    },
+                });
+                // Preview Well
+                ui.open(null, .{
+                    .layout = .{
+                        .sizing = .{ .width = clay_ui.sizingGrow(0, 0), .height = clay_ui.sizingFixed(62) },
+                        .childAlignment = .{ .x = @intCast(c.CLAY_ALIGN_X_CENTER), .y = @intCast(c.CLAY_ALIGN_Y_CENTER) },
+                    },
+                    .backgroundColor = clay_ui.color(Colors.bg_0),
+                    .cornerRadius = clay_ui.radiusAll(3),
+                });
+                ui.icon(entry.icon(), 26, if (sel) Colors.accent else Colors.text_mid);
+                ui.close();
+
+                // Caption
+                ui.open(null, .{
+                    .layout = .{
+                        .sizing = .{ .width = clay_ui.sizingGrow(0, 0), .height = clay_ui.sizingFixed(16) },
+                        .padding = clay_ui.padXY(2, 0),
+                        .childAlignment = .{ .x = @intCast(c.CLAY_ALIGN_X_CENTER), .y = @intCast(c.CLAY_ALIGN_Y_CENTER) },
+                    },
+                    .clip = .{ .horizontal = true },
+                });
+                ui.text(entry.name(), 10, if (sel) Colors.text_hi else Colors.text_mid);
+                ui.close();
+
+                ui.close(); // AssetCard
+
+                if (ui.clicked(cid)) {
                     if (entry.is_dir) {
                         self.fs.navigateInto(entry.name());
                         break;
@@ -895,8 +962,8 @@ pub const KestrelEditor = struct {
             }
             ui.close();
         }
-        ui.close();
-        ui.close();
+        ui.close(); // AssetGrid
+        ui.close(); // 2-Pane Split
     }
 
     fn buildConsole(self: *KestrelEditor) void {
