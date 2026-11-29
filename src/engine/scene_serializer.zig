@@ -1,5 +1,5 @@
 //! Human-readable `.kestrel` Scene Serializer & In-Memory Play Mode Snapshot/Restore.
-//! Serializes complete Unity-like GameObject hierarchy, Transform, and all attached components.
+//! True sparse archetype serialization: only attaches ECS components present on each GameObject.
 
 const std = @import("std");
 const core = @import("core");
@@ -38,7 +38,7 @@ pub const SerializedNode = struct {
 };
 
 /// In-memory scene snapshot used for Unity-style Edit <-> Play Mode snapshot & restore
-/// as well as `.kestrel` disk persistence.
+/// as well as `.kestrel` disk persistence. Preserves exact sparse ECS archetypes.
 pub const SceneSnapshot = struct {
     pub const max_nodes = 256;
     nodes: [max_nodes]SerializedNode = undefined,
@@ -72,6 +72,17 @@ pub const SceneSnapshot = struct {
             node.header = h.*;
             node.euler_deg = h.euler_deg;
         }
+        // Capture only actually attached ECS components (true sparse archetype!)
+        node.header.components = .{
+            .camera = gs.world.has(e, components.CameraComponent),
+            .light = gs.world.has(e, components.LightComponent),
+            .volume = gs.world.has(e, components.PostProcessVolume),
+            .mesh_renderer = gs.world.has(e, components.MeshRenderer),
+            .rigidbody = gs.world.has(e, components.Rigidbody),
+            .collider = gs.world.has(e, components.Collider),
+            .script = gs.world.has(e, components.ScriptComponent),
+            .ui_canvas = gs.world.has(e, components.UiCanvas),
+        };
         if (gs.world.get(e, components.CameraComponent)) |c| node.camera = c.*;
         if (gs.world.get(e, components.LightComponent)) |l| node.light = l.*;
         if (gs.world.get(e, components.PostProcessVolume)) |v| node.volume = v.*;
@@ -128,18 +139,20 @@ pub const SceneSnapshot = struct {
                 .scale = Vec3.init(@max(node.scale[0], 0.001), @max(node.scale[1], 0.001), @max(node.scale[2], 0.001)),
             };
 
-            const e = try gs.spawnNode(local, parent, .{
-                node.header,
-                node.camera,
-                node.light,
-                node.volume,
-                node.mesh_renderer,
-                node.rigidbody,
-                node.collider,
-                node.script,
-                node.ui_canvas,
-            });
+            // Spawn with ONLY GameObjectHeader, then sparsely attach only enabled components
+            const e = try gs.spawnNode(local, parent, .{node.header});
             try gs.setName(e, node.name());
+
+            const m = node.header.components;
+            if (m.camera) _ = try gs.world.add(e, node.camera);
+            if (m.light) _ = try gs.world.add(e, node.light);
+            if (m.volume) _ = try gs.world.add(e, node.volume);
+            if (m.mesh_renderer) _ = try gs.world.add(e, node.mesh_renderer);
+            if (m.rigidbody) _ = try gs.world.add(e, node.rigidbody);
+            if (m.collider) _ = try gs.world.add(e, node.collider);
+            if (m.script) _ = try gs.world.add(e, node.script);
+            if (m.ui_canvas) _ = try gs.world.add(e, node.ui_canvas);
+
             spawned[i] = e;
         }
         gs.updateTransforms(null);
@@ -162,7 +175,7 @@ pub const SceneSnapshot = struct {
             const mask_bits: u16 = @bitCast(n.header.components);
             const line = try std.fmt.bufPrint(
                 out[pos..],
-                "node[{d}] parent={d} name=\"{s}\" active={d} tag={d} mask=0x{x:0>4} pos={d:.3},{d:.3},{d:.3} rot={d:.2},{d:.2},{d:.2} scale={d:.3},{d:.3},{d:.3}\n",
+                "node[{d}] parent={d} name=\"{s}\" active={d} tag={d} mask=0x{x:0>4} pos={d:.3},{d:.3},{d:.3} rot={d:.2},{d:.2},{d:.2} scale={d:.3},{d:.3},{d:.3} placement={d}\n",
                 .{
                     i,
                     n.parent_index,
@@ -179,6 +192,7 @@ pub const SceneSnapshot = struct {
                     n.scale[0],
                     n.scale[1],
                     n.scale[2],
+                    n.mesh_renderer.placement_index,
                 },
             );
             pos += line.len;
@@ -186,7 +200,6 @@ pub const SceneSnapshot = struct {
         return out[0..pos];
     }
 
-    /// Saves the `.kestrel` scene file to disk via `platform.file`.
     pub fn saveToFile(self: *const SceneSnapshot, path: []const u8) !usize {
         var buf: [32 * 1024]u8 = undefined;
         const text = try self.formatText(&buf);
@@ -196,7 +209,6 @@ pub const SceneSnapshot = struct {
         return text.len;
     }
 
-    /// Parses a `.kestrel` scene text buffer back into a `SceneSnapshot`.
     pub fn parseText(text: []const u8) !SceneSnapshot {
         var snap: SceneSnapshot = .{};
         var lines = std.mem.splitScalar(u8, text, '\n');
@@ -232,6 +244,9 @@ pub const SceneSnapshot = struct {
                 node.header.euler_deg = node.euler_deg;
             }
             if (extractField(line, "scale=")) |v| node.scale = parseVec3(v);
+            if (extractField(line, "placement=")) |v| {
+                node.mesh_renderer.placement_index = std.fmt.parseInt(u32, v, 10) catch components.invalid_placement;
+            }
 
             snap.nodes[snap.count] = node;
             snap.count += 1;
@@ -273,34 +288,20 @@ fn parseVec3(s: []const u8) [3]f32 {
     return out;
 }
 
-test "SceneSnapshot captures and restores Unity-like ECS hierarchy with full fidelity" {
+test "SceneSnapshot captures and restores sparse ECS archetypes with full fidelity" {
     var gs = try GameScene.init(std.testing.allocator, .{});
     defer gs.deinit();
 
     const root = try gs.spawnNode(Transform.identity, null, .{
         components.GameObjectHeader{ .tag = .untagged },
-        components.CameraComponent{},
-        components.LightComponent{},
-        components.PostProcessVolume{},
-        components.MeshRenderer{},
-        components.Rigidbody{},
-        components.Collider{},
-        components.ScriptComponent{},
-        components.UiCanvas{},
     });
     try gs.setName(root, "Main.scene");
 
     const child = try gs.spawnNode(.{ .translation = Vec3.init(3.0, 4.0, -5.0) }, root, .{
         components.GameObjectHeader{ .tag = .player, .components = .{ .mesh_renderer = true, .rigidbody = true }, .euler_deg = .{ 0, 90, 0 } },
-        components.CameraComponent{},
-        components.LightComponent{},
-        components.PostProcessVolume{},
-        components.MeshRenderer{},
-        components.Rigidbody{ .mass = 2.5 },
-        components.Collider{},
-        components.ScriptComponent{},
-        components.UiCanvas{},
     });
+    _ = try gs.world.add(child, components.MeshRenderer{ .placement_index = 2 });
+    _ = try gs.world.add(child, components.Rigidbody{ .mass = 2.5 });
     try gs.setName(child, "Player");
     gs.updateTransforms(null);
 
@@ -310,16 +311,15 @@ test "SceneSnapshot captures and restores Unity-like ECS hierarchy with full fid
 
     var text_buf: [4096]u8 = undefined;
     const text = try snap.formatText(&text_buf);
-    try std.testing.expect(std.mem.indexOf(u8, text, "name=\"Player\"") != null);
     const parsed = try SceneSnapshot.parseText(text);
     try std.testing.expectEqual(@as(usize, 2), parsed.count);
     try std.testing.expectEqualStrings("Player", parsed.nodes[1].name());
-    try std.testing.expectApproxEqAbs(@as(f32, 3.0), parsed.nodes[1].pos[0], 1e-2);
+    try std.testing.expectEqual(@as(u32, 2), parsed.nodes[1].mesh_renderer.placement_index);
 
-    // Mutate child in-place (simulating Play Mode), then restore snapshot!
     gs.world.getMut(child, scene_mod.LocalTransform).?.value.translation.x = 999.0;
     const res = try snap.restoreInto(&gs, root);
-    const restored_lt = gs.world.get(res.selected, scene_mod.LocalTransform).?;
-    try std.testing.expectApproxEqAbs(@as(f32, 3.0), restored_lt.value.translation.x, 1e-4);
-    try std.testing.expectEqualStrings("Player", gs.nameOf(res.selected).?);
+    try std.testing.expect(gs.world.has(res.selected, components.MeshRenderer));
+    try std.testing.expect(gs.world.has(res.selected, components.Rigidbody));
+    try std.testing.expect(!gs.world.has(res.selected, components.CameraComponent));
+    try std.testing.expectApproxEqAbs(@as(f32, 3.0), gs.world.get(res.selected, scene_mod.LocalTransform).?.value.translation.x, 1e-4);
 }

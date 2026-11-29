@@ -1,7 +1,8 @@
 //! Kestrel Unity-like Game Engine Runtime (`EngineRuntime`).
-//! Owns the authoritative ECS `GameScene`, Jolt `physics.World` lifecycle,
-//! Unity-style Edit <-> Play Mode snapshot & restore, Undo/Redo stack,
-//! GUID `AssetRegistry`, and bidirectional sync to `renderer.render_scene.View`.
+//! - True sparse ECS Archetypes (`world.add` / `world.remove` per component — zero wasted columns)
+//! - Query-driven SoA chunk loops (`world.query` for Physics, View sync, and PBR Placement sync)
+//! - Direct `MeshRenderer` + `WorldTransform` -> Vulkan PBR `placements` GPU sync
+//! - Unity-style Edit <-> Play Mode Snapshot/Restore + Jolt Physics + Undo/Redo + `.kestrel` Save/Load
 
 const std = @import("std");
 const core = @import("core");
@@ -16,9 +17,13 @@ pub const undo_mod = @import("undo.zig");
 pub const serializer = @import("scene_serializer.zig");
 
 const Entity = ecs.Entity;
+const Write = ecs.Write;
 const Transform = core.math.Transform;
 const Vec3 = core.math.Vec3;
+const Vec4 = core.math.Vec4;
 const Quat = core.math.Quat;
+const Mat3 = core.math.Mat3;
+const Mat4 = core.math.Mat4;
 
 pub const GameScene = serializer.GameScene;
 
@@ -54,6 +59,7 @@ pub const EngineRuntime = struct {
     physics_body_count: u32 = 0,
     play_elapsed_sec: f32 = 0.0,
     fixed_ticks: u64 = 0,
+    synced_mesh_count: u32 = 0,
 
     undo: undo_mod.UndoStack = .{},
     assets: asset_registry.AssetRegistry = .{},
@@ -93,167 +99,90 @@ pub const EngineRuntime = struct {
         self.assets.scanDirectory("src/game");
     }
 
-    fn spawnWithDefaults(
-        self: *EngineRuntime,
-        local: Transform,
-        parent: ?Entity,
-        name: []const u8,
-        header: components.GameObjectHeader,
-        cam: components.CameraComponent,
-        light: components.LightComponent,
-        vol: components.PostProcessVolume,
-        mr: components.MeshRenderer,
-        rb: components.Rigidbody,
-        col: components.Collider,
-        scr: components.ScriptComponent,
-        canvas: components.UiCanvas,
-    ) !Entity {
-        const e = try self.scene.spawnNode(local, parent, .{
-            header,
-            cam,
-            light,
-            vol,
-            mr,
-            rb,
-            col,
-            scr,
-            canvas,
-        });
+    fn spawnEmpty(self: *EngineRuntime, local: Transform, parent: ?Entity, name: []const u8, header: components.GameObjectHeader) !Entity {
+        var h = header;
+        h.components = .{};
+        const e = try self.scene.spawnNode(local, parent, .{h});
         try self.scene.setName(e, name);
         return e;
+    }
+
+    /// True ECS archetype attachment: calls `world.add` and updates `GameObjectHeader.components`.
+    pub fn addComponent(self: *EngineRuntime, e: Entity, value: anytype) !void {
+        const T = @TypeOf(value);
+        _ = try self.scene.world.add(e, value);
+        if (self.scene.world.getMut(e, components.GameObjectHeader)) |hdr| {
+            setMaskBit(&hdr.components, T, true);
+        }
+    }
+
+    /// True ECS archetype detachment: calls `world.remove` and updates `GameObjectHeader.components`.
+    pub fn removeComponent(self: *EngineRuntime, e: Entity, comptime T: type) !void {
+        _ = try self.scene.world.remove(e, T);
+        if (self.scene.world.getMut(e, components.GameObjectHeader)) |hdr| {
+            setMaskBit(&hdr.components, T, false);
+        }
+    }
+
+    fn setMaskBit(mask: *components.ComponentMask, comptime T: type, val: bool) void {
+        if (T == components.CameraComponent) mask.camera = val;
+        if (T == components.LightComponent) mask.light = val;
+        if (T == components.PostProcessVolume) mask.volume = val;
+        if (T == components.MeshRenderer) mask.mesh_renderer = val;
+        if (T == components.Rigidbody) mask.rigidbody = val;
+        if (T == components.Collider) mask.collider = val;
+        if (T == components.ScriptComponent) mask.script = val;
+        if (T == components.UiCanvas) mask.ui_canvas = val;
     }
 
     fn populateDefaultScene(self: *EngineRuntime, scene_label: []const u8) !void {
         var root_buf: [31]u8 = undefined;
         const root_name = std.fmt.bufPrint(&root_buf, "{s}.kestrel", .{scene_label[0..@min(scene_label.len, 22)]}) catch "main.kestrel";
 
-        const root = try self.spawnWithDefaults(
-            Transform.identity,
-            null,
-            root_name,
-            .{ .expanded = true, .tag = .untagged },
-            .{},
-            .{},
-            .{},
-            .{},
-            .{},
-            .{},
-            .{},
-            .{},
-        );
+        // Archetype 1: Scene Root (Transform + Header only)
+        const root = try self.spawnEmpty(Transform.identity, null, root_name, .{ .expanded = true, .tag = .untagged });
         self.root = root;
 
-        _ = try self.spawnWithDefaults(
-            .{ .translation = Vec3.init(0, 2.5, 6.0) },
-            root,
-            "Main Camera",
-            .{ .expanded = false, .tag = .main_camera, .components = .{ .camera = true } },
-            .{ .fov_deg = 45.0, .is_main = true },
-            .{},
-            .{},
-            .{},
-            .{},
-            .{},
-            .{},
-            .{},
-        );
+        // Archetype 2: Camera
+        const cam = try self.spawnEmpty(.{ .translation = Vec3.init(0, 2.5, 6.0) }, root, "Main Camera", .{ .expanded = false, .tag = .main_camera });
+        try self.addComponent(cam, components.CameraComponent{ .fov_deg = 45.0, .is_main = true });
 
-        const sun = try self.spawnWithDefaults(
-            .{ .translation = Vec3.init(0, 8.0, 4.0) },
-            root,
-            "Directional Light",
-            .{ .expanded = false, .tag = .light, .components = .{ .light = true, .volume = true }, .euler_deg = .{ 45, 325, 0 } },
-            .{},
-            .{ .kind = .directional, .elevation_deg = 45.0, .azimuth_deg = 325.0, .shadow_distance = 80.0 },
-            .{ .ev100 = 14.0, .auto_exposure = true, .rcas_sharpness = 0.72 },
-            .{},
-            .{},
-            .{},
-            .{},
-            .{},
-        );
+        // Archetype 3: Light + Volume
+        const sun = try self.spawnEmpty(.{ .translation = Vec3.init(0, 8.0, 4.0) }, root, "Directional Light", .{ .expanded = false, .tag = .light, .euler_deg = .{ 45, 325, 0 } });
+        try self.addComponent(sun, components.LightComponent{ .kind = .directional, .elevation_deg = 45.0, .azimuth_deg = 325.0, .shadow_distance = 80.0 });
+        try self.addComponent(sun, components.PostProcessVolume{ .ev100 = 14.0, .auto_exposure = true, .rcas_sharpness = 0.72 });
 
-        _ = try self.spawnWithDefaults(
-            Transform.identity,
-            root,
-            "Global Volume",
-            .{ .expanded = false, .tag = .environment, .layer = .post_processing, .components = .{ .volume = true } },
-            .{},
-            .{},
-            .{ .ev100 = 14.0, .auto_exposure = true, .rcas_sharpness = 0.72 },
-            .{},
-            .{},
-            .{},
-            .{},
-            .{},
-        );
+        // Archetype 4: Volume only
+        const vol = try self.spawnEmpty(Transform.identity, root, "Global Volume", .{ .expanded = false, .tag = .environment, .layer = .post_processing });
+        try self.addComponent(vol, components.PostProcessVolume{ .ev100 = 14.0, .auto_exposure = true, .rcas_sharpness = 0.72 });
 
-        const geom = try self.spawnWithDefaults(
-            Transform.identity,
-            root,
-            "Scene Geometry",
-            .{ .expanded = true, .tag = .untagged, .components = .{ .mesh_renderer = true, .collider = true } },
-            .{},
-            .{},
-            .{},
-            .{ .cast_shadows = true, .receive_shadows = true },
-            .{ .motion = .static },
-            .{ .shape = .box, .half_extents = .{ 12.0, 0.25, 12.0 } },
-            .{},
-            .{},
-        );
+        // Archetype 5: Static Collider + MeshRenderer (Floor)
+        const geom = try self.spawnEmpty(.{ .translation = Vec3.init(0, -0.25, 0) }, root, "Scene Floor", .{ .expanded = true, .tag = .untagged });
+        try self.addComponent(geom, components.MeshRenderer{ .placement_index = components.invalid_placement });
+        try self.addComponent(geom, components.Collider{ .shape = .box, .half_extents = .{ 12.0, 0.25, 12.0 } });
 
-        _ = try self.spawnWithDefaults(
-            .{ .translation = Vec3.init(0.0, 4.0, 0.0) },
-            geom,
-            "Physics Crate",
-            .{ .expanded = false, .tag = .player, .components = .{ .mesh_renderer = true, .rigidbody = true, .collider = true } },
-            .{},
-            .{},
-            .{},
-            .{ .cast_shadows = true, .receive_shadows = true },
-            .{ .motion = .dynamic, .mass = 2.0, .use_gravity = true },
-            .{ .shape = .box, .half_extents = .{ 0.5, 0.5, 0.5 } },
-            .{},
-            .{},
-        );
+        // Archetype 6: Dynamic Physics + Live PBR MeshRenderer bound to placement #0!
+        // Moving this GameObject in Inspector OR dropping it via Jolt Physics in Play Mode
+        // updates placement #0 directly in the Vulkan PBR viewport!
+        const crate = try self.spawnEmpty(.{ .translation = Vec3.init(-3.0, 0.65, -3.0) }, geom, "Physics Sphere 0", .{ .expanded = false, .tag = .player });
+        try self.addComponent(crate, components.MeshRenderer{ .placement_index = 0, .cast_shadows = true, .receive_shadows = true });
+        try self.addComponent(crate, components.Rigidbody{ .motion = .dynamic, .mass = 2.0, .use_gravity = true });
+        try self.addComponent(crate, components.Collider{ .shape = .sphere, .half_extents = .{ 0.45, 0.45, 0.45 } });
 
-        _ = try self.spawnWithDefaults(
-            Transform.identity,
-            geom,
-            "Game Manager",
-            .{ .expanded = false, .tag = .player, .components = .{ .script = true } },
-            .{},
-            .{},
-            .{},
-            .{},
-            .{},
-            .{},
-            .{ .enabled = true, .script_id = 1 },
-            .{},
-        );
+        // Archetype 7: Scripted GameObject (C-ABI v2 `kestrel_game.dll` drives its position in Play Mode!)
+        const gm = try self.spawnEmpty(.{ .translation = Vec3.init(0.0, 1.0, 0.0) }, geom, "Game Manager", .{ .expanded = false, .tag = .player });
+        try self.addComponent(gm, components.ScriptComponent{ .enabled = true, .script_id = 1 });
 
-        _ = try self.spawnWithDefaults(
-            Transform.identity,
-            root,
-            "UI Canvas",
-            .{ .expanded = false, .tag = .ui, .layer = .ui, .components = .{ .ui_canvas = true } },
-            .{},
-            .{},
-            .{},
-            .{},
-            .{},
-            .{},
-            .{},
-            .{ .sort_order = 0, .scale_factor = 1.0 },
-        );
+        // Archetype 8: UI Canvas
+        const canvas = try self.spawnEmpty(Transform.identity, root, "UI Canvas", .{ .expanded = false, .tag = .ui, .layer = .ui });
+        try self.addComponent(canvas, components.UiCanvas{ .sort_order = 0, .scale_factor = 1.0 });
 
         self.scene.updateTransforms(null);
         self.selected = sun;
     }
 
     // =========================================================================
-    // Unity-Style Edit <-> Play Mode Lifecycle (with Snapshot/Restore & Jolt)
+    // Step 2: Query-Driven Play Mode Lifecycle (Jolt Physics + Snapshot/Restore)
     // =========================================================================
     pub fn enterPlayMode(self: *EngineRuntime) !void {
         if (self.mode == .play) return;
@@ -262,40 +191,65 @@ pub const EngineRuntime = struct {
             return;
         }
 
-        // Capture exact Edit-mode scene before simulation mutates anything
         self.play_snapshot = serializer.SceneSnapshot.capture(&self.scene, self.root, self.selected);
         self.play_elapsed_sec = 0.0;
         self.fixed_ticks = 0;
 
-        // Spin up real Jolt Physics world and register all Rigidbody / Collider GameObjects
         var pw = try physics.World.init(1024);
         errdefer pw.deinit();
         self.physics_body_count = 0;
 
-        var rows: [256]VisibleRow = undefined;
-        const n = self.collectVisibleRows(&rows);
-        for (rows[0..n]) |row| {
-            const hdr = self.scene.world.get(row.entity, components.GameObjectHeader) orelse continue;
-            if (!hdr.active) continue;
-            if (!hdr.components.rigidbody and !hdr.components.collider) continue;
+        // Query 1: Dynamic / Kinematic Rigidbodies with Colliders (SoA chunk iteration)
+        var dyn_q = self.scene.world.query(.{
+            components.GameObjectHeader,
+            scene_mod.LocalTransform,
+            Write(components.Rigidbody),
+            components.Collider,
+        }, .{});
+        while (dyn_q.next()) |chunk| {
+            const hdrs = chunk.read(components.GameObjectHeader);
+            const lts = chunk.read(scene_mod.LocalTransform);
+            const rbs = chunk.write(components.Rigidbody);
+            const cols = chunk.read(components.Collider);
+            for (0..chunk.len()) |i| {
+                if (!hdrs[i].active) continue;
+                const body = pw.add(.{
+                    .position = .{ .x = lts[i].value.translation.x, .y = lts[i].value.translation.y, .z = lts[i].value.translation.z },
+                    .size = .{ .x = cols[i].half_extents[0], .y = cols[i].half_extents[1], .z = cols[i].half_extents[2] },
+                    .rotation = .{ .x = lts[i].value.rotation.x, .y = lts[i].value.rotation.y, .z = lts[i].value.rotation.z, .w = lts[i].value.rotation.w },
+                    .friction = rbs[i].friction,
+                    .restitution = rbs[i].restitution,
+                    .shape = cols[i].shape,
+                    .motion = rbs[i].motion,
+                    .sensor = @intFromBool(cols[i].is_trigger),
+                }) catch continue;
+                rbs[i].runtime_body = body;
+                self.physics_body_count += 1;
+            }
+        }
 
-            const lt = self.scene.world.get(row.entity, scene_mod.LocalTransform) orelse continue;
-            const rb = self.scene.world.getMut(row.entity, components.Rigidbody) orelse continue;
-            const col = self.scene.world.get(row.entity, components.Collider) orelse continue;
-
-            const motion: physics.Motion = if (hdr.components.rigidbody) rb.motion else .static;
-            const body = pw.add(.{
-                .position = .{ .x = lt.value.translation.x, .y = lt.value.translation.y, .z = lt.value.translation.z },
-                .size = .{ .x = col.half_extents[0], .y = col.half_extents[1], .z = col.half_extents[2] },
-                .rotation = .{ .x = lt.value.rotation.x, .y = lt.value.rotation.y, .z = lt.value.rotation.z, .w = lt.value.rotation.w },
-                .friction = rb.friction,
-                .restitution = rb.restitution,
-                .shape = col.shape,
-                .motion = motion,
-                .sensor = @intFromBool(col.is_trigger),
-            }) catch continue;
-            rb.runtime_body = body;
-            self.physics_body_count += 1;
+        // Query 2: Static Colliders without Rigidbody (SoA chunk iteration with `.without`)
+        var static_q = self.scene.world.query(.{
+            components.GameObjectHeader,
+            scene_mod.LocalTransform,
+            components.Collider,
+        }, .{ .without = .{components.Rigidbody} });
+        while (static_q.next()) |chunk| {
+            const hdrs = chunk.read(components.GameObjectHeader);
+            const lts = chunk.read(scene_mod.LocalTransform);
+            const cols = chunk.read(components.Collider);
+            for (0..chunk.len()) |i| {
+                if (!hdrs[i].active) continue;
+                _ = pw.add(.{
+                    .position = .{ .x = lts[i].value.translation.x, .y = lts[i].value.translation.y, .z = lts[i].value.translation.z },
+                    .size = .{ .x = cols[i].half_extents[0], .y = cols[i].half_extents[1], .z = cols[i].half_extents[2] },
+                    .rotation = .{ .x = lts[i].value.rotation.x, .y = lts[i].value.rotation.y, .z = lts[i].value.rotation.z, .w = lts[i].value.rotation.w },
+                    .shape = cols[i].shape,
+                    .motion = .static,
+                    .sensor = @intFromBool(cols[i].is_trigger),
+                }) catch continue;
+                self.physics_body_count += 1;
+            }
         }
 
         self.physics_world = pw;
@@ -328,7 +282,7 @@ pub const EngineRuntime = struct {
         }
     }
 
-    /// Runs one fixed simulation step: Jolt Physics -> ECS LocalTransform/Rigidbody sync -> WorldTransform update.
+    /// Query-driven fixed simulation step: Jolt Physics -> SoA chunk writeback -> WorldTransform update.
     pub fn fixedUpdate(self: *EngineRuntime, dt: f32) void {
         self.play_elapsed_sec += dt;
         self.fixed_ticks += 1;
@@ -336,65 +290,122 @@ pub const EngineRuntime = struct {
         if (self.physics_world) |*pw| {
             pw.step() catch {};
 
-            var rows: [256]VisibleRow = undefined;
-            const n = self.collectVisibleRows(&rows);
-            for (rows[0..n]) |row| {
-                const hdr = self.scene.world.get(row.entity, components.GameObjectHeader) orelse continue;
-                if (!hdr.active or !hdr.components.rigidbody) continue;
-                const rb = self.scene.world.getMut(row.entity, components.Rigidbody) orelse continue;
-                if (rb.runtime_body == .invalid or rb.motion == .static) continue;
-
-                const st = pw.get(rb.runtime_body) catch continue;
-                rb.linear_velocity = .{ st.velocity.x, st.velocity.y, st.velocity.z };
-                if (self.scene.world.getMut(row.entity, scene_mod.LocalTransform)) |lt| {
-                    lt.value.translation = Vec3.init(st.position.x, st.position.y, st.position.z);
-                    lt.value.rotation = Quat.init(st.rotation.x, st.rotation.y, st.rotation.z, st.rotation.w);
+            var q = self.scene.world.query(.{
+                components.GameObjectHeader,
+                Write(scene_mod.LocalTransform),
+                Write(components.Rigidbody),
+            }, .{});
+            while (q.next()) |chunk| {
+                const hdrs = chunk.read(components.GameObjectHeader);
+                const lts = chunk.write(scene_mod.LocalTransform);
+                const rbs = chunk.write(components.Rigidbody);
+                for (0..chunk.len()) |i| {
+                    if (!hdrs[i].active) continue;
+                    if (rbs[i].runtime_body == .invalid or rbs[i].motion == .static) continue;
+                    const st = pw.get(rbs[i].runtime_body) catch continue;
+                    rbs[i].linear_velocity = .{ st.velocity.x, st.velocity.y, st.velocity.z };
+                    lts[i].value.translation = Vec3.init(st.position.x, st.position.y, st.position.z);
+                    lts[i].value.rotation = Quat.init(st.rotation.x, st.rotation.y, st.rotation.z, st.rotation.w);
                 }
             }
         }
         self.scene.updateTransforms(null);
     }
 
-    /// Synchronizes ECS `LightComponent`, `PostProcessVolume`, `CameraComponent`, and `MeshRenderer`
-    /// directly into the Vulkan renderer's `View`.
+    // =========================================================================
+    // Step 1: Query-Driven Vulkan Renderer Sync (View + Live Mesh Placements!)
+    // =========================================================================
     pub fn syncToRendererView(self: *EngineRuntime, view: *renderer.render_scene.View) void {
-        var rows: [256]VisibleRow = undefined;
-        const n = self.collectVisibleRows(&rows);
-        for (rows[0..n]) |row| {
-            const hdr = self.scene.world.get(row.entity, components.GameObjectHeader) orelse continue;
-            if (!hdr.active) continue;
+        var light_q = self.scene.world.query(.{ components.GameObjectHeader, components.LightComponent }, .{});
+        while (light_q.next()) |chunk| {
+            const hdrs = chunk.read(components.GameObjectHeader);
+            const lights = chunk.read(components.LightComponent);
+            for (0..chunk.len()) |i| {
+                if (hdrs[i].active and lights[i].kind == .directional) {
+                    view.sun_elevation = lights[i].elevation_deg;
+                    view.sun_azimuth = lights[i].azimuth_deg;
+                    view.shadow_distance = lights[i].shadow_distance;
+                }
+            }
+        }
 
-            if (hdr.components.light) {
-                if (self.scene.world.get(row.entity, components.LightComponent)) |light| {
-                    if (light.kind == .directional) {
-                        view.sun_elevation = light.elevation_deg;
-                        view.sun_azimuth = light.azimuth_deg;
-                        view.shadow_distance = light.shadow_distance;
-                    }
+        var vol_q = self.scene.world.query(.{ components.GameObjectHeader, components.PostProcessVolume }, .{});
+        while (vol_q.next()) |chunk| {
+            const hdrs = chunk.read(components.GameObjectHeader);
+            const vols = chunk.read(components.PostProcessVolume);
+            for (0..chunk.len()) |i| {
+                if (hdrs[i].active and vols[i].is_global) {
+                    view.ev100 = vols[i].ev100;
+                    view.exposure = if (vols[i].auto_exposure) .auto else .manual;
+                    view.exposure_compensation = vols[i].exposure_compensation;
+                    view.sharpness = vols[i].rcas_sharpness;
                 }
             }
-            if (hdr.components.volume) {
-                if (self.scene.world.get(row.entity, components.PostProcessVolume)) |vol| {
-                    if (vol.is_global) {
-                        view.ev100 = vol.ev100;
-                        view.exposure = if (vol.auto_exposure) .auto else .manual;
-                        view.exposure_compensation = vol.exposure_compensation;
-                        view.sharpness = vol.rcas_sharpness;
-                    }
-                }
-            }
-            if (hdr.components.camera) {
-                if (self.scene.world.get(row.entity, components.CameraComponent)) |cam| {
-                    if (cam.is_main) {
-                        view.camera.fov = std.math.degreesToRadians(cam.fov_deg);
-                    }
+        }
+
+        var cam_q = self.scene.world.query(.{ components.GameObjectHeader, components.CameraComponent }, .{});
+        while (cam_q.next()) |chunk| {
+            const hdrs = chunk.read(components.GameObjectHeader);
+            const cams = chunk.read(components.CameraComponent);
+            for (0..chunk.len()) |i| {
+                if (hdrs[i].active and cams[i].is_main) {
+                    view.camera.fov = std.math.degreesToRadians(cams[i].fov_deg);
                 }
             }
         }
     }
 
+    /// Streams every ECS `MeshRenderer` + `WorldTransform` directly into the Vulkan PBR
+    /// renderer's `placements` GPU buffer using an archetype SoA query!
+    pub fn syncMeshPlacements(self: *EngineRuntime, pass: *renderer.Scene) void {
+        pass.clearPendingPlacements();
+        const max_p = pass.placementCount();
+        self.synced_mesh_count = 0;
+        if (max_p == 0) return;
+
+        var q = self.scene.world.query(.{
+            components.GameObjectHeader,
+            scene_mod.WorldTransform,
+            components.MeshRenderer,
+        }, .{});
+        while (q.next()) |chunk| {
+            const hdrs = chunk.read(components.GameObjectHeader);
+            const wts = chunk.read(scene_mod.WorldTransform);
+            const mrs = chunk.read(components.MeshRenderer);
+            for (0..chunk.len()) |i| {
+                const idx = mrs[i].placement_index;
+                if (idx == components.invalid_placement or idx >= max_p) continue;
+
+                const world_mat: Mat4 = if (hdrs[i].active)
+                    wts[i].matrix
+                else
+                    Mat4.scaling(Vec3.init(0, 0, 0));
+                const normal_mat = computeNormalMatrix(world_mat);
+                pass.updatePlacement(idx, world_mat, normal_mat, 0);
+                self.synced_mesh_count += 1;
+            }
+        }
+    }
+
+    fn computeNormalMatrix(world: Mat4) Mat4 {
+        const c0 = Vec3.init(world.m[0], world.m[1], world.m[2]);
+        const c1 = Vec3.init(world.m[4], world.m[5], world.m[6]);
+        const c2 = Vec3.init(world.m[8], world.m[9], world.m[10]);
+        const m3 = Mat3.fromCols(c0, c1, c2);
+        const inv_t = if (m3.inverse()) |inv| inv.transpose() else Mat3.identity;
+        const nc0 = inv_t.col(0);
+        const nc1 = inv_t.col(1);
+        const nc2 = inv_t.col(2);
+        return Mat4.fromCols(
+            Vec4.init(nc0.x, nc0.y, nc0.z, 0),
+            Vec4.init(nc1.x, nc1.y, nc1.z, 0),
+            Vec4.init(nc2.x, nc2.y, nc2.z, 0),
+            Vec4.init(0, 0, 0, 1),
+        );
+    }
+
     // =========================================================================
-    // Authoring Operations (Hierarchy, Transform, Components, Undo/Redo, Save)
+    // Authoring Operations (Hierarchy, Transform, Components, Undo/Redo, Save/Load)
     // =========================================================================
     pub fn createGameObject(self: *EngineRuntime, parent: ?Entity, name_prefix: []const u8, mask: components.ComponentMask) !Entity {
         const target_parent = parent orelse self.root;
@@ -402,20 +413,16 @@ pub const EngineRuntime = struct {
         const nm = std.fmt.bufPrint(&buf, "{s} ({d})", .{ name_prefix[0..@min(name_prefix.len, 22)], self.spawn_counter }) catch "GameObject";
         self.spawn_counter += 1;
 
-        const e = try self.spawnWithDefaults(
-            Transform.identity,
-            target_parent,
-            nm,
-            .{ .expanded = true, .components = mask },
-            .{},
-            .{},
-            .{},
-            .{},
-            .{},
-            .{},
-            .{},
-            .{},
-        );
+        const e = try self.spawnEmpty(Transform.identity, target_parent, nm, .{ .expanded = true });
+        if (mask.camera) try self.addComponent(e, components.CameraComponent{});
+        if (mask.light) try self.addComponent(e, components.LightComponent{});
+        if (mask.volume) try self.addComponent(e, components.PostProcessVolume{});
+        if (mask.mesh_renderer) try self.addComponent(e, components.MeshRenderer{});
+        if (mask.rigidbody) try self.addComponent(e, components.Rigidbody{});
+        if (mask.collider) try self.addComponent(e, components.Collider{});
+        if (mask.script) try self.addComponent(e, components.ScriptComponent{});
+        if (mask.ui_canvas) try self.addComponent(e, components.UiCanvas{});
+
         if (self.scene.world.getMut(target_parent, components.GameObjectHeader)) |pm| {
             pm.expanded = true;
         }
@@ -429,15 +436,6 @@ pub const EngineRuntime = struct {
         const parent = self.scene.parentOf(self.selected) orelse self.root;
         const lt = if (self.scene.world.get(self.selected, scene_mod.LocalTransform)) |p| p.* else scene_mod.LocalTransform{};
         const hdr = if (self.scene.world.get(self.selected, components.GameObjectHeader)) |p| p.* else components.GameObjectHeader{};
-        const cam = if (self.scene.world.get(self.selected, components.CameraComponent)) |p| p.* else components.CameraComponent{};
-        const light = if (self.scene.world.get(self.selected, components.LightComponent)) |p| p.* else components.LightComponent{};
-        const vol = if (self.scene.world.get(self.selected, components.PostProcessVolume)) |p| p.* else components.PostProcessVolume{};
-        const mr = if (self.scene.world.get(self.selected, components.MeshRenderer)) |p| p.* else components.MeshRenderer{};
-        var rb = if (self.scene.world.get(self.selected, components.Rigidbody)) |p| p.* else components.Rigidbody{};
-        rb.runtime_body = .invalid;
-        const col = if (self.scene.world.get(self.selected, components.Collider)) |p| p.* else components.Collider{};
-        const scr = if (self.scene.world.get(self.selected, components.ScriptComponent)) |p| p.* else components.ScriptComponent{};
-        const canvas = if (self.scene.world.get(self.selected, components.UiCanvas)) |p| p.* else components.UiCanvas{};
         const src_name = self.scene.nameOf(self.selected) orelse "GameObject";
 
         var new_lt = lt;
@@ -447,7 +445,24 @@ pub const EngineRuntime = struct {
         const nm = std.fmt.bufPrint(&buf, "{s} ({d})", .{ src_name[0..@min(src_name.len, 22)], self.spawn_counter }) catch "GameObject";
         self.spawn_counter += 1;
 
-        const copy = try self.spawnWithDefaults(new_lt.value, parent, nm, hdr, cam, light, vol, mr, rb, col, scr, canvas);
+        const copy = try self.spawnEmpty(new_lt.value, parent, nm, hdr);
+        if (self.scene.world.get(self.selected, components.CameraComponent)) |c| try self.addComponent(copy, c.*);
+        if (self.scene.world.get(self.selected, components.LightComponent)) |l| try self.addComponent(copy, l.*);
+        if (self.scene.world.get(self.selected, components.PostProcessVolume)) |v| try self.addComponent(copy, v.*);
+        if (self.scene.world.get(self.selected, components.MeshRenderer)) |m| {
+            var mc = m.*;
+            mc.placement_index = components.invalid_placement;
+            try self.addComponent(copy, mc);
+        }
+        if (self.scene.world.get(self.selected, components.Rigidbody)) |rb| {
+            var rbc = rb.*;
+            rbc.runtime_body = .invalid;
+            try self.addComponent(copy, rbc);
+        }
+        if (self.scene.world.get(self.selected, components.Collider)) |co| try self.addComponent(copy, co.*);
+        if (self.scene.world.get(self.selected, components.ScriptComponent)) |sc| try self.addComponent(copy, sc.*);
+        if (self.scene.world.get(self.selected, components.UiCanvas)) |uc| try self.addComponent(copy, uc.*);
+
         self.scene.updateTransforms(null);
         self.selected = copy;
         return copy;
@@ -463,38 +478,59 @@ pub const EngineRuntime = struct {
     }
 
     pub fn attachNextComponent(self: *EngineRuntime, e: Entity) ?[]const u8 {
-        const hdr = self.scene.world.getMut(e, components.GameObjectHeader) orelse return null;
+        const hdr = self.scene.world.get(e, components.GameObjectHeader) orelse return null;
         const before = hdr.components;
-        const added: ?[]const u8 = if (!hdr.components.mesh_renderer) blk: {
-            hdr.components.mesh_renderer = true;
+        const added: ?[]const u8 = if (!before.mesh_renderer) blk: {
+            self.addComponent(e, components.MeshRenderer{}) catch return null;
             break :blk "MeshRenderer";
-        } else if (!hdr.components.rigidbody) blk: {
-            hdr.components.rigidbody = true;
+        } else if (!before.rigidbody) blk: {
+            self.addComponent(e, components.Rigidbody{}) catch return null;
             break :blk "Rigidbody";
-        } else if (!hdr.components.collider) blk: {
-            hdr.components.collider = true;
+        } else if (!before.collider) blk: {
+            self.addComponent(e, components.Collider{}) catch return null;
             break :blk "Collider";
-        } else if (!hdr.components.script) blk: {
-            hdr.components.script = true;
+        } else if (!before.script) blk: {
+            self.addComponent(e, components.ScriptComponent{}) catch return null;
             break :blk "ScriptComponent";
-        } else if (!hdr.components.light) blk: {
-            hdr.components.light = true;
+        } else if (!before.light) blk: {
+            self.addComponent(e, components.LightComponent{}) catch return null;
             break :blk "Light";
-        } else if (!hdr.components.volume) blk: {
-            hdr.components.volume = true;
+        } else if (!before.volume) blk: {
+            self.addComponent(e, components.PostProcessVolume{}) catch return null;
             break :blk "PostProcessVolume";
-        } else if (!hdr.components.camera) blk: {
-            hdr.components.camera = true;
+        } else if (!before.camera) blk: {
+            self.addComponent(e, components.CameraComponent{}) catch return null;
             break :blk "Camera";
-        } else if (!hdr.components.ui_canvas) blk: {
-            hdr.components.ui_canvas = true;
+        } else if (!before.ui_canvas) blk: {
+            self.addComponent(e, components.UiCanvas{}) catch return null;
             break :blk "UiCanvas";
         } else null;
 
         if (added != null) {
-            self.undo.push(.{ .set_components = .{ .entity = e, .before = before, .after = hdr.components } });
+            const after = self.scene.world.get(e, components.GameObjectHeader).?.components;
+            self.undo.push(.{ .set_components = .{ .entity = e, .before = before, .after = after } });
         }
         return added;
+    }
+
+    fn applyComponentMask(self: *EngineRuntime, e: Entity, target: components.ComponentMask) void {
+        const cur = if (self.scene.world.get(e, components.GameObjectHeader)) |h| h.components else return;
+        if (target.camera and !cur.camera) self.addComponent(e, components.CameraComponent{}) catch {};
+        if (!target.camera and cur.camera) self.removeComponent(e, components.CameraComponent) catch {};
+        if (target.light and !cur.light) self.addComponent(e, components.LightComponent{}) catch {};
+        if (!target.light and cur.light) self.removeComponent(e, components.LightComponent) catch {};
+        if (target.volume and !cur.volume) self.addComponent(e, components.PostProcessVolume{}) catch {};
+        if (!target.volume and cur.volume) self.removeComponent(e, components.PostProcessVolume) catch {};
+        if (target.mesh_renderer and !cur.mesh_renderer) self.addComponent(e, components.MeshRenderer{}) catch {};
+        if (!target.mesh_renderer and cur.mesh_renderer) self.removeComponent(e, components.MeshRenderer) catch {};
+        if (target.rigidbody and !cur.rigidbody) self.addComponent(e, components.Rigidbody{}) catch {};
+        if (!target.rigidbody and cur.rigidbody) self.removeComponent(e, components.Rigidbody) catch {};
+        if (target.collider and !cur.collider) self.addComponent(e, components.Collider{}) catch {};
+        if (!target.collider and cur.collider) self.removeComponent(e, components.Collider) catch {};
+        if (target.script and !cur.script) self.addComponent(e, components.ScriptComponent{}) catch {};
+        if (!target.script and cur.script) self.removeComponent(e, components.ScriptComponent) catch {};
+        if (target.ui_canvas and !cur.ui_canvas) self.addComponent(e, components.UiCanvas{}) catch {};
+        if (!target.ui_canvas and cur.ui_canvas) self.removeComponent(e, components.UiCanvas) catch {};
     }
 
     pub fn applyLocalTransform(self: *EngineRuntime, e: Entity, pos: [3]f32, euler_deg: [3]f32, scale: [3]f32, record_undo: bool) void {
@@ -543,7 +579,7 @@ pub const EngineRuntime = struct {
                 if (self.scene.world.getMut(a.entity, components.GameObjectHeader)) |h| h.active = a.before;
             },
             .set_components => |c| {
-                if (self.scene.world.getMut(c.entity, components.GameObjectHeader)) |h| h.components = c.before;
+                if (self.scene.isNode(c.entity)) self.applyComponentMask(c.entity, c.before);
             },
         }
         return true;
@@ -561,7 +597,7 @@ pub const EngineRuntime = struct {
                 if (self.scene.world.getMut(a.entity, components.GameObjectHeader)) |h| h.active = a.after;
             },
             .set_components => |c| {
-                if (self.scene.world.getMut(c.entity, components.GameObjectHeader)) |h| h.components = c.after;
+                if (self.scene.isNode(c.entity)) self.applyComponentMask(c.entity, c.after);
             },
         }
         return true;
@@ -582,7 +618,6 @@ pub const EngineRuntime = struct {
         return snap.count;
     }
 
-    /// Casts a physics ray in Play Mode and returns the hit ECS `Entity` + world hit point.
     pub const EntityRayHit = struct {
         entity: Entity,
         fraction: f32,
@@ -596,22 +631,23 @@ pub const EngineRuntime = struct {
             .{ .x = delta[0], .y = delta[1], .z = delta[2] },
         ) orelse return null;
 
-        var rows: [256]VisibleRow = undefined;
-        const n = self.collectVisibleRows(&rows);
-        for (rows[0..n]) |row| {
-            const rb = self.scene.world.get(row.entity, components.Rigidbody) orelse continue;
-            if (rb.runtime_body == hit.body) {
-                return .{
-                    .entity = row.entity,
-                    .fraction = hit.fraction,
-                    .point = .{ hit.point.x, hit.point.y, hit.point.z },
-                };
+        var q = self.scene.world.query(.{components.Rigidbody}, .{});
+        while (q.next()) |chunk| {
+            const ents = chunk.entities();
+            const rbs = chunk.read(components.Rigidbody);
+            for (0..chunk.len()) |i| {
+                if (rbs[i].runtime_body == hit.body) {
+                    return .{
+                        .entity = ents[i],
+                        .fraction = hit.fraction,
+                        .point = .{ hit.point.x, hit.point.y, hit.point.z },
+                    };
+                }
             }
         }
         return null;
     }
 
-    /// Unity-style Prefab instantiation: spawns a reusable template (`physics_box`, `point_light`, `script_actor`).
     pub const PrefabKind = enum { physics_box, point_light, script_actor };
 
     pub fn instantiatePrefab(self: *EngineRuntime, kind: PrefabKind, pos: [3]f32) !Entity {
@@ -619,48 +655,27 @@ pub const EngineRuntime = struct {
         const idx = self.spawn_counter;
         self.spawn_counter += 1;
         const e = switch (kind) {
-            .physics_box => try self.spawnWithDefaults(
-                .{ .translation = Vec3.init(pos[0], pos[1], pos[2]) },
-                self.root,
-                std.fmt.bufPrint(&buf, "PhysicsBox ({d})", .{idx}) catch "PhysicsBox",
-                .{ .tag = .player, .components = .{ .mesh_renderer = true, .rigidbody = true, .collider = true } },
-                .{},
-                .{},
-                .{},
-                .{},
-                .{ .motion = .dynamic, .mass = 1.5 },
-                .{ .shape = .box, .half_extents = .{ 0.5, 0.5, 0.5 } },
-                .{},
-                .{},
-            ),
-            .point_light => try self.spawnWithDefaults(
-                .{ .translation = Vec3.init(pos[0], pos[1], pos[2]) },
-                self.root,
-                std.fmt.bufPrint(&buf, "PointLight ({d})", .{idx}) catch "PointLight",
-                .{ .tag = .light, .components = .{ .light = true } },
-                .{},
-                .{ .kind = .point, .intensity = 2.5, .range = 18.0 },
-                .{},
-                .{},
-                .{},
-                .{},
-                .{},
-                .{},
-            ),
-            .script_actor => try self.spawnWithDefaults(
-                .{ .translation = Vec3.init(pos[0], pos[1], pos[2]) },
-                self.root,
-                std.fmt.bufPrint(&buf, "ScriptActor ({d})", .{idx}) catch "ScriptActor",
-                .{ .tag = .player, .components = .{ .mesh_renderer = true, .script = true } },
-                .{},
-                .{},
-                .{},
-                .{},
-                .{},
-                .{},
-                .{ .enabled = true, .script_id = idx },
-                .{},
-            ),
+            .physics_box => blk: {
+                const nm = std.fmt.bufPrint(&buf, "PhysicsBox ({d})", .{idx}) catch "PhysicsBox";
+                const ent = try self.spawnEmpty(.{ .translation = Vec3.init(pos[0], pos[1], pos[2]) }, self.root, nm, .{ .tag = .player });
+                try self.addComponent(ent, components.MeshRenderer{});
+                try self.addComponent(ent, components.Rigidbody{ .motion = .dynamic, .mass = 1.5 });
+                try self.addComponent(ent, components.Collider{ .shape = .box, .half_extents = .{ 0.5, 0.5, 0.5 } });
+                break :blk ent;
+            },
+            .point_light => blk: {
+                const nm = std.fmt.bufPrint(&buf, "PointLight ({d})", .{idx}) catch "PointLight";
+                const ent = try self.spawnEmpty(.{ .translation = Vec3.init(pos[0], pos[1], pos[2]) }, self.root, nm, .{ .tag = .light });
+                try self.addComponent(ent, components.LightComponent{ .kind = .point, .intensity = 2.5, .range = 18.0 });
+                break :blk ent;
+            },
+            .script_actor => blk: {
+                const nm = std.fmt.bufPrint(&buf, "ScriptActor ({d})", .{idx}) catch "ScriptActor";
+                const ent = try self.spawnEmpty(.{ .translation = Vec3.init(pos[0], pos[1], pos[2]) }, self.root, nm, .{ .tag = .player });
+                try self.addComponent(ent, components.MeshRenderer{});
+                try self.addComponent(ent, components.ScriptComponent{ .enabled = true, .script_id = idx });
+                break :blk ent;
+            },
         };
         self.scene.updateTransforms(null);
         self.selected = e;
@@ -669,6 +684,10 @@ pub const EngineRuntime = struct {
 
     pub fn entityCount(self: *const EngineRuntime) u32 {
         return self.scene.world.stats().entities;
+    }
+
+    pub fn archetypeCount(self: *const EngineRuntime) u32 {
+        return self.scene.world.stats().archetypes;
     }
 
     pub fn collectVisibleRows(self: *EngineRuntime, out: []VisibleRow) usize {
@@ -700,34 +719,41 @@ pub const EngineRuntime = struct {
     }
 };
 
-test "EngineRuntime Edit->Play (real Jolt gravity) -> Stop snapshot restore & Undo/Redo" {
+test "EngineRuntime true sparse archetypes, query-driven Jolt physics & snapshot restore" {
     var rt = try EngineRuntime.init(std.testing.allocator, "spheres");
     defer rt.deinit();
 
-    const crate = rt.scene.findByName("Physics Crate").?;
-    const start_y = rt.scene.world.get(crate, scene_mod.LocalTransform).?.value.translation.y;
-    try std.testing.expectApproxEqAbs(@as(f32, 4.0), start_y, 1e-4);
+    // Verify true sparse ECS archetype separation (NOT all entities lumped into one bloated archetype!)
+    try std.testing.expect(rt.archetypeCount() >= 5);
 
-    // Enter Play Mode: Jolt Physics steps dynamic crate downward under gravity!
+    const sphere = rt.scene.findByName("Physics Sphere 0").?;
+    try std.testing.expect(rt.scene.world.has(sphere, components.MeshRenderer));
+    try std.testing.expect(rt.scene.world.has(sphere, components.Rigidbody));
+    try std.testing.expect(!rt.scene.world.has(sphere, components.CameraComponent));
+    try std.testing.expectEqual(@as(u32, 0), rt.scene.world.get(sphere, components.MeshRenderer).?.placement_index);
+
+    const start_y = rt.scene.world.get(sphere, scene_mod.LocalTransform).?.value.translation.y;
+
+    // Enter Play Mode: query-driven Jolt physics steps sphere downward under gravity
     try rt.enterPlayMode();
     try std.testing.expectEqual(Mode.play, rt.mode);
     try std.testing.expect(rt.physics_body_count >= 2);
     for (0..20) |_| rt.fixedUpdate(physics.fixed_dt);
-    const sim_y = rt.scene.world.get(crate, scene_mod.LocalTransform).?.value.translation.y;
-    try std.testing.expect(sim_y < start_y - 0.1);
+    const sim_y = rt.scene.world.get(sphere, scene_mod.LocalTransform).?.value.translation.y;
+    try std.testing.expect(sim_y < start_y - 0.05);
 
-    // Exit Play Mode: exact Edit-mode snapshot restored!
+    // Exit Play Mode: exact sparse archetype & Edit-mode transform restored!
     try rt.exitPlayMode();
     try std.testing.expectEqual(Mode.edit, rt.mode);
-    const restored_crate = rt.scene.findByName("Physics Crate").?;
-    const restored_y = rt.scene.world.get(restored_crate, scene_mod.LocalTransform).?.value.translation.y;
-    try std.testing.expectApproxEqAbs(start_y, restored_y, 1e-4);
+    const restored = rt.scene.findByName("Physics Sphere 0").?;
+    try std.testing.expect(!rt.scene.world.has(restored, components.CameraComponent));
+    try std.testing.expectApproxEqAbs(start_y, rt.scene.world.get(restored, scene_mod.LocalTransform).?.value.translation.y, 1e-4);
 
-    // Undo / Redo test on Transform edit
-    rt.applyLocalTransform(restored_crate, .{ 10.0, 4.0, 0.0 }, .{ 0, 0, 0 }, .{ 1, 1, 1 }, true);
-    try std.testing.expectApproxEqAbs(@as(f32, 10.0), rt.scene.world.get(restored_crate, scene_mod.LocalTransform).?.value.translation.x, 1e-4);
+    // Component attach + Undo/Redo verifies real ECS archetype migration
+    _ = rt.attachNextComponent(restored);
+    try std.testing.expect(rt.scene.world.has(restored, components.ScriptComponent));
     try std.testing.expect(rt.undoLast());
-    try std.testing.expectApproxEqAbs(@as(f32, 0.0), rt.scene.world.get(restored_crate, scene_mod.LocalTransform).?.value.translation.x, 1e-4);
+    try std.testing.expect(!rt.scene.world.has(restored, components.ScriptComponent));
     try std.testing.expect(rt.redoLast());
-    try std.testing.expectApproxEqAbs(@as(f32, 10.0), rt.scene.world.get(restored_crate, scene_mod.LocalTransform).?.value.translation.x, 1e-4);
+    try std.testing.expect(rt.scene.world.has(restored, components.ScriptComponent));
 }

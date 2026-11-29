@@ -55,6 +55,27 @@ pub const Scene = union(SceneKind) {
         }
     }
 
+    pub fn placementCount(self: *const Scene) u32 {
+        return switch (self.*) {
+            .spheres, .model => |*pbr| pbr.placement_count,
+            else => 0,
+        };
+    }
+
+    pub fn clearPendingPlacements(self: *Scene) void {
+        switch (self.*) {
+            .spheres, .model => |*pbr| pbr.clearPendingPlacements(),
+            else => {},
+        }
+    }
+
+    pub fn updatePlacement(self: *Scene, index: u32, world: @import("core").math.Mat4, normal: @import("core").math.Mat4, flags: u32) void {
+        switch (self.*) {
+            .spheres, .model => |*pbr| pbr.updatePlacement(index, world, normal, flags),
+            else => {},
+        }
+    }
+
     pub fn usePipelines(self: *Scene, pipelines: ShaderPipelines.Handles) void {
         switch (self.*) {
             .spheres, .model => |*pbr| {
