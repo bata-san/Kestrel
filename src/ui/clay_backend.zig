@@ -39,6 +39,10 @@ pub const CustomElement = union(enum) {
         color: [4]f32,
     },
     gizmo: void,
+    slider_track: struct {
+        norm: f32,
+        active: bool,
+    },
     timeline_bar: struct {
         k0: f32,
         k1: f32,
@@ -338,12 +342,16 @@ pub const ClayContext = struct {
     pub fn badge(self: *ClayContext, label: []const u8, bg: [4]f32, fg: [4]f32) void {
         self.open(null, .{
             .layout = .{
-                .sizing = .{ .width = sizingFit(0, 0), .height = sizingFixed(18) },
-                .padding = padXY(6, 0),
+                .sizing = .{ .width = sizingFit(0, 0), .height = sizingFixed(19) },
+                .padding = padXY(7, 0),
                 .childAlignment = .{ .x = @intCast(clay.CLAY_ALIGN_X_CENTER), .y = @intCast(clay.CLAY_ALIGN_Y_CENTER) },
             },
             .backgroundColor = color(bg),
-            .cornerRadius = radiusAll(4),
+            .cornerRadius = radiusAll(9),
+            .border = .{
+                .color = color(.{ fg[0], fg[1], fg[2], 0.25 }),
+                .width = .{ .left = 1, .right = 1, .top = 1, .bottom = 1 },
+            },
         });
         self.text(label, 10, fg);
         self.close();
@@ -361,23 +369,23 @@ pub const ClayContext = struct {
         const over = self.hovered(elem_id);
         const pressed = self.active_id == elem_id.id and self.input.mouse_down;
 
-        const bg = switch (variant) {
-            .primary => if (pressed) Colors.accent else if (over) Colors.accent else Colors.accent,
-            .secondary => if (pressed) Colors.bg_3 else if (over) Colors.bg_4 else Colors.bg_2,
+        const bg: [4]f32 = switch (variant) {
+            .primary => if (pressed) .{ 0.85, 0.85, 0.87, 1.0 } else if (over) .{ 0.91, 0.91, 0.93, 1.0 } else Colors.white_btn,
+            .secondary => if (pressed) Colors.bg_4 else if (over) Colors.bg_3 else Colors.bg_2,
             .ghost => if (over) Colors.bg_2 else Colors.clear,
-            .active => Colors.accent_dim,
+            .active => Colors.bg_3,
             .danger => if (over) Colors.red_bg else Colors.bg_2,
         };
-        const bd = switch (variant) {
-            .primary => Colors.accent,
+        const bd: [4]f32 = switch (variant) {
+            .primary => Colors.white_btn,
             .secondary => if (over) Colors.border_hi else Colors.border,
             .ghost => Colors.clear,
-            .active => Colors.accent,
-            .danger => Colors.red,
+            .active => Colors.border_hi,
+            .danger => .{ Colors.red[0], Colors.red[1], Colors.red[2], 0.45 },
         };
         const fg = switch (variant) {
-            .primary => Colors.white_btn,
-            .active => Colors.accent,
+            .primary => Colors.dark_fg,
+            .active => Colors.text_hi,
             .danger => Colors.red,
             else => if (over) Colors.text_hi else Colors.text_mid,
         };
@@ -419,9 +427,8 @@ pub const ClayContext = struct {
         var changed = false;
         self.open(null, .{
             .layout = .{
-                .sizing = .{ .width = sizingGrow(0, 0), .height = sizingFixed(32) },
-                .padding = .{ .left = 6, .right = 8, .top = 0, .bottom = 0 },
-                .childGap = 2,
+                .sizing = .{ .width = sizingGrow(0, 0), .height = sizingFixed(36) },
+                .padding = padXY(8, 0),
                 .childAlignment = .{ .x = @intCast(clay.CLAY_ALIGN_X_LEFT), .y = @intCast(clay.CLAY_ALIGN_Y_CENTER) },
                 .layoutDirection = @intCast(clay.CLAY_LEFT_TO_RIGHT),
             },
@@ -431,6 +438,19 @@ pub const ClayContext = struct {
                 .width = .{ .bottom = 1 },
             },
         });
+        // shadcn TabsList pill well
+        self.open(null, .{
+            .layout = .{
+                .sizing = .{ .width = sizingFit(0, 0), .height = sizingFixed(26) },
+                .padding = padAll(2),
+                .childGap = 2,
+                .childAlignment = .{ .x = @intCast(clay.CLAY_ALIGN_X_LEFT), .y = @intCast(clay.CLAY_ALIGN_Y_CENTER) },
+                .layoutDirection = @intCast(clay.CLAY_LEFT_TO_RIGHT),
+            },
+            .backgroundColor = color(Colors.bg_2),
+            .cornerRadius = radiusAll(6),
+            .border = .{ .color = color(Colors.border), .width = .{ .left = 1, .right = 1, .top = 1, .bottom = 1 } },
+        });
         for (labels, 0..) |lbl, i| {
             const tid = idIdx(id_prefix, @intCast(i));
             const is_act = active_idx.* == @as(u8, @intCast(i));
@@ -438,15 +458,15 @@ pub const ClayContext = struct {
 
             self.open(tid, .{
                 .layout = .{
-                    .sizing = .{ .width = sizingFit(0, 0), .height = sizingFixed(30) },
+                    .sizing = .{ .width = sizingFit(0, 0), .height = sizingFixed(22) },
                     .padding = padXY(10, 0),
                     .childAlignment = .{ .x = @intCast(clay.CLAY_ALIGN_X_CENTER), .y = @intCast(clay.CLAY_ALIGN_Y_CENTER) },
                 },
-                .backgroundColor = color(if (is_act) Colors.bg_1 else if (over) Colors.bg_2 else Colors.clear),
-                .cornerRadius = .{ .topLeft = 4, .topRight = 4, .bottomLeft = 0, .bottomRight = 0 },
+                .backgroundColor = color(if (is_act) Colors.bg_0 else if (over) Colors.bg_3 else Colors.clear),
+                .cornerRadius = radiusAll(4),
                 .border = if (is_act) .{
-                    .color = color(Colors.accent),
-                    .width = .{ .bottom = 2 },
+                    .color = color(Colors.border),
+                    .width = .{ .left = 1, .right = 1, .top = 1, .bottom = 1 },
                 } else .{},
             });
             self.text(lbl, 11, if (is_act or over) Colors.text_hi else Colors.text_lo);
@@ -457,7 +477,8 @@ pub const ClayContext = struct {
                 changed = true;
             }
         }
-        self.close();
+        self.close(); // TabsList
+        self.close(); // Bar
         return changed;
     }
 
@@ -537,14 +558,14 @@ pub const ClayContext = struct {
                 .padding = .{ .left = if (value.*) 16 else 2, .right = 2, .top = 2, .bottom = 2 },
                 .childAlignment = .{ .x = @intCast(clay.CLAY_ALIGN_X_LEFT), .y = @intCast(clay.CLAY_ALIGN_Y_CENTER) },
             },
-            .backgroundColor = color(if (value.*) Colors.accent else Colors.bg_3),
+            .backgroundColor = color(if (value.*) Colors.white_btn else Colors.bg_3),
             .cornerRadius = radiusAll(8),
             .border = .{
-                .color = color(if (over) Colors.border_hi else Colors.border),
+                .color = color(if (value.*) Colors.white_btn else if (over) Colors.border_hi else Colors.border),
                 .width = .{ .left = 1, .right = 1, .top = 1, .bottom = 1 },
             },
         });
-        self.dot(12, Colors.white_btn);
+        self.dot(12, if (value.*) Colors.dark_fg else Colors.text_mid);
         self.close();
         self.close();
 
@@ -605,23 +626,16 @@ pub const ClayContext = struct {
         self.text(label, 11, Colors.text_mid);
         self.close();
 
-        // Track (Clay grow)
+        // shadcn Slider Track + Circular White Thumb
         self.open(track_id, .{
             .layout = .{
-                .sizing = .{ .width = sizingGrow(48, 0), .height = sizingFixed(6) },
-                .childAlignment = .{ .y = @intCast(clay.CLAY_ALIGN_Y_CENTER) },
+                .sizing = .{ .width = sizingGrow(48, 0), .height = sizingFixed(16) },
             },
-            .backgroundColor = color(Colors.bg_3),
-            .cornerRadius = radiusAll(3),
+            .custom = .{ .customData = self.pushCustom(.{ .slider_track = .{
+                .norm = norm,
+                .active = (self.active_id == elem_id.id or over),
+            } }) },
         });
-        if (norm > 0.005) {
-            self.open(null, .{
-                .layout = .{ .sizing = .{ .width = sizingPercent(norm), .height = sizingFixed(6) } },
-                .backgroundColor = color(if (self.active_id == elem_id.id or over) Colors.accent else Colors.accent),
-                .cornerRadius = radiusAll(3),
-            });
-            self.close();
-        }
         self.close();
 
         // Value readout
@@ -641,7 +655,7 @@ pub const ClayContext = struct {
     pub fn vec3Row(self: *ClayContext, id_prefix: []const u8, label: []const u8, vec: *[3]f32, step: f32) bool {
         var changed = false;
         const axis_names = [3][]const u8{ "X", "Y", "Z" };
-        const axis_cols = [3][4]f32{ Colors.red, Colors.emerald, Colors.accent };
+        const axis_cols = [3][4]f32{ Colors.red, Colors.emerald, Colors.cyan };
 
         self.open(null, .{
             .layout = .{
@@ -990,34 +1004,119 @@ pub const ClayContext = struct {
                                 const r = @min(bb.width, bb.height) * 0.5;
                                 emitDot(out_instances, inst_count, bb.x + bb.width * 0.5, bb.y + bb.height * 0.5, r, d.color, clip_min, clip_max);
                             },
-                            .gizmo => {
-                                const gx = bb.x + bb.width * 0.5;
-                                const gy = bb.y + bb.height * 0.5;
+                            .slider_track => |st| {
+                                const cy = bb.y + bb.height * 0.5;
                                 pushSdf(out_instances, inst_count, .{
-                                    .rect_min = .{ gx - 26.0, gy - 26.0 },
-                                    .rect_max = .{ gx + 26.0, gy + 26.0 },
+                                    .rect_min = .{ bb.x, cy - 2.0 },
+                                    .rect_max = .{ bb.x + bb.width, cy + 2.0 },
                                     .clip_min = clip_min,
                                     .clip_max = clip_max,
-                                    .fill_rgba = .{ 0.04, 0.04, 0.05, 0.62 },
-                                    .border_rgba = Colors.border,
+                                    .fill_rgba = Colors.bg_3,
+                                    .border_rgba = .{ 0, 0, 0, 0 },
                                     .shadow_rgba = .{ 0, 0, 0, 0 },
-                                    .radius = .{ 26, 26, 26, 26 },
-                                    .border_width = 1.0,
+                                    .radius = .{ 2, 2, 2, 2 },
+                                    .border_width = 0,
                                     .shadow_blur = 0,
                                     .shadow_offset_y = 0,
-                                    .vibrancy_amount = 0.5,
+                                    .vibrancy_amount = 0,
                                     .texture_slot = model.invalid_slot,
                                     .kind = 0,
                                 });
-                                emitEdge(out_instances, inst_count, .{ gx, gy - 1.0 }, .{ gx + 18.0, gy + 1.0 }, clip_min, clip_max, Colors.red);
-                                emitEdge(out_instances, inst_count, .{ gx - 1.0, gy - 18.0 }, .{ gx + 1.0, gy }, clip_min, clip_max, Colors.emerald);
-                                emitEdge(out_instances, inst_count, .{ gx - 12.0, gy + 4.0 }, .{ gx, gy + 6.0 }, clip_min, clip_max, Colors.accent);
-                                emitDot(out_instances, inst_count, gx + 18.0, gy, 5.5, Colors.red, clip_min, clip_max);
-                                emitDot(out_instances, inst_count, gx, gy - 18.0, 5.5, Colors.emerald, clip_min, clip_max);
-                                emitDot(out_instances, inst_count, gx - 12.0, gy + 5.0, 5.5, Colors.accent, clip_min, clip_max);
-                                font.appendText(out_instances, inst_count, .{ gx + 15.0, gy - 5.5 }, "X", 9.0, Colors.text_hi, clip_min, clip_max);
-                                font.appendText(out_instances, inst_count, .{ gx - 3.0, gy - 23.5 }, "Y", 9.0, Colors.text_hi, clip_min, clip_max);
-                                font.appendText(out_instances, inst_count, .{ gx - 15.0, gy - 0.5 }, "Z", 9.0, Colors.text_hi, clip_min, clip_max);
+                                const fill_w = bb.width * std.math.clamp(st.norm, 0.0, 1.0);
+                                if (fill_w > 1.0) {
+                                    pushSdf(out_instances, inst_count, .{
+                                        .rect_min = .{ bb.x, cy - 2.0 },
+                                        .rect_max = .{ bb.x + fill_w, cy + 2.0 },
+                                        .clip_min = clip_min,
+                                        .clip_max = clip_max,
+                                        .fill_rgba = Colors.white_btn,
+                                        .border_rgba = .{ 0, 0, 0, 0 },
+                                        .shadow_rgba = .{ 0, 0, 0, 0 },
+                                        .radius = .{ 2, 2, 2, 2 },
+                                        .border_width = 0,
+                                        .shadow_blur = 0,
+                                        .shadow_offset_y = 0,
+                                        .vibrancy_amount = 0,
+                                        .texture_slot = model.invalid_slot,
+                                        .kind = 0,
+                                    });
+                                }
+                                const kx = bb.x + fill_w;
+                                emitDot(out_instances, inst_count, kx, cy, if (st.active) 7.0 else 6.0, Colors.white_btn, clip_min, clip_max);
+                                pushSdf(out_instances, inst_count, .{
+                                    .rect_min = .{ kx - 6.0, cy - 6.0 },
+                                    .rect_max = .{ kx + 6.0, cy + 6.0 },
+                                    .clip_min = clip_min,
+                                    .clip_max = clip_max,
+                                    .fill_rgba = .{ 0, 0, 0, 0 },
+                                    .border_rgba = Colors.bg_0,
+                                    .shadow_rgba = .{ 0, 0, 0, 0 },
+                                    .radius = .{ 6, 6, 6, 6 },
+                                    .border_width = 1.5,
+                                    .shadow_blur = 0,
+                                    .shadow_offset_y = 0,
+                                    .vibrancy_amount = 0,
+                                    .texture_slot = model.invalid_slot,
+                                    .kind = 0,
+                                });
+                            },
+                            .gizmo => {
+                                const gx = bb.x + bb.width * 0.5;
+                                const gy = bb.y + bb.height * 0.5;
+                                const disc_r: f32 = 34.0;
+                                pushSdf(out_instances, inst_count, .{
+                                    .rect_min = .{ gx - disc_r, gy - disc_r },
+                                    .rect_max = .{ gx + disc_r, gy + disc_r },
+                                    .clip_min = clip_min,
+                                    .clip_max = clip_max,
+                                    .fill_rgba = .{ 0.035, 0.035, 0.043, 0.82 },
+                                    .border_rgba = Colors.border,
+                                    .shadow_rgba = .{ 0, 0, 0, 0.35 },
+                                    .radius = .{ disc_r, disc_r, disc_r, disc_r },
+                                    .border_width = 1.0,
+                                    .shadow_blur = 10.0,
+                                    .shadow_offset_y = 4.0,
+                                    .vibrancy_amount = 0.65,
+                                    .texture_slot = model.invalid_slot,
+                                    .kind = 0,
+                                });
+                                // Isometric 3D axes: +X down-right, +Y up, +Z down-left
+                                const arm: f32 = 20.5;
+                                const dx = arm * 0.88;
+                                const dy = arm * 0.48;
+                                const axes = [3]struct { x: f32, y: f32, col: [4]f32, lbl: []const u8 }{
+                                    .{ .x = dx, .y = dy, .col = Colors.red, .lbl = "X" },
+                                    .{ .x = 0.0, .y = -arm, .col = Colors.emerald, .lbl = "Y" },
+                                    .{ .x = -dx, .y = dy, .col = Colors.cyan, .lbl = "Z" },
+                                };
+                                // Subtle negative axis ghost rings
+                                for (axes) |ax| {
+                                    const nx = gx - ax.x * 0.68;
+                                    const ny = gy - ax.y * 0.68;
+                                    pushSdf(out_instances, inst_count, .{
+                                        .rect_min = .{ nx - 4.0, ny - 4.0 },
+                                        .rect_max = .{ nx + 4.0, ny + 4.0 },
+                                        .clip_min = clip_min,
+                                        .clip_max = clip_max,
+                                        .fill_rgba = .{ 0.094, 0.094, 0.106, 0.9 },
+                                        .border_rgba = .{ ax.col[0], ax.col[1], ax.col[2], 0.45 },
+                                        .shadow_rgba = .{ 0, 0, 0, 0 },
+                                        .radius = .{ 4, 4, 4, 4 },
+                                        .border_width = 1.0,
+                                        .shadow_blur = 0,
+                                        .shadow_offset_y = 0,
+                                        .vibrancy_amount = 0,
+                                        .texture_slot = model.invalid_slot,
+                                        .kind = 0,
+                                    });
+                                }
+                                // Crisp diagonal vector stems + colored positive nodes + centered dark labels
+                                for (axes) |ax| {
+                                    emitVectorLine(out_vec_verts, vec_v_count, out_vec_indices, vec_i_count, gx, gy, gx + ax.x, gy + ax.y, 2.0, ax.col);
+                                    emitDot(out_instances, inst_count, gx + ax.x, gy + ax.y, 7.5, ax.col, clip_min, clip_max);
+                                    font.appendText(out_instances, inst_count, .{ gx + ax.x - 3.2, gy + ax.y - 5.2 }, ax.lbl, 9.5, Colors.dark_fg, clip_min, clip_max);
+                                }
+                                emitDot(out_instances, inst_count, gx, gy, 2.6, Colors.text_mid, clip_min, clip_max);
                             },
                             .timeline_bar => |tb| {
                                 const bx0 = bb.x + bb.width * tb.k0;
@@ -1084,6 +1183,40 @@ fn emitEdge(
         .texture_slot = model.invalid_slot,
         .kind = 0,
     });
+}
+
+fn emitVectorLine(
+    out_verts: []model.VectorVertex,
+    v_count: *usize,
+    out_indices: []u32,
+    i_count: *usize,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    thickness: f32,
+    rgba: [4]f32,
+) void {
+    if (v_count.* + 4 > out_verts.len or i_count.* + 6 > out_indices.len) return;
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const len = @sqrt(dx * dx + dy * dy);
+    if (len < 1e-4) return;
+    const nx = (-dy / len) * (thickness * 0.5);
+    const ny = (dx / len) * (thickness * 0.5);
+    const base: u32 = @intCast(v_count.*);
+    out_verts[v_count.* + 0] = .{ .pos = .{ x0 + nx, y0 + ny }, .color = rgba };
+    out_verts[v_count.* + 1] = .{ .pos = .{ x0 - nx, y0 - ny }, .color = rgba };
+    out_verts[v_count.* + 2] = .{ .pos = .{ x1 - nx, y1 - ny }, .color = rgba };
+    out_verts[v_count.* + 3] = .{ .pos = .{ x1 + nx, y1 + ny }, .color = rgba };
+    out_indices[i_count.* + 0] = base + 0;
+    out_indices[i_count.* + 1] = base + 1;
+    out_indices[i_count.* + 2] = base + 2;
+    out_indices[i_count.* + 3] = base + 0;
+    out_indices[i_count.* + 4] = base + 2;
+    out_indices[i_count.* + 5] = base + 3;
+    v_count.* += 4;
+    i_count.* += 6;
 }
 
 fn emitDot(
