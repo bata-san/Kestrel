@@ -1,0 +1,109 @@
+name: Kestrel CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kestrel-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Read pinned toolchain versions
+        id: versions
+        run: |
+          $zigVer = (Get-Content -Raw -LiteralPath '.zig-version').Trim()
+          "zig=$zigVer" | Out-File -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "vulkan=1.4.363.0" | Out-File -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Cache Zig toolchain
+        id: cache-zig
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: C:\kestrel-tools\zig
+          key: kestrel-zig-win-x64-${{ steps.versions.outputs.zig }}
+
+      - name: Install pinned Zig toolchain
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '${{ steps.versions.outputs.zig }}'
+          $archiveName = "zig-x86_64-windows-$version"
+          $zigRoot = 'C:\kestrel-tools\zig'
+          $zigExe = Join-Path $zigRoot "$archiveName\zig.exe"
+          if (-not (Test-Path -LiteralPath $zigExe -PathType Leaf)) {
+            New-Item -ItemType Directory -Path $zigRoot -Force | Out-Null
+            $archive = Join-Path $env:RUNNER_TEMP "$archiveName.zip"
+            Invoke-WebRequest -UseBasicParsing -Uri "https://ziglang.org/builds/$archiveName.zip" -OutFile $archive
+            $pinnedHashes = @{
+              '0.18.0-dev.1327+c851a1daa' = 'f1f7cea0572284d948af19fbfc7350a4ec005086b583cd5d123ca502c155bcbc'
+            }
+            if ($pinnedHashes.ContainsKey($version)) {
+              $expectedHash = $pinnedHashes[$version]
+              $actualHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($actualHash -ne $expectedHash) {
+                throw "Zig archive checksum mismatch: expected $expectedHash, got $actualHash"
+              }
+            }
+            Expand-Archive -LiteralPath $archive -DestinationPath $zigRoot -Force
+          }
+          $actual = & $zigExe version
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $version) { throw "Expected Zig $version, got '$actual'" }
+          (Split-Path -Parent $zigExe) | Out-File -LiteralPath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Cache Vulkan SDK shader tools
+        id: cache-vulkan
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: C:\VulkanSDK\${{ steps.versions.outputs.vulkan }}
+          key: kestrel-vulkansdk-win-x64-${{ steps.versions.outputs.vulkan }}
+
+      - name: Install Vulkan SDK (slangc + spirv-val)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sdkVer = '${{ steps.versions.outputs.vulkan }}'
+          $sdkRoot = "C:\VulkanSDK\$sdkVer"
+          $binDir = Join-Path $sdkRoot 'Bin'
+          if (-not ((Test-Path (Join-Path $binDir 'slangc.exe')) -and (Test-Path (Join-Path $binDir 'spirv-val.exe')))) {
+            $installer = Join-Path $env:RUNNER_TEMP "vulkansdk-windows-X64-$sdkVer.exe"
+            Invoke-WebRequest -UseBasicParsing -Uri "https://sdk.lunarg.com/sdk/download/$sdkVer/windows/vulkansdk-windows-X64-$sdkVer.exe" -OutFile $installer
+            $proc = Start-Process -FilePath $installer -ArgumentList @('--root', $sdkRoot, '--accept-licenses', '--default-answer', '--confirm-command', 'install') -Wait -PassThru
+            if ($proc.ExitCode -ne 0) { throw "Vulkan SDK installer exited with $($proc.ExitCode)" }
+          }
+          foreach ($tool in @('slangc.exe', 'spirv-val.exe')) {
+            if (-not (Test-Path (Join-Path $binDir $tool))) { throw "Missing $tool in $binDir" }
+          }
+          "VULKAN_SDK=$sdkRoot" | Out-File -LiteralPath $env:GITHUB_ENV -Encoding utf8 -Append
+          $binDir | Out-File -LiteralPath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Compile shaders & run all unit tests
+        run: |
+          $ErrorActionPreference = 'Stop'
+          zig build test --summary all
+
+      - name: Build ReleaseFast engine & hot-reload game DLL
+        run: |
+          $ErrorActionPreference = 'Stop'
+          zig build -Doptimize=fast
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          zig build game-dll -Doptimize=fast
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\zig-out\bin\kestrel.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

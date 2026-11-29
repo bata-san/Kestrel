@@ -41,8 +41,13 @@ pub fn build(b: *std.Build) void {
     const tracy_lib = if (tracy) tracy_build.client(b, target, optimize) else null;
     tracy_build.addTests(b, target, optimize, build_options, tracy_lib);
     const update_golden = b.option(bool, "update-golden", "Update golden hashes during gpu-test") orelse false;
+    const default_version = std.mem.trim(u8, @embedFile("VERSION"), " \t\r\n");
+    const app_version = b.option([]const u8, "version", "Embedded Kestrel semantic version (defaults to VERSION)") orelse default_version;
+    const release_repo = b.option([]const u8, "release-repo", "GitHub repository owner/name for auto-updates") orelse "bata-san/Kestrel";
     const app_options = b.addOptions();
     app_options.addOption(bool, "update_golden", update_golden);
+    app_options.addOption([]const u8, "version", app_version);
+    app_options.addOption([]const u8, "release_repo", release_repo);
     const shader_step = b.step("shaders", "Compile and validate scene SPIR-V");
     const shader_debug_info = b.option(bool, "shader-debug-info", "Include SPIR-V debug information for RenderDoc") orelse false;
     const shader_reload = b.option(bool, "shader-reload", "Enable development shader hot reload") orelse (optimize == .debug);
@@ -130,6 +135,8 @@ pub fn build(b: *std.Build) void {
     b.installFile("src/platform/third_party/earcut/LICENSE", "licenses/earcut.txt");
     b.installFile("src/platform/third_party/clay/LICENSE.md", "licenses/clay.txt");
     b.installFile("assets/fonts/OFL.txt", "licenses/ibm-plex-sans-jp-ofl.txt");
+    b.installFile("assets/fonts/IBMPlexSansJP-Regular.ttf", "assets/fonts/IBMPlexSansJP-Regular.ttf");
+    b.installFile("VERSION", "VERSION");
 
     const game_dll_mod = b.createModule(.{
         .root_source_file = b.path("src/game/root.zig"),

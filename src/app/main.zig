@@ -14,6 +14,7 @@ const viewer = @import("camera.zig");
 const input_runtime = @import("input_runtime.zig");
 const input_map = @import("engine").input;
 const scene_data = @import("scene_data.zig");
+const updater = @import("updater.zig");
 const flight_helmet = "assets/external/FlightHelmet/glTF/FlightHelmet.gltf";
 const png = @import("png.zig");
 const log = core.log;
@@ -71,6 +72,11 @@ const Options = struct {
     fps_cap: ?u32 = null,
     record_input: ?[]const u8 = null,
     replay_input: ?[]const u8 = null,
+    show_version: bool = false,
+    check_update: bool = false,
+    apply_update: bool = false,
+    relaunch_after_update: bool = false,
+    no_update_check: bool = false,
 };
 
 pub fn main(init: std.process.Init.Minimal) u8 {
@@ -227,6 +233,16 @@ fn parseOptions(iter: *std.process.Args.Iterator, allocator: std.mem.Allocator) 
         } else if (std.mem.eql(u8, arg, "--fps-cap")) {
             const value = iter.next() orelse return error.MissingFrameRateCap;
             opts.fps_cap = try std.fmt.parseUnsigned(u32, value, 10);
+        } else if (std.mem.eql(u8, arg, "--version") or std.mem.eql(u8, arg, "-V")) {
+            opts.show_version = true;
+        } else if (std.mem.eql(u8, arg, "--check-update")) {
+            opts.check_update = true;
+        } else if (std.mem.eql(u8, arg, "--update")) {
+            opts.apply_update = true;
+        } else if (std.mem.eql(u8, arg, "--relaunch")) {
+            opts.relaunch_after_update = true;
+        } else if (std.mem.eql(u8, arg, "--no-update-check")) {
+            opts.no_update_check = true;
         } else {
             return error.UnknownArgument;
         }
@@ -274,6 +290,17 @@ fn run(args: std.process.Args) !u8 {
         return 1;
     };
 
+    if (opts.show_version) {
+        var out_buf: [256]u8 = undefined;
+        const line = try std.fmt.bufPrint(&out_buf, "Kestrel v{s} ({s})\n", .{ app_options.version, app_options.release_repo });
+        platform.console.write(line);
+        return 0;
+    }
+    if (opts.check_update or opts.apply_update) {
+        updater.cleanupOldBinary();
+        return runCliUpdate(allocator, opts.apply_update, opts.relaunch_after_update);
+    }
+
     if (opts.gpu_test and opts.scene == .model and opts.models.len == 0) {
         const fixture = platform.file.File.openRead(flight_helmet) catch |err| {
             if (err != error.FileNotFound) return err;
@@ -287,6 +314,14 @@ fn run(args: std.process.Args) !u8 {
         .client_size = .{ .width = 1280, .height = 720 },
     });
     defer if (window) |win| win.destroy();
+    var bg_updater: updater.BackgroundUpdater = .{};
+    defer bg_updater.deinit();
+    if (!opts.headless and opts.gpu_info == null and !opts.no_update_check) {
+        updater.cleanupOldBinary();
+        bg_updater.startCheck();
+    }
+    var restart_requested = false;
+
     const gpu = try rhi.initWithOptions(if (window) |win| win.nativeHandle() else null, .{ .shader_debug_printf = opts.shader_debug_printf });
     var golden_update: ?[64]u8 = null;
     const run_result = result: {
@@ -294,12 +329,17 @@ fn run(args: std.process.Args) !u8 {
         if (opts.gpu_info) |path| break :result writeGpuInfo(path, gpu);
         if ((opts.gpu_test or opts.gpu_test_sky or opts.gpu_test_shader_reload or opts.smoke_gpu) and !rhi.synchronizationValidationEnabled())
             break :result error.SynchronizationValidationUnavailable;
-        break :result runFrames(opts, window, &persistent_arena, &counting, &golden_update);
+        break :result runFrames(opts, window, &persistent_arena, &counting, &golden_update, &bg_updater, &restart_requested);
     };
     const counts = rhi.validationCounts();
     log.write(.info, .vulkan, .{ .event = .validation_summary, .errors = counts.errors, .warnings = counts.warnings, .info = counts.info });
     const status = try run_result;
     if (counts.errors != 0 or ((opts.gpu_test or opts.gpu_test_sky or opts.gpu_test_shader_reload or opts.smoke_gpu) and counts.warnings != 0)) return 1;
+    if (restart_requested) {
+        bg_updater.deinit();
+        try updater.relaunchSelf();
+        return 0;
+    }
     if (opts.gpu_test and status == 0) {
         if (golden_update) |hash| {
             const file = try platform.file.File.create(switch (opts.scene) {
@@ -328,7 +368,39 @@ fn writeGpuInfo(path: []const u8, gpu: rhi.GpuInfo) !u8 {
     return 0;
 }
 
-fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.memory.Arena, counting: *core.memory.CountingAllocator, golden_update: *?[64]u8) !u8 {
+fn runCliUpdate(allocator: std.mem.Allocator, do_apply: bool, relaunch: bool) !u8 {
+    var msg_buf: [512]u8 = undefined;
+    const res = updater.checkLatest(allocator, 10_000) catch |err| {
+        const line = try std.fmt.bufPrint(&msg_buf, "Kestrel v{s}: update check failed ({s})\n", .{ app_options.version, @errorName(err) });
+        platform.console.write(line);
+        return if (err == error.NoReleasesPublished) 0 else 1;
+    };
+    if (res.outcome == .up_to_date) {
+        const line = try std.fmt.bufPrint(&msg_buf, "Kestrel v{s} is up to date (latest: {s}).\n", .{ app_options.version, res.release.tagSlice() });
+        platform.console.write(line);
+        return 0;
+    }
+    const avail = try std.fmt.bufPrint(&msg_buf, "Update available: v{s} -> {s}\n", .{ app_options.version, res.release.tagSlice() });
+    platform.console.write(avail);
+    if (!do_apply) {
+        platform.console.write("Run `kestrel --update` to download, verify SHA-256, and install automatically.\n");
+        return 0;
+    }
+    var prog: platform.http.Progress = .{};
+    updater.applyUpdate(allocator, &res.release, &prog) catch |err| {
+        const line = try std.fmt.bufPrint(&msg_buf, "Update failed: {s}\n", .{@errorName(err)});
+        platform.console.write(line);
+        return 1;
+    };
+    const done = try std.fmt.bufPrint(&msg_buf, "Updated Kestrel to {s} (SHA-256 verified).\n", .{res.release.tagSlice()});
+    platform.console.write(done);
+    if (relaunch) {
+        try updater.relaunchSelf();
+    }
+    return 0;
+}
+
+fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.memory.Arena, counting: *core.memory.CountingAllocator, golden_update: *?[64]u8, bg_updater: *updater.BackgroundUpdater, restart_requested: *bool) !u8 {
     const allocator = counting.allocator();
     var frame_arena = try core.memory.Arena.init(null);
     defer frame_arena.deinit() catch |err| {
@@ -541,8 +613,21 @@ fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.m
                         .mouse_pressed = in_state.mouse_buttons[0].pressed != 0,
                         .mouse_released = in_state.mouse_buttons[0].released != 0,
                         .wheel_y = @floatFromInt(in_state.wheel_vertical),
+                        .app_version = app_options.version,
+                        .update_status = @intFromEnum(bg_updater.currentStatus()),
+                        .update_tag = bg_updater.latestTag(),
+                        .update_progress = bg_updater.progressPercent(),
                     },
                 );
+                if (overlay.update_requested) {
+                    overlay.update_requested = false;
+                    bg_updater.startDownload();
+                }
+                if (overlay.restart_requested) {
+                    overlay.restart_requested = false;
+                    restart_requested.* = true;
+                    break :frame true;
+                }
                 if (overlay.reload_dll_requested) {
                     overlay.reload_dll_requested = false;
                     if (script_host.dll != null) {
@@ -868,6 +953,7 @@ fn simulate(_: f64) void {}
 
 test {
     _ = scene_data;
+    _ = updater;
 }
 
 test "fixed step carries fractions and discards excess whole steps" {

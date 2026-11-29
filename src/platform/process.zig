@@ -45,6 +45,9 @@ extern "kernel32" fn CloseHandle(Handle) callconv(.winapi) i32;
 extern "kernel32" fn WaitForSingleObject(Handle, u32) callconv(.winapi) u32;
 extern "kernel32" fn TerminateProcess(Handle, u32) callconv(.winapi) i32;
 extern "kernel32" fn GetExitCodeProcess(Handle, *u32) callconv(.winapi) i32;
+extern "kernel32" fn GetModuleFileNameW(?*anyopaque, [*]u16, u32) callconv(.winapi) u32;
+extern "kernel32" fn MoveFileExW([*:0]const u16, [*:0]const u16, u32) callconv(.winapi) i32;
+extern "kernel32" fn DeleteFileW([*:0]const u16) callconv(.winapi) i32;
 
 pub const Result = struct { exit_code: u32, output: []const u8 };
 
@@ -100,6 +103,51 @@ pub fn run(args: []const []const u8, capture_path: []const u8, output: []u8, tim
         else => return err,
     };
     return .{ .exit_code = exit_code, .output = bytes };
+}
+
+/// Return the UTF-8 absolute path of the currently running executable.
+pub fn currentExecutablePath(out: []u8) ![]const u8 {
+    var wide: [32768]u16 = undefined;
+    const len = GetModuleFileNameW(null, &wide, @intCast(wide.len));
+    if (len == 0 or len >= wide.len) return error.ExecutablePathUnavailable;
+    if (@as(usize, len) * 3 > out.len) return error.PathTooLong;
+    const utf8_len = std.unicode.wtf16LeToWtf8(out, wide[0..len]);
+    return out[0..utf8_len];
+}
+
+/// Atomically rename/move a file (supports replacing a running Windows executable via rename-to-backup).
+pub fn moveReplace(src_path: []const u8, dst_path: []const u8) !void {
+    var src_buf: [32768]u16 = undefined;
+    var dst_buf: [32768]u16 = undefined;
+    const src = try file.resolvePath(src_path, &src_buf);
+    const dst = try file.resolvePath(dst_path, &dst_buf);
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+    if (MoveFileExW(src, dst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) == 0)
+        return error.FileMoveFailed;
+}
+
+/// Best-effort file deletion (ignores missing files).
+pub fn deleteIfExists(path: []const u8) void {
+    var wide_buf: [32768]u16 = undefined;
+    const wide = file.resolvePath(path, &wide_buf) catch return;
+    _ = DeleteFileW(wide);
+}
+
+/// Launch a detached child process (used to relaunch Kestrel after an atomic self-update).
+pub fn spawnDetached(args: []const []const u8) !void {
+    if (args.len == 0) return error.InvalidChildArgument;
+    var exe_buffer: [32768]u16 = undefined;
+    const executable = try file.resolvePath(args[0], &exe_buffer);
+    var command: [32768]u16 = undefined;
+    const command_line = try prepareCommandLine(args, &command);
+    var startup: StartupInfo = .{ .flags = 0 };
+    var process: ProcessInfo = undefined;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
+    if (CreateProcessW(executable, command_line.ptr, null, null, 0, CREATE_NEW_PROCESS_GROUP, null, null, &startup, &process) == 0)
+        return error.ChildProcessCreateFailed;
+    _ = CloseHandle(process.thread);
+    _ = CloseHandle(process.process);
 }
 
 fn prepareCommandLine(args: []const []const u8, buffer: *[32768]u16) ![:0]u16 {

@@ -48,6 +48,10 @@ pub const LiveSnapshot = struct {
     mouse_pressed: bool = false,
     mouse_released: bool = false,
     wheel_y: f32 = 0,
+    app_version: []const u8 = "0.1.0",
+    update_status: u32 = 0,
+    update_tag: []const u8 = "",
+    update_progress: u32 = 0,
 };
 
 pub const TransformTool = enum(u8) {
@@ -115,6 +119,8 @@ pub const KestrelEditor = struct {
 
     step_requested: bool = false,
     reload_dll_requested: bool = false,
+    update_requested: bool = false,
+    restart_requested: bool = false,
     active_tool: TransformTool = .move,
     local_space: bool = false,
     grid_snap: bool = true,
@@ -367,6 +373,8 @@ pub const KestrelEditor = struct {
         });
 
         ui.text("KESTREL", 12, Colors.text_hi);
+        const ver_label = ui.fmt("v{s}", .{snap.app_version});
+        ui.text(ver_label, 10, Colors.text_lo);
         ui.dividerV(20);
 
         // File / Edit buttons
@@ -457,6 +465,23 @@ pub const KestrelEditor = struct {
         ui.close();
 
         ui.spacer();
+
+        // Auto-Update status button (zero per-frame allocations)
+        if (snap.update_status == 3 and snap.update_tag.len != 0) {
+            const upd_lbl = ui.fmt("Update {s}", .{snap.update_tag});
+            if (ui.button(clay_ui.idStr("BtnAutoUpdate"), upd_lbl, .sparkles, .primary, null, 22)) {
+                self.update_requested = true;
+                self.console.pushFmt(.info, "Downloading Kestrel {s} (SHA-256 verified)...", .{snap.update_tag});
+            }
+        } else if (snap.update_status == 4) {
+            const prog_lbl = ui.fmt("Updating {d}%", .{snap.update_progress});
+            ui.badge(prog_lbl, Colors.amber_bg, Colors.amber);
+        } else if (snap.update_status == 5) {
+            const rst_lbl = ui.fmt("Restart {s}", .{snap.update_tag});
+            if (ui.button(clay_ui.idStr("BtnAutoRestart"), rst_lbl, .refresh, .active, null, 22)) {
+                self.restart_requested = true;
+            }
+        }
 
         // Right Mode Badge + Live GPU/CPU/VRAM Telemetry
         const mode_bg = switch (self.runtime.mode) {

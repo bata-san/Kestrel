@@ -253,9 +253,6 @@ float rtTraceShadowOpaque(float3 origin, float3 dir, float tMin, float tMax)
     q.Proceed();
     return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0.0 : 1.0;
 }
-#endif
-
-#if USE_RAY_QUERY && (TRANSPARENT_PASS || ENABLE_RT_REFLECT)
 
 bool rtAlphaTest(SceneStreams* streams, uint instanceId, uint primIdx, float2 bary)
 {
@@ -275,6 +272,9 @@ bool rtAlphaTest(SceneStreams* streams, uint instanceId, uint primIdx, float2 ba
     float a = surf.base.a * rtSampleMapLod(surf.base_map, float4(uv0, uv1), 1.5).a;
     return a >= surf.cutoff;
 }
+#endif
+
+#if USE_RAY_QUERY && (TRANSPARENT_PASS || ENABLE_RT_REFLECT)
 
 // Single-bounce radiance shortcut at a hardware RayQuery hit point:
 // evaluates Direct Sun (CSM) + Existing VCT Indirect GI + Emissive + Metallic IBL without recursive rays or denoisers.
@@ -446,8 +446,9 @@ float rtTraceShadow(SceneStreams* streams, float3 origin, float3 dir, float tMin
     }
     return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0.0 : 1.0;
 }
+#endif
 
-#if USE_RAY_QUERY && !TRANSPARENT_PASS
+#if USE_RAY_QUERY && !TRANSPARENT_PASS && !ENABLE_RT_REFLECT
 // Physical refractive caustics & Beer-Lambert colored transmission for sunlight passing
 // through thick dielectric volumes (TLAS mask 0x04). Returns float3(1.0) if no glass is hit.
 float3 rtTraceSunCaustics(SceneStreams* streams, float3 worldPos, float3 geomN, float3 sunDir)
@@ -597,8 +598,6 @@ bool rtVolumeExit(
     if (dot(exitNormal, dir) > 0.0) exitNormal = -exitNormal;
     return true;
 }
-#endif
-
 #endif
 
 #if !USE_RAY_QUERY
