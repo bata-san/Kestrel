@@ -28,14 +28,15 @@ Vulkan 専用の薄い RHI と自動バリア／エイリアシング／非同�
 
 ---
 
-## 現在の実装状況（2026-11-28 / `main`）
+## 現在の実装状況（2026-11-29 / `main`）
 
 | 層 | 実装済み内容 |
 |---|---|
 | **Platform / Core** | Win32・仮想メモリ予約型アリーナ・世代ハンドル・ワークスティーリングジョブ・数学（Reversed-Z）・フレーム確保 0 検査・Tracy プロファイラ（T18）・XXH3 ハッシュ |
 | **RHI / RenderGraph** | Vulkan bindless（`descriptor_indexing`）・HW レイトレーシング（`VK_KHR_acceleration_structure` BLAS/TLAS + `VK_KHR_ray_query`）・自前 TLSF メモリ・Slang リフレクション & ホットリロード（M1c）・64 パス / 64 リソース対応レンダーグラフ・自動バリア・VRAM エイリアシング・履歴リソース・専用非同期コンピュートキュー（M2a〜M2c / C4・C5） |
-| **描画パイプライン** | ハイブリッド PBR（`--rt-mode auto\|rtx\|gtx`）・Hi-Z 深度ピラミッド & HDR ミップチェーン・ハイブリッド鏡面反射（Hi-Z SSR + 選択的 RTX 反射 + ボクセルフォールバック）・エミッシブ局所光源（最大 128 灯・`16×4×16` 128bit ビットマスクグリッド + ソフト局所シャドウ）・薄板ガラス透過/反射・Fdez-Agüera Multi-Scattering PBR + 16× AF・CSM + 接触影 + ボリューメトリック・GTAO + ベントノーマル + Plane-to-Plane デノイザ・6-cone 3D ボクセル GI（境界ゼロ保護・ブランチレス trilinear）・TAA+CAS / DLAA / FSR / DLSS / XeSS・AgX / AgX Punchy / Tony McMapface / ACES・5-mip Karis ブルーム |
-| **アセット・エンジン基盤** | glTF 2.0 / FBX（ufbx・ORCA Bistro 内外装自動合成 & 重複除去）・PNG / JPEG / DDS（BC1〜BC5・RGBA8・BGRA8）・BC7/BC5 圧縮 & KTX2 キャッシュ（XXH3 互換）・ECS & Transform 階層・CPU ワイド BVH / BLAS / TLAS（T17）・XInput & アクションマッピング & 決定論リプレイ（T19）・Jolt Physics（T20）・Recast/Detour（T21）・クッカー / pak / `kestrel build` 基盤（T22） |
+| **描画パイプライン** | ハイブリッド PBR（`--rt-mode auto\|rtx\|gtx`）・Hi-Z 深度ピラミッド & HDR ミップチェーン・ハイブリッド鏡面反射（Hi-Z SSR + 選択的 RTX 反射 + ボクセルフォールバック）・エミッシブ局所光源（最大 128 灯・`16×4×16` 128bit ビットマスクグリッド + ソフト局所シャドウ）・物理太陽コースティクス（TLAS mask `0x04`）& スムーズ法線ガラス屈折/全反射（TIR）・Fdez-Agüera Multi-Scattering PBR + 16× AF・CSM + 接触影 + ボリューメトリック・GTAO + ベントノーマル + Plane-to-Plane デノイザ・6-cone 3D ボクセル GI（境界ゼロ保護・ブランチレス trilinear）・TAA+CAS / DLAA / FSR / DLSS / XeSS・AgX / AgX Punchy / Tony McMapface / ACES・5-mip Karis ブルーム |
+| **アセット・エンジン基盤** | glTF 2.0 / FBX（ufbx・ORCA Bistro 内外装自動合成 & 重複除去）・PNG / JPEG / DDS（BC1〜BC5・RGBA8・BGRA8）・BC7/BC5 圧縮 & KTX2 キャッシュ（XXH3 互換）・スパースアーキタイプ ECS（`world.add`/`world.remove` + SoA `world.query`）・`MeshRenderer` + `WorldTransform` → Vulkan PBR `placements` 毎フレーム GPU 同期・Edit ↔ Play スナップショット復元・`.kestrel` シーン保存／読込・Undo/Redo・GUID アセットレジストリ・C-ABI v2 ホットリロード `kestrel_game.dll`・CPU ワイド BVH / BLAS / TLAS（T17）・XInput & 決定論リプレイ（T19）・Jolt Physics（T20）・Recast/Detour（T21）・クッカー / pak / `kestrel build` 基盤（T22） |
+| **エディタ UI** | Clay v0.14（静的アリーナ・フレーム中確保 0 の宣言的 Flexbox レイアウト）＋自作 Vulkan 2D SDF レンダーパス（`ui_sdf` / `ui_blur` / `ui_vector`）・IBM Plex Sans JP TrueType アトラス・40 種 Lucide SVG アイコン（NanoSVG + earcut）・高密度 2 ペインアセットブラウザ（カタログツリー＋サムネイルグリッド） |
 
 ---
 
