@@ -101,7 +101,7 @@ pub const EditorScene = struct {
     spawn_counter: u32 = 1,
 
     pub fn init(allocator: std.mem.Allocator, scene_label: []const u8) !EditorScene {
-        var gs = try GameScene.init(allocator, .{ .max_entities = 2048 });
+        var gs = try GameScene.init(allocator, .{});
         errdefer gs.deinit();
 
         var self: EditorScene = .{ .scene = gs };

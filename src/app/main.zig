@@ -360,6 +360,10 @@ fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.m
     else
         try renderer.Scene.init(opts.scene, pipelines);
     defer pass.retire() catch {};
+    const scene_label: []const u8 = if (opts.scene == .model and opts.models.len > 0)
+        std.fs.path.basename(opts.models[0].path)
+    else
+        @tagName(opts.scene);
     var ui_scratch = try core.memory.Arena.init(16 * 1024 * 1024);
     defer ui_scratch.deinit() catch {};
     var ui_overlay: ?ui.editor.KestrelEditor = if (opts.ui_demo)
@@ -387,10 +391,6 @@ fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.m
         }
         live_vram_mb = @as(f64, @floatFromInt(total_bytes)) / (1024.0 * 1024.0);
     } else |_| {}
-    const scene_label: []const u8 = if (opts.scene == .model and opts.models.len > 0)
-        std.fs.path.basename(opts.models[0].path)
-    else
-        @tagName(opts.scene);
 
     var graph: renderer.FrameGraph = .{};
     defer graph.retire() catch {};
