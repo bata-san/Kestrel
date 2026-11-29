@@ -33,6 +33,18 @@ pub const BlurArgs = struct {
     sampler_index: u32,
 };
 
+pub const UiOpaqueBindings = struct {
+    instances: rg.Ref(.graphics_storage_read),
+    color: rg.Ref(.color_load),
+};
+
+pub const UiOpaqueBindingsWithVectors = struct {
+    instances: rg.Ref(.graphics_storage_read),
+    vector_vertices: rg.Ref(.graphics_storage_read),
+    vector_indices: rg.Ref(.vertex_index_storage_read),
+    color: rg.Ref(.color_load),
+};
+
 pub const UiBindings = struct {
     instances: rg.Ref(.graphics_storage_read),
     backdrop: rg.Ref(.fragment_sampled),
@@ -42,7 +54,7 @@ pub const UiBindings = struct {
 pub const UiBindingsWithVectors = struct {
     instances: rg.Ref(.graphics_storage_read),
     vector_vertices: rg.Ref(.graphics_storage_read),
-    vector_indices: rg.Ref(.graphics_storage_read),
+    vector_indices: rg.Ref(.vertex_index_storage_read),
     backdrop: rg.Ref(.fragment_sampled),
     color: rg.Ref(.color_load),
 };
@@ -123,7 +135,7 @@ pub fn addUiPassWithBlur(
         try builder.addPass("UI composite", UiBindingsWithVectors{
             .instances = instance_buffer.bind(.graphics_storage_read),
             .vector_vertices = vector_vertices.?.bind(.graphics_storage_read),
-            .vector_indices = vector_indices.?.bind(.graphics_storage_read),
+            .vector_indices = vector_indices.?.bind(.vertex_index_storage_read),
             .backdrop = backdrop.bind(.fragment_sampled),
             .color = output.bind(.color_load),
         }, args, recordUiWithVectors);
@@ -133,6 +145,57 @@ pub fn addUiPassWithBlur(
             .backdrop = backdrop.bind(.fragment_sampled),
             .color = output.bind(.color_load),
         }, args, recordUi);
+    }
+}
+
+/// 2-pass opaque UI RenderGraph pipeline (no backdrop blur; works directly on swapchain & non-sampled targets).
+pub fn addUiPassOpaque(
+    builder: *rg.Builder,
+    output: rg.Resource,
+    instance_buffer: rg.Resource,
+    vector_vertices: ?rg.Resource,
+    vector_indices: ?rg.Resource,
+    args: UiPassArgs,
+) !void {
+    if (args.instance_count == 0 and args.vector_index_count == 0) return;
+
+    const upload_vectors = args.vector_vertex_bytes.len > 0 and args.vector_index_bytes.len > 0 and vector_vertices != null and vector_indices != null;
+    if (args.instance_bytes.len > 0 or upload_vectors) {
+        if (upload_vectors) {
+            try builder.addPass("UI upload", UploadWithVectorsBindings{
+                .instances = instance_buffer.bind(.transfer_dst),
+                .vector_vertices = vector_vertices.?.bind(.transfer_dst),
+                .vector_indices = vector_indices.?.bind(.transfer_dst),
+            }, UploadArgs{
+                .bytes_ptr = args.instance_bytes.ptr,
+                .bytes_len = args.instance_bytes.len,
+                .vector_verts_ptr = args.vector_vertex_bytes.ptr,
+                .vector_verts_len = args.vector_vertex_bytes.len,
+                .vector_idx_ptr = args.vector_index_bytes.ptr,
+                .vector_idx_len = args.vector_index_bytes.len,
+            }, recordUploadWithVectors);
+        } else if (args.instance_bytes.len > 0) {
+            try builder.addPass("UI upload", UploadBindings{
+                .instances = instance_buffer.bind(.transfer_dst),
+            }, UploadArgs{
+                .bytes_ptr = args.instance_bytes.ptr,
+                .bytes_len = args.instance_bytes.len,
+            }, recordUpload);
+        }
+    }
+
+    if (args.vector_index_count > 0 and vector_vertices != null and vector_indices != null) {
+        try builder.addPass("UI composite", UiOpaqueBindingsWithVectors{
+            .instances = instance_buffer.bind(.graphics_storage_read),
+            .vector_vertices = vector_vertices.?.bind(.graphics_storage_read),
+            .vector_indices = vector_indices.?.bind(.vertex_index_storage_read),
+            .color = output.bind(.color_load),
+        }, args, recordUiOpaqueWithVectors);
+    } else {
+        try builder.addPass("UI composite", UiOpaqueBindings{
+            .instances = instance_buffer.bind(.graphics_storage_read),
+            .color = output.bind(.color_load),
+        }, args, recordUiOpaque);
     }
 }
 
@@ -196,6 +259,30 @@ fn recordUiWithVectors(ctx: rg.Context(UiBindingsWithVectors), args: UiPassArgs)
         ctx.buffer(.vector_indices, 0),
         ctx.image(.color, 0).view,
         ctx.image(.backdrop, 0).sampled.?,
+        args,
+    );
+}
+
+fn recordUiOpaque(ctx: rg.Context(UiOpaqueBindings), args: UiPassArgs) anyerror!void {
+    try recordUiCommon(
+        ctx.cmd,
+        ctx.buffer(.instances, 0),
+        .none,
+        .none,
+        ctx.image(.color, 0).view,
+        0xffff_ffff,
+        args,
+    );
+}
+
+fn recordUiOpaqueWithVectors(ctx: rg.Context(UiOpaqueBindingsWithVectors), args: UiPassArgs) anyerror!void {
+    try recordUiCommon(
+        ctx.cmd,
+        ctx.buffer(.instances, 0),
+        ctx.buffer(.vector_vertices, 0),
+        ctx.buffer(.vector_indices, 0),
+        ctx.image(.color, 0).view,
+        0xffff_ffff,
         args,
     );
 }

@@ -40,7 +40,7 @@ extern "kernel32" fn CreateFileW([*:0]const u16, u32, u32, *const SecurityAttrib
 extern "kernel32" fn InitializeProcThreadAttributeList(?*anyopaque, u32, u32, *usize) callconv(.winapi) i32;
 extern "kernel32" fn UpdateProcThreadAttribute(*anyopaque, u32, usize, *const anyopaque, usize, ?*anyopaque, ?*usize) callconv(.winapi) i32;
 extern "kernel32" fn DeleteProcThreadAttributeList(*anyopaque) callconv(.winapi) void;
-extern "kernel32" fn CreateProcessW([*:0]const u16, [*:0]u16, ?*anyopaque, ?*anyopaque, i32, u32, ?*anyopaque, ?[*:0]const u16, *const StartupInfo, *ProcessInfo) callconv(.winapi) i32;
+extern "kernel32" fn CreateProcessW(?[*:0]const u16, [*:0]u16, ?*anyopaque, ?*anyopaque, i32, u32, ?*anyopaque, ?[*:0]const u16, *const StartupInfo, *ProcessInfo) callconv(.winapi) i32;
 extern "kernel32" fn CloseHandle(Handle) callconv(.winapi) i32;
 extern "kernel32" fn WaitForSingleObject(Handle, u32) callconv(.winapi) u32;
 extern "kernel32" fn TerminateProcess(Handle, u32) callconv(.winapi) i32;
@@ -136,15 +136,50 @@ pub fn deleteIfExists(path: []const u8) void {
 
 /// Launch a detached child process (used to relaunch Kestrel after an atomic self-update).
 pub fn spawnDetached(args: []const []const u8) !void {
+    return spawnDetachedInDir(args, null);
+}
+
+/// Launch a detached child process with an optional working directory.
+pub fn spawnDetachedInDir(args: []const []const u8, cwd: ?[]const u8) !void {
     if (args.len == 0) return error.InvalidChildArgument;
     var exe_buffer: [32768]u16 = undefined;
     const executable = try file.resolvePath(args[0], &exe_buffer);
+    var cwd_buffer: [32768]u16 = undefined;
+    const cwd_wide: ?[*:0]const u16 = if (cwd) |dir| (try file.resolvePath(dir, &cwd_buffer)).ptr else null;
     var command: [32768]u16 = undefined;
     const command_line = try prepareCommandLine(args, &command);
     var startup: StartupInfo = .{ .flags = 0 };
     var process: ProcessInfo = undefined;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
-    if (CreateProcessW(executable, command_line.ptr, null, null, 0, CREATE_NEW_PROCESS_GROUP, null, null, &startup, &process) == 0)
+    if (CreateProcessW(executable, command_line.ptr, null, null, 0, CREATE_NEW_PROCESS_GROUP, null, cwd_wide, &startup, &process) == 0)
+        return error.ChildProcessCreateFailed;
+    _ = CloseHandle(process.thread);
+    _ = CloseHandle(process.process);
+}
+
+/// Open a file or directory in Windows Explorer.
+pub fn openInExplorer(path: []const u8) !void {
+    var command: [32768]u16 = undefined;
+    const command_line = try prepareCommandLine(&.{ "explorer.exe", path }, &command);
+    var startup: StartupInfo = .{ .flags = 0 };
+    var process: ProcessInfo = undefined;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
+    if (CreateProcessW(null, command_line.ptr, null, null, 0, CREATE_NEW_PROCESS_GROUP, null, null, &startup, &process) == 0)
+        return error.ChildProcessCreateFailed;
+    _ = CloseHandle(process.thread);
+    _ = CloseHandle(process.process);
+}
+
+/// Open a new Windows Command Prompt rooted at `dir_path`.
+pub fn openTerminalAt(dir_path: []const u8) !void {
+    var cwd_buffer: [32768]u16 = undefined;
+    const cwd_wide = try file.resolvePath(dir_path, &cwd_buffer);
+    var command: [32768]u16 = undefined;
+    const command_line = try prepareCommandLine(&.{"cmd.exe"}, &command);
+    var startup: StartupInfo = .{ .flags = 0 };
+    var process: ProcessInfo = undefined;
+    const CREATE_NEW_CONSOLE: u32 = 0x00000010;
+    if (CreateProcessW(null, command_line.ptr, null, null, 0, CREATE_NEW_CONSOLE, null, cwd_wide.ptr, &startup, &process) == 0)
         return error.ChildProcessCreateFailed;
     _ = CloseHandle(process.thread);
     _ = CloseHandle(process.process);

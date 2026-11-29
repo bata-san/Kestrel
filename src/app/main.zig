@@ -77,6 +77,9 @@ const Options = struct {
     apply_update: bool = false,
     relaunch_after_update: bool = false,
     no_update_check: bool = false,
+    hub_mode: bool = app_options.default_hub,
+    hub_home: ?[]const u8 = null,
+    project_dir: ?[]const u8 = null,
 };
 
 pub fn main(init: std.process.Init.Minimal) u8 {
@@ -243,9 +246,53 @@ fn parseOptions(iter: *std.process.Args.Iterator, allocator: std.mem.Allocator) 
             opts.relaunch_after_update = true;
         } else if (std.mem.eql(u8, arg, "--no-update-check")) {
             opts.no_update_check = true;
+        } else if (std.mem.eql(u8, arg, "--hub")) {
+            opts.hub_mode = true;
+        } else if (std.mem.eql(u8, arg, "--no-hub")) {
+            opts.hub_mode = false;
+        } else if (std.mem.eql(u8, arg, "--hub-home")) {
+            const value = iter.next() orelse return error.MissingHubHome;
+            if (value.len == 0 or std.mem.startsWith(u8, value, "--")) return error.MissingHubHome;
+            opts.hub_home = value;
+        } else if (std.mem.eql(u8, arg, "--project")) {
+            const value = iter.next() orelse return error.MissingProjectPath;
+            if (value.len == 0 or std.mem.startsWith(u8, value, "--")) return error.MissingProjectPath;
+            opts.project_dir = value;
+            opts.hub_mode = false;
         } else {
             return error.UnknownArgument;
         }
+    }
+    if (opts.project_dir != null and !opts.hub_mode) {
+        if (ui.hub.store_mod.loadProjectManifest(allocator, opts.project_dir.?)) |manifest| {
+            if (opts.scene == .triangle and models.items.len == 0) {
+                if (manifest.template == .model_viewer and manifest.model_path.len > 0) {
+                    const dup_model = try allocator.dupe(u8, manifest.model_path.slice());
+                    try models.append(allocator, .{ .path = dup_model });
+                    opts.scene = .model;
+                } else {
+                    opts.scene = std.meta.stringToEnum(renderer.SceneKind, manifest.template.sceneArg()) orelse .spheres;
+                }
+            }
+            if (opts.rt_mode == .auto) {
+                opts.rt_mode = switch (manifest.rt_mode) {
+                    .auto => .auto,
+                    .rtx => .rtx,
+                    .gtx => .gtx,
+                };
+            }
+            if (opts.upscaler == .taa) {
+                opts.upscaler = switch (manifest.upscaler) {
+                    .taa => .taa,
+                    .dlaa => .dlaa,
+                    .off => .off,
+                };
+            }
+        } else |_| {}
+    }
+    if (opts.hub_mode) {
+        opts.scene = .triangle;
+        opts.ui_demo = false;
     }
     if (opts.record_input != null and opts.replay_input != null) return error.ConflictingInputModes;
     if ((opts.record_input != null and opts.record_input.?.len == 0) or
@@ -292,7 +339,8 @@ fn run(args: std.process.Args) !u8 {
 
     if (opts.show_version) {
         var out_buf: [256]u8 = undefined;
-        const line = try std.fmt.bufPrint(&out_buf, "Kestrel v{s} ({s})\n", .{ app_options.version, app_options.release_repo });
+        const app_name = if (app_options.default_hub) "Kestrel Hub" else "Kestrel";
+        const line = try std.fmt.bufPrint(&out_buf, "{s} v{s} ({s})\n", .{ app_name, app_options.version, app_options.release_repo });
         platform.console.write(line);
         return 0;
     }
@@ -310,8 +358,11 @@ fn run(args: std.process.Args) !u8 {
         fixture.close();
     }
     const window: ?platform.window.Window = if (opts.headless or opts.gpu_info != null) null else try platform.window.Window.create(.{
-        .title = std.unicode.utf8ToUtf16LeStringLiteral("Kestrel"),
-        .client_size = .{ .width = 1280, .height = 720 },
+        .title = if (opts.hub_mode)
+            std.unicode.utf8ToUtf16LeStringLiteral("Kestrel Hub")
+        else
+            std.unicode.utf8ToUtf16LeStringLiteral("Kestrel"),
+        .client_size = if (opts.hub_mode) .{ .width = 1280, .height = 800 } else .{ .width = 1280, .height = 720 },
     });
     defer if (window) |win| win.destroy();
     var bg_updater: updater.BackgroundUpdater = .{};
@@ -329,7 +380,7 @@ fn run(args: std.process.Args) !u8 {
         if (opts.gpu_info) |path| break :result writeGpuInfo(path, gpu);
         if ((opts.gpu_test or opts.gpu_test_sky or opts.gpu_test_shader_reload or opts.smoke_gpu) and !rhi.synchronizationValidationEnabled())
             break :result error.SynchronizationValidationUnavailable;
-        break :result runFrames(opts, window, &persistent_arena, &counting, &golden_update, &bg_updater, &restart_requested);
+        break :result runFrames(opts, window, gpu, &persistent_arena, &counting, &golden_update, &bg_updater, &restart_requested);
     };
     const counts = rhi.validationCounts();
     log.write(.info, .vulkan, .{ .event = .validation_summary, .errors = counts.errors, .warnings = counts.warnings, .info = counts.info });
@@ -355,6 +406,21 @@ fn run(args: std.process.Args) !u8 {
         log.write(.info, .app, .{ .event = .gpu_test_passed, .pixels = headless.pixel_count });
     }
     return status;
+}
+
+fn launchKestrelHub() void {
+    var cur_buf: [512]u8 = undefined;
+    const cur_exe = platform.process.currentExecutablePath(&cur_buf) catch return;
+    if (ui.hub.store_mod.parentDir(cur_exe)) |pdir| {
+        var hub_buf: [544]u8 = undefined;
+        if (std.fmt.bufPrint(&hub_buf, "{s}\\kestrel-hub.exe", .{pdir})) |hub_exe| {
+            if (platform.file.exists(hub_exe)) {
+                platform.process.spawnDetached(&.{hub_exe}) catch {};
+                return;
+            }
+        } else |_| {}
+    }
+    platform.process.spawnDetached(&.{ cur_exe, "--hub" }) catch {};
 }
 
 fn writeGpuInfo(path: []const u8, gpu: rhi.GpuInfo) !u8 {
@@ -400,7 +466,7 @@ fn runCliUpdate(allocator: std.mem.Allocator, do_apply: bool, relaunch: bool) !u
     return 0;
 }
 
-fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.memory.Arena, counting: *core.memory.CountingAllocator, golden_update: *?[64]u8, bg_updater: *updater.BackgroundUpdater, restart_requested: *bool) !u8 {
+fn runFrames(opts: Options, window: ?platform.window.Window, gpu: rhi.GpuInfo, persistent: *core.memory.Arena, counting: *core.memory.CountingAllocator, golden_update: *?[64]u8, bg_updater: *updater.BackgroundUpdater, restart_requested: *bool) !u8 {
     const allocator = counting.allocator();
     var frame_arena = try core.memory.Arena.init(null);
     defer frame_arena.deinit() catch |err| {
@@ -432,17 +498,33 @@ fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.m
     else
         try renderer.Scene.init(opts.scene, pipelines);
     defer pass.retire() catch {};
-    const scene_label: []const u8 = if (opts.scene == .model and opts.models.len > 0)
+    const scene_label: []const u8 = if (opts.project_dir) |pdir|
+        ui.hub.store_mod.pathBasename(pdir)
+    else if (opts.scene == .model and opts.models.len > 0)
         std.fs.path.basename(opts.models[0].path)
     else
         @tagName(opts.scene);
     var ui_scratch = try core.memory.Arena.init(16 * 1024 * 1024);
     defer ui_scratch.deinit() catch {};
-    var ui_overlay: ?ui.editor.KestrelEditor = if (opts.ui_demo)
+    var ui_overlay: ?ui.editor.KestrelEditor = if (opts.ui_demo and !opts.hub_mode)
         try ui.editor.KestrelEditor.init(persistent, &ui_scratch, pipelines, scene_label)
     else
         null;
     defer if (ui_overlay) |*overlay| overlay.retire();
+
+    var hub_overlay: ?ui.hub.KestrelHub = if (opts.hub_mode)
+        try ui.hub.KestrelHub.init(
+            persistent,
+            &ui_scratch,
+            pipelines,
+            opts.hub_home,
+            app_options.version,
+            app_options.release_repo,
+            !opts.headless and !opts.no_update_check,
+        )
+    else
+        null;
+    defer if (hub_overlay) |*hub| hub.retire();
 
     var script_host = try engine.script.ScriptHost.init(persistent, 16 * 1024);
     defer script_host.shutdown();
@@ -468,6 +550,7 @@ fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.m
     var graph: renderer.FrameGraph = .{};
     defer graph.retire() catch {};
     if (ui_overlay) |*overlay| graph.overlay = overlay.hook();
+    if (hub_overlay) |*hub| graph.overlay = hub.hook();
     // The graph10 glow workload is faster on graphics on the RTX 2080. Keep the dedicated
     // compute path available for diagnostics, and leave the tier default for other scenes.
     graph.graph.async_compute = if (opts.scene == .graph10 and opts.rg_async == .auto) .off else opts.rg_async;
@@ -523,7 +606,8 @@ fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.m
             frame_arena.reset();
             if (window) |win| {
                 win.pumpEvents();
-                if (win.shouldClose() or (opts.replay_input == null and win.inputState().keys[platform.input.escape_key].pressed != 0)) break :frame true;
+                const esc_blocked = if (hub_overlay) |*hub| hub.hasFocusedInput() else false;
+                if (win.shouldClose() or (!esc_blocked and opts.replay_input == null and win.inputState().keys[platform.input.escape_key].pressed != 0)) break :frame true;
             }
 
             const measured_ns = platform.time.ticksToNs(start - (previous_start orelse start));
@@ -635,6 +719,67 @@ fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.m
                             overlay.console.pushFmt(.err, "DLL reload failed: {s}", .{@errorName(err)});
                         };
                     }
+                }
+                if (overlay.hub_requested) {
+                    overlay.hub_requested = false;
+                    launchKestrelHub();
+                }
+            }
+            if (hub_overlay) |*hub| {
+                if (window) |win| {
+                    var drop_path_buf: [platform.drop.max_path_bytes]u8 = undefined;
+                    while (win.popDroppedFile(&drop_path_buf)) |dropped| {
+                        hub.handleDroppedPath(dropped.path);
+                    }
+                }
+                const fps_val = if (last_frame_ns > 0) @as(f64, ns_per_second) / @as(f64, @floatFromInt(last_frame_ns)) else 0.0;
+                const ui_extent: rhi.Extent2D = if (window) |win| blk: {
+                    const cs = win.clientSize();
+                    break :blk .{ .width = cs.width, .height = cs.height };
+                } else opts.extent;
+                const cursor = if (window) |win| win.cursorClientPos() else platform.window.Window.CursorPos{ .x = -1, .y = -1 };
+                const in_state = if (window) |win| win.inputState() else platform.input.InputState{};
+                var chars: [32]u32 = @splat(0);
+                const char_count: u8 = if (window) |win| win.typedChars(&chars) else 0;
+                const ctrl_down = in_state.keys[0x11].down != 0 or in_state.keys[0xA2].down != 0 or in_state.keys[0xA3].down != 0;
+                var ctrl_v = ctrl_down and in_state.keys[0x56].pressed != 0;
+                for (chars[0..char_count]) |cp| {
+                    if (cp == 0x16) ctrl_v = true;
+                }
+                var clip_buf: [512]u8 = undefined;
+                const paste_text: []const u8 = if (ctrl_v and window != null) window.?.readClipboardUtf8(&clip_buf) else "";
+                hub.update(ui_extent, .{
+                    .fps = fps_val,
+                    .gpu_name = std.mem.sliceTo(&gpu.caps.device_name, 0),
+                    .app_version = app_options.version,
+                    .update_status = @intFromEnum(bg_updater.currentStatus()),
+                    .update_tag = bg_updater.latestTag(),
+                    .update_progress = bg_updater.progressPercent(),
+                    .input = .{
+                        .mouse_x = cursor.x,
+                        .mouse_y = cursor.y,
+                        .mouse_down = in_state.mouse_buttons[0].down != 0,
+                        .mouse_pressed = in_state.mouse_buttons[0].pressed != 0,
+                        .mouse_released = in_state.mouse_buttons[0].released != 0,
+                        .wheel_y = @floatFromInt(in_state.wheel_vertical),
+                        .typed_chars = chars,
+                        .typed_count = char_count,
+                        .paste_text = paste_text,
+                        .ctrl_v_pressed = ctrl_v,
+                    },
+                });
+                if (hub.update_requested) {
+                    hub.update_requested = false;
+                    bg_updater.startDownload();
+                }
+                if (hub.restart_requested) {
+                    hub.restart_requested = false;
+                    restart_requested.* = true;
+                    break :frame true;
+                }
+                if (hub.close_requested) {
+                    hub.close_requested = false;
+                    break :frame true;
                 }
             }
             if (opts.scene.isPbr()) {

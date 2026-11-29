@@ -46,6 +46,10 @@ pub const UiInput = struct {
     mouse_pressed: bool = false,
     mouse_released: bool = false,
     wheel_y: f32 = 0.0,
+    typed_chars: [32]u32 = @splat(0),
+    typed_count: u8 = 0,
+    paste_text: []const u8 = "",
+    ctrl_v_pressed: bool = false,
 };
 
 pub const UiState = struct {

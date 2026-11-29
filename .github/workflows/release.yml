@@ -160,6 +160,11 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $verOut -notlike "*v$ver*") {
             throw "Embedded version verification failed: '$verOut'"
           }
+          $hubOut = & .\zig-out\bin\kestrel-hub.exe --version
+          Write-Host "Hub binary version check: $hubOut"
+          if ($LASTEXITCODE -ne 0 -or $hubOut -notlike "*v$ver*") {
+            throw "Embedded Hub version verification failed: '$hubOut'"
+          }
 
       - name: Package release binaries, portable bundle & SHA256SUMS.txt
         run: |
@@ -170,12 +175,15 @@ jobs:
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $dist, $stage
           New-Item -ItemType Directory -Path $dist, $stage, "$stage/assets/fonts", "$stage/licenses" -Force | Out-Null
 
-          # 1. Standalone self-updating executable (target asset for Kestrel's built-in auto-updater)
+          # 1. Standalone self-updating executables (target assets for Kestrel & Kestrel Hub)
           $exeAsset = Join-Path $dist 'kestrel-windows-x86_64.exe'
           Copy-Item -LiteralPath 'zig-out/bin/kestrel.exe' -Destination $exeAsset -Force
+          $hubAsset = Join-Path $dist 'kestrel-hub-windows-x86_64.exe'
+          Copy-Item -LiteralPath 'zig-out/bin/kestrel-hub.exe' -Destination $hubAsset -Force
 
-          # 2. Portable bundle zip (executable + hot-reload game DLL + IBM Plex Sans JP font + licenses)
+          # 2. Portable bundle zip (kestrel.exe + kestrel-hub.exe + hot-reload game DLL + IBM Plex Sans JP font + licenses)
           Copy-Item -LiteralPath 'zig-out/bin/kestrel.exe' -Destination "$stage/kestrel.exe" -Force
+          Copy-Item -LiteralPath 'zig-out/bin/kestrel-hub.exe' -Destination "$stage/kestrel-hub.exe" -Force
           if (Test-Path 'zig-out/bin/kestrel_game.dll') {
             Copy-Item -LiteralPath 'zig-out/bin/kestrel_game.dll' -Destination "$stage/kestrel_game.dll" -Force
           }
@@ -188,9 +196,9 @@ jobs:
           $zipAsset = Join-Path $dist 'kestrel-windows-x86_64.zip'
           Compress-Archive -Path "$stage/*" -DestinationPath $zipAsset -CompressionLevel Optimal -Force
 
-          # 3. Cryptographic SHA256SUMS.txt verified by Kestrel's built-in auto-updater
+          # 3. Cryptographic SHA256SUMS.txt verified by Kestrel's built-in auto-updater & Hub installer
           $sumLines = @()
-          foreach ($f in @('kestrel-windows-x86_64.exe', 'kestrel-windows-x86_64.zip')) {
+          foreach ($f in @('kestrel-windows-x86_64.exe', 'kestrel-hub-windows-x86_64.exe', 'kestrel-windows-x86_64.zip')) {
             $hash = (Get-FileHash -LiteralPath (Join-Path $dist $f) -Algorithm SHA256).Hash.ToLowerInvariant()
             $sumLines += "$hash  $f"
           }
@@ -214,37 +222,42 @@ jobs:
           $ver = '${{ steps.meta.outputs.version }}'
           $isPre = '${{ steps.meta.outputs.prerelease }}' -eq 'true'
 
-          $notes = @"
-          ## Kestrel $tag (Windows x86_64)
+          $notes = @'
+          ## Kestrel __TAG__ (Windows x86_64)
 
           ### Downloads
-          - **\`kestrel-windows-x86_64.zip\`** — Complete portable package (\`kestrel.exe\`, \`kestrel_game.dll\`, IBM Plex Sans JP font, licenses)
-          - **\`kestrel-windows-x86_64.exe\`** — Standalone executable (also used by Kestrel's built-in auto-updater)
-          - **\`SHA256SUMS.txt\`** — SHA-256 verification checksums
+          - **`kestrel-windows-x86_64.zip`** — Complete portable package (`kestrel.exe`, `kestrel-hub.exe`, `kestrel_game.dll`, IBM Plex Sans JP font, licenses)
+          - **`kestrel-hub-windows-x86_64.exe`** — Standalone **Kestrel Hub** (Project, Template & Engine Version Manager)
+          - **`kestrel-windows-x86_64.exe`** — Standalone Kestrel Engine executable (also used by Kestrel's built-in auto-updater & Hub installer)
+          - **`SHA256SUMS.txt`** — SHA-256 verification checksums
 
-          ### Built-in Auto-Updater
-          - Interactive sessions check GitHub Releases automatically in the background (disable with \`--no-update-check\`) and show a one-click **Update / Restart** button in the top bar.
+          ### Kestrel Hub & Built-in Auto-Updater
+          - Launch `kestrel-hub.exe` (or `kestrel.exe --hub`) to manage projects, templates, and official Kestrel versions from GitHub Releases.
+          - Interactive sessions check GitHub Releases automatically in the background (disable with `--no-update-check`) and show a one-click **Update / Restart** button in the top bar.
           - CLI usage:
-            - \`kestrel.exe --version\` — print installed version
-            - \`kestrel.exe --check-update\` — check for a newer GitHub Release
-            - \`kestrel.exe --update --relaunch\` — download, verify SHA-256 against \`SHA256SUMS.txt\`, atomically swap binary, and relaunch
-          "@
+            - `kestrel.exe --version` / `kestrel-hub.exe --version` — print installed version
+            - `kestrel.exe --check-update` — check for a newer GitHub Release
+            - `kestrel.exe --update --relaunch` — download, verify SHA-256 against `SHA256SUMS.txt`, atomically swap binary, and relaunch
+          '@.Replace('__TAG__', $tag)
 
           $notesFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
           $notes | Out-File -LiteralPath $notesFile -Encoding utf8
 
-          # Create tag if triggered via workflow_dispatch and tag does not yet exist remotely
-          $existingRelease = $false
-          & gh release view $tag 2>$null
-          if ($LASTEXITCODE -eq 0) { $existingRelease = $true }
+          # Check if release already exists without triggering NativeCommandError under Stop
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          & gh release view $tag *> $null
+          $existingRelease = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $prevEap
 
           if ($existingRelease) {
-            & gh release upload $tag release-dist/kestrel-windows-x86_64.exe release-dist/kestrel-windows-x86_64.zip release-dist/SHA256SUMS.txt --clobber
+            & gh release upload $tag release-dist/kestrel-windows-x86_64.exe release-dist/kestrel-hub-windows-x86_64.exe release-dist/kestrel-windows-x86_64.zip release-dist/SHA256SUMS.txt --clobber
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
             $ghArgs = @(
               'release', 'create', $tag,
               'release-dist/kestrel-windows-x86_64.exe',
+              'release-dist/kestrel-hub-windows-x86_64.exe',
               'release-dist/kestrel-windows-x86_64.zip',
               'release-dist/SHA256SUMS.txt',
               '--title', "Kestrel $tag",

@@ -130,6 +130,19 @@ pub fn removeDirectory(path: []const u8) void {
     _ = RemoveDirectoryW(resolved);
 }
 
+pub fn exists(path: []const u8) bool {
+    var buffer: [path_capacity]u16 = undefined;
+    const resolved = resolvePath(path, &buffer) catch return false;
+    return GetFileAttributesW(resolved) != invalid_attributes;
+}
+
+pub fn isDirectory(path: []const u8) bool {
+    var buffer: [path_capacity]u16 = undefined;
+    const resolved = resolvePath(path, &buffer) catch return false;
+    const attrs = GetFileAttributesW(resolved);
+    return attrs != invalid_attributes and (attrs & directory_attribute) != 0;
+}
+
 pub const Directory = struct {
     path: [path_capacity]u16,
     len: usize,

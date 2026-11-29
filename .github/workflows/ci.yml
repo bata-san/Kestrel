@@ -107,3 +107,5 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\zig-out\bin\kestrel.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\zig-out\bin\kestrel-hub.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

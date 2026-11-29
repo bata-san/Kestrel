@@ -13,6 +13,7 @@ pub const Stage = struct {
     pub const color_output: u64 = vk.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
     pub const depth_tests: u64 = vk.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | vk.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
     pub const copy: u64 = vk.VK_PIPELINE_STAGE_2_COPY_BIT;
+    pub const clear: u64 = vk.VK_PIPELINE_STAGE_2_CLEAR_BIT;
     pub const host: u64 = vk.VK_PIPELINE_STAGE_2_HOST_BIT;
     pub const all_commands: u64 = vk.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
 };

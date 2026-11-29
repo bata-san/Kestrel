@@ -3,7 +3,7 @@ const platform = @import("platform");
 const core = @import("core");
 const app_options = @import("app_options");
 
-pub const asset_exe_name = "kestrel-windows-x86_64.exe";
+pub const asset_exe_name = if (app_options.default_hub) "kestrel-hub-windows-x86_64.exe" else "kestrel-windows-x86_64.exe";
 pub const asset_checksums_name = "SHA256SUMS.txt";
 
 pub const SemVer = struct {

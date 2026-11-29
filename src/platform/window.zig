@@ -54,6 +54,11 @@ extern "user32" fn PeekMessageW(message: *Message, window: ?Hwnd, first: u32, la
 extern "user32" fn TranslateMessage(message: *const Message) callconv(.winapi) i32;
 extern "user32" fn DispatchMessageW(message: *const Message) callconv(.winapi) isize;
 extern "user32" fn DefWindowProcW(window: Hwnd, message: u32, wparam: usize, lparam: isize) callconv(.winapi) isize;
+extern "user32" fn OpenClipboard(window: ?Hwnd) callconv(.winapi) i32;
+extern "user32" fn CloseClipboard() callconv(.winapi) i32;
+extern "user32" fn GetClipboardData(format: u32) callconv(.winapi) ?Handle;
+extern "kernel32" fn GlobalLock(mem: Handle) callconv(.winapi) ?*anyopaque;
+extern "kernel32" fn GlobalUnlock(mem: Handle) callconv(.winapi) i32;
 
 const class_name = [_:0]u16{ 'K', 'e', 's', 't', 'r', 'e', 'l', 'W', 'i', 'n', 'd', 'o', 'w' };
 const per_monitor_v2: isize = -4;
@@ -74,6 +79,7 @@ const wm_killfocus: u32 = 0x0008;
 const wm_close: u32 = 0x0010;
 const wm_quit: u32 = 0x0012;
 const wm_ncdestroy: u32 = 0x0082;
+const wm_char: u32 = 0x0102;
 const wm_input: u32 = 0x00ff;
 const wm_dropfiles: u32 = 0x0233;
 const wm_dpichanged: u32 = 0x02e0;
@@ -81,6 +87,8 @@ const wm_dpichanged: u32 = 0x02e0;
 const State = struct {
     input: input.InputState = .{},
     drops: drop.DropQueue = .{},
+    chars: [32]u32 = @splat(0),
+    char_count: u8 = 0,
     focused: bool = false,
     closing: bool = false,
 };
@@ -138,6 +146,7 @@ pub const Window = struct {
     pub fn pumpEvents(self: Window) void {
         const state = windowState(self.hwnd) orelse return;
         state.input.beginFrame();
+        state.char_count = 0;
         var message: Message = undefined;
         while (PeekMessageW(&message, null, 0, 0, pm_remove) != 0) {
             if (message.id == wm_quit) {
@@ -162,6 +171,32 @@ pub const Window = struct {
     pub fn inputState(self: Window) input.InputState {
         const state = windowState(self.hwnd) orelse return .{};
         return state.input;
+    }
+
+    /// Copy characters typed via WM_CHAR during the last `pumpEvents()` call (zero allocations).
+    pub fn typedChars(self: Window, out: *[32]u32) u8 {
+        const state = windowState(self.hwnd) orelse return 0;
+        const n = state.char_count;
+        @memcpy(out[0..n], state.chars[0..n]);
+        return n;
+    }
+
+    /// Read plain UTF-8 text from the Windows clipboard into `out` (zero allocations).
+    pub fn readClipboardUtf8(self: Window, out: []u8) []const u8 {
+        if (OpenClipboard(self.hwnd) == 0) return "";
+        defer _ = CloseClipboard();
+        const cf_unicodetext: u32 = 13;
+        const handle = GetClipboardData(cf_unicodetext) orelse return "";
+        const ptr = GlobalLock(handle) orelse return "";
+        defer _ = GlobalUnlock(handle);
+        const wide_ptr: [*:0]const u16 = @ptrCast(@alignCast(ptr));
+        var wide_len: usize = 0;
+        while (wide_ptr[wide_len] != 0 and wide_len < 1024) : (wide_len += 1) {}
+        if (wide_len == 0) return "";
+        const std = @import("std");
+        if (std.unicode.calcWtf8Len(wide_ptr[0..wide_len]) > out.len) return "";
+        const written = std.unicode.wtf16LeToWtf8(out, wide_ptr[0..wide_len]);
+        return out[0..written];
     }
 
     pub const CursorPos = struct { x: f32, y: f32 };
@@ -227,6 +262,13 @@ fn windowProc(hwnd: Hwnd, message: u32, wparam: usize, lparam: isize) callconv(.
         wm_killfocus => if (windowState(hwnd)) |state| {
             state.focused = false;
             state.input.releaseAll();
+        },
+        wm_char => if (windowState(hwnd)) |state| {
+            if (state.char_count < state.chars.len) {
+                state.chars[state.char_count] = @truncate(wparam);
+                state.char_count += 1;
+            }
+            return 0;
         },
         wm_input => if (windowState(hwnd)) |state| {
             if (state.focused) input.readRawInput(&state.input, lparam);

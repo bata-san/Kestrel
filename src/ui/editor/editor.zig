@@ -121,6 +121,7 @@ pub const KestrelEditor = struct {
     reload_dll_requested: bool = false,
     update_requested: bool = false,
     restart_requested: bool = false,
+    hub_requested: bool = false,
     active_tool: TransformTool = .move,
     local_space: bool = false,
     grid_snap: bool = true,
@@ -375,6 +376,9 @@ pub const KestrelEditor = struct {
         ui.text("KESTREL", 12, Colors.text_hi);
         const ver_label = ui.fmt("v{s}", .{snap.app_version});
         ui.text(ver_label, 10, Colors.text_lo);
+        if (ui.button(clay_ui.idStr("BtnOpenHub"), "Hub", .layout, .ghost, null, 22)) {
+            self.hub_requested = true;
+        }
         ui.dividerV(20);
 
         // File / Edit buttons

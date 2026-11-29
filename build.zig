@@ -48,6 +48,13 @@ pub fn build(b: *std.Build) void {
     app_options.addOption(bool, "update_golden", update_golden);
     app_options.addOption([]const u8, "version", app_version);
     app_options.addOption([]const u8, "release_repo", release_repo);
+    app_options.addOption(bool, "default_hub", false);
+
+    const hub_app_options = b.addOptions();
+    hub_app_options.addOption(bool, "update_golden", update_golden);
+    hub_app_options.addOption([]const u8, "version", app_version);
+    hub_app_options.addOption([]const u8, "release_repo", release_repo);
+    hub_app_options.addOption(bool, "default_hub", true);
     const shader_step = b.step("shaders", "Compile and validate scene SPIR-V");
     const shader_debug_info = b.option(bool, "shader-debug-info", "Include SPIR-V debug information for RenderDoc") orelse false;
     const shader_reload = b.option(bool, "shader-reload", "Enable development shader hot reload") orelse (optimize == .debug);
@@ -130,6 +137,28 @@ pub fn build(b: *std.Build) void {
     });
     executable.step.dependOn(shader_step);
     b.installArtifact(executable);
+
+    // Dedicated Kestrel Hub executable (opens directly into Kestrel Hub project & version manager)
+    const hub_module = b.createModule(.{
+        .root_source_file = b.path("src/app/main.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    for (modules[0 .. modules.len - 1], built_modules[0 .. modules.len - 1]) |lower, lower_module| {
+        hub_module.addImport(lower.name, lower_module);
+    }
+    hub_module.addOptions("app_options", hub_app_options);
+    if (!update_golden) {
+        hub_module.addAnonymousImport("triangle_golden", .{ .root_source_file = b.path("tests/golden/triangle_256.hash") });
+        hub_module.addAnonymousImport("spheres_golden", .{ .root_source_file = b.path("tests/golden/spheres_256.hash") });
+        hub_module.addAnonymousImport("cubes_golden", .{ .root_source_file = b.path("tests/golden/cubes_256.hash") });
+    }
+    const hub_executable = b.addExecutable(.{
+        .name = "kestrel-hub",
+        .root_module = hub_module,
+    });
+    hub_executable.step.dependOn(shader_step);
+    b.installArtifact(hub_executable);
     b.installFile("src/platform/third_party/xxhash/LICENSE", "licenses/xxhash.txt");
     b.installFile("src/platform/third_party/nanosvg/LICENSE.txt", "licenses/nanosvg.txt");
     b.installFile("src/platform/third_party/earcut/LICENSE", "licenses/earcut.txt");
@@ -161,6 +190,11 @@ pub fn build(b: *std.Build) void {
     const run = b.addRunArtifact(executable);
     run.addPassthruArgs();
     run_step.dependOn(&run.step);
+
+    const hub_step = b.step("hub", "Run Kestrel Hub (Project & Engine Version Manager)");
+    const run_hub = b.addRunArtifact(hub_executable);
+    run_hub.addPassthruArgs();
+    hub_step.dependOn(&run_hub.step);
 
     const smoke_step = b.step("smoke", "Check frame allocations and synchronous pipeline creation over 600 headless frames");
     const smoke = b.addRunArtifact(executable);

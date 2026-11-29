@@ -168,6 +168,9 @@ pub const ClayContext = struct {
     input: UiInput = .{},
     viewport: [2]f32 = .{ 1280, 720 },
     active_id: u32 = 0,
+    focused_id: u32 = 0,
+    focus_claimed_this_frame: bool = false,
+    caret_timer: f32 = 0,
     drag_start_x: f32 = 0,
     drag_start_y: f32 = 0,
     drag_start_val: f32 = 0,
@@ -208,6 +211,9 @@ pub const ClayContext = struct {
         self.surface_extra_count = 0;
         self.input = input;
         self.viewport = viewport;
+        self.focus_claimed_this_frame = false;
+        self.caret_timer += if (dt > 0 and dt < 0.25) dt else (1.0 / 60.0);
+        if (self.caret_timer >= 1.0) self.caret_timer -= 1.0;
 
         clay.Clay_SetCurrentContext(self.clay_ctx);
         clay.Clay_SetLayoutDimensions(.{ .width = viewport[0], .height = viewport[1] });
@@ -474,6 +480,139 @@ pub const ClayContext = struct {
         });
         self.icon(.search, 12, Colors.text_lo);
         self.text(placeholder, 11, Colors.text_lo);
+        self.close();
+    }
+
+    pub const TextInputResult = struct {
+        changed: bool = false,
+        submitted: bool = false,
+    };
+
+    /// Interactive single-line text input (zero per-frame heap allocations).
+    /// Supports typing via `WM_CHAR`, Backspace, Enter, Escape, and Ctrl+V clipboard paste.
+    pub fn textInput(
+        self: *ClayContext,
+        elem_id: clay.Clay_ElementId,
+        buf: []u8,
+        len: *usize,
+        placeholder: []const u8,
+        leading_icon: ?icons.Icon,
+        width_axis: clay.Clay_SizingAxis,
+        height_px: f32,
+    ) TextInputResult {
+        var res: TextInputResult = .{};
+        const over = self.hovered(elem_id);
+        if (over and self.input.mouse_pressed) {
+            self.focused_id = elem_id.id;
+            self.focus_claimed_this_frame = true;
+            self.caret_timer = 0;
+        }
+        const is_focused = (self.focused_id == elem_id.id);
+
+        if (is_focused) {
+            if (self.input.ctrl_v_pressed and self.input.paste_text.len > 0) {
+                for (self.input.paste_text) |ch| {
+                    if (ch == '\r' or ch == '\n') break;
+                    if (ch >= 0x20 and len.* < buf.len) {
+                        buf[len.*] = ch;
+                        len.* += 1;
+                        res.changed = true;
+                    }
+                }
+            }
+            for (self.input.typed_chars[0..self.input.typed_count]) |cp| {
+                if (cp == 8) { // Backspace
+                    if (len.* > 0) {
+                        // Trim UTF-8 continuation bytes cleanly.
+                        len.* -= 1;
+                        while (len.* > 0 and (buf[len.*] & 0xC0) == 0x80) : (len.* -= 1) {}
+                        res.changed = true;
+                        self.caret_timer = 0;
+                    }
+                } else if (cp == 13) { // Enter
+                    res.submitted = true;
+                    self.focused_id = 0;
+                } else if (cp == 27) { // Escape
+                    self.focused_id = 0;
+                } else if (cp >= 0x20 and cp != 0x7F and cp <= 0x10FFFF) {
+                    var enc: [4]u8 = undefined;
+                    if (std.unicode.utf8Encode(@intCast(cp), &enc)) |n| {
+                        if (len.* + n <= buf.len) {
+                            @memcpy(buf[len.* .. len.* + n], enc[0..n]);
+                            len.* += n;
+                            res.changed = true;
+                            self.caret_timer = 0;
+                        }
+                    } else |_| {}
+                }
+            }
+        }
+
+        const bd = if (is_focused) Colors.accent else if (over) Colors.border_hi else Colors.border;
+        self.open(elem_id, .{
+            .layout = .{
+                .sizing = .{ .width = width_axis, .height = sizingFixed(height_px) },
+                .padding = padXY(8, 0),
+                .childGap = 6,
+                .childAlignment = .{ .x = @intCast(clay.CLAY_ALIGN_X_LEFT), .y = @intCast(clay.CLAY_ALIGN_Y_CENTER) },
+                .layoutDirection = @intCast(clay.CLAY_LEFT_TO_RIGHT),
+            },
+            .backgroundColor = color(Colors.bg_0),
+            .cornerRadius = radiusAll(3),
+            .border = .{
+                .color = color(bd),
+                .width = .{ .left = 1, .right = 1, .top = 1, .bottom = 1 },
+            },
+            .clip = .{ .horizontal = true, .vertical = true },
+        });
+        if (leading_icon) |ic| {
+            self.icon(ic, 12, if (is_focused) Colors.accent_mid else Colors.text_lo);
+        }
+        const slice = buf[0..len.*];
+        if (slice.len == 0 and !is_focused) {
+            self.text(placeholder, 11, Colors.text_lo);
+        } else {
+            const show_caret = is_focused and self.caret_timer < 0.55;
+            const display = if (show_caret) self.fmt("{s}|", .{slice}) else slice;
+            self.text(display, 11, Colors.text_hi);
+        }
+        self.spacer();
+        if (len.* > 0) {
+            const clr_id = clay.Clay_GetElementIdWithIndex(clayStr("txtClr"), elem_id.id);
+            if (self.button(clr_id, "", .close, .ghost, 18, 18)) {
+                len.* = 0;
+                res.changed = true;
+            }
+        }
+        self.close();
+        return res;
+    }
+
+    /// Compact horizontal progress bar rendered via Clay SDF containers.
+    pub fn progressBar(self: *ClayContext, fraction: f32, fill_rgba: [4]f32, height_px: f32) void {
+        const clamped = std.math.clamp(fraction, 0.0, 1.0);
+        self.open(null, .{
+            .layout = .{
+                .sizing = .{ .width = sizingGrow(0, 0), .height = sizingFixed(height_px) },
+                .layoutDirection = @intCast(clay.CLAY_LEFT_TO_RIGHT),
+            },
+            .backgroundColor = color(Colors.bg_0),
+            .cornerRadius = radiusAll(height_px * 0.5),
+            .border = .{
+                .color = color(Colors.border),
+                .width = .{ .left = 1, .right = 1, .top = 1, .bottom = 1 },
+            },
+        });
+        if (clamped > 0.005) {
+            self.open(null, .{
+                .layout = .{
+                    .sizing = .{ .width = sizingPercent(clamped), .height = sizingGrow(0, 0) },
+                },
+                .backgroundColor = color(fill_rgba),
+                .cornerRadius = radiusAll(height_px * 0.5),
+            });
+            self.close();
+        }
         self.close();
     }
 

@@ -40,7 +40,7 @@ pub const Queue = enum(u8) {
 pub const AsyncCompute = enum { auto, on, off };
 
 /// Stages a compute-only queue supports in barriers.
-const compute_queue_stages = rhi.Stage.compute | rhi.Stage.copy | rhi.Stage.indirect | rhi.Stage.all_commands;
+const compute_queue_stages = rhi.Stage.compute | rhi.Stage.copy | rhi.Stage.clear | rhi.Stage.indirect | rhi.Stage.all_commands;
 
 pub const Access = enum(u8) {
     color_output,
@@ -78,7 +78,7 @@ pub const Access = enum(u8) {
             .compute_storage_write => stateOf(S.compute, A.storage_write, .general, false, true),
             .compute_storage_read_write => stateOf(S.compute, A.storage_read | A.storage_write, .general, true, true),
             .transfer_src => stateOf(S.copy, A.transfer_read, .transfer_src, true, false),
-            .transfer_dst => stateOf(S.copy, A.transfer_write, .transfer_dst, false, true),
+            .transfer_dst => stateOf(S.copy | S.clear, A.transfer_write, .transfer_dst, false, true),
             .indirect_argument => stateOf(S.indirect, A.indirect_read, .general, true, false),
             .host_read => stateOf(S.host, A.host_read, .general, true, false),
             .present => stateOf(0, 0, .present, true, false),
