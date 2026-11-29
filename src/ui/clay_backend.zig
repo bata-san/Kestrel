@@ -369,12 +369,14 @@ pub const ClayContext = struct {
             .primary => if (pressed) Colors.accent_dim else if (over) Colors.accent_mid else Colors.accent,
             .secondary => if (pressed) Colors.accent else if (over) Colors.bg_4 else Colors.bg_3,
             .ghost => if (over) Colors.bg_3 else Colors.clear,
-            .active => Colors.accent,
+            .active => Colors.bg_4,
             .danger => if (over) Colors.red_bg else Colors.bg_3,
         };
         const bd: [4]f32 = switch (variant) {
             .ghost => Colors.clear,
-            else => Colors.bg_0,
+            .active => Colors.border_hi,
+            .primary => Colors.accent,
+            else => Colors.border,
         };
         const fg = switch (variant) {
             .primary => Colors.text_hi,
