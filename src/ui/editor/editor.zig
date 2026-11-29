@@ -356,7 +356,7 @@ pub const KestrelEditor = struct {
         const ui = &self.clay_ctx;
         ui.open(clay_ui.idStr("TopBar"), .{
             .layout = .{
-                .sizing = .{ .width = clay_ui.sizingGrow(0, 0), .height = clay_ui.sizingFixed(38) },
+                .sizing = .{ .width = clay_ui.sizingGrow(0, 0), .height = clay_ui.sizingFixed(26) },
                 .padding = clay_ui.padXY(12, 0),
                 .childGap = 8,
                 .childAlignment = .{ .x = @intCast(c.CLAY_ALIGN_X_LEFT), .y = @intCast(c.CLAY_ALIGN_Y_CENTER) },
@@ -494,14 +494,14 @@ pub const KestrelEditor = struct {
                 .layoutDirection = @intCast(c.CLAY_TOP_TO_BOTTOM),
             },
             .backgroundColor = clay_ui.color(Colors.bg_1),
-            .cornerRadius = clay_ui.radiusAll(5),
+            .cornerRadius = clay_ui.radiusAll(1),
             .clip = .{ .horizontal = true, .vertical = true },
         });
 
         // Header Bar
         ui.open(null, .{
             .layout = .{
-                .sizing = .{ .width = clay_ui.sizingGrow(0, 0), .height = clay_ui.sizingFixed(32) },
+                .sizing = .{ .width = clay_ui.sizingGrow(0, 0), .height = clay_ui.sizingFixed(20) },
                 .padding = clay_ui.padXY(10, 0),
                 .childAlignment = .{ .y = @intCast(c.CLAY_ALIGN_Y_CENTER) },
                 .layoutDirection = @intCast(c.CLAY_LEFT_TO_RIGHT),
@@ -612,7 +612,7 @@ pub const KestrelEditor = struct {
         // Viewport Bar (Tabs + DebugView + FOV)
         ui.open(clay_ui.idStr("ViewportBar"), .{
             .layout = .{
-                .sizing = .{ .width = clay_ui.sizingGrow(0, 0), .height = clay_ui.sizingFixed(32) },
+                .sizing = .{ .width = clay_ui.sizingGrow(0, 0), .height = clay_ui.sizingFixed(20) },
                 .padding = .{ .left = 6, .right = 8, .top = 0, .bottom = 0 },
                 .childGap = 6,
                 .childAlignment = .{ .y = @intCast(c.CLAY_ALIGN_Y_CENTER) },
@@ -774,7 +774,7 @@ pub const KestrelEditor = struct {
                 .layoutDirection = @intCast(c.CLAY_TOP_TO_BOTTOM),
             },
             .backgroundColor = clay_ui.color(Colors.bg_1),
-            .cornerRadius = clay_ui.radiusAll(5),
+            .cornerRadius = clay_ui.radiusAll(1),
             .clip = .{ .horizontal = true, .vertical = true },
         });
 
@@ -919,7 +919,7 @@ pub const KestrelEditor = struct {
                         .layoutDirection = @intCast(c.CLAY_TOP_TO_BOTTOM),
                     },
                     .backgroundColor = clay_ui.color(if (sel) Colors.bg_4 else if (over) Colors.bg_3 else Colors.bg_2),
-                    .cornerRadius = clay_ui.radiusAll(5),
+                    .cornerRadius = clay_ui.radiusAll(1),
                     .border = .{
                         .color = clay_ui.color(if (sel) Colors.accent else if (over) Colors.border_hi else Colors.border),
                         .width = .{ .left = 1, .right = 1, .top = 1, .bottom = 1 },
@@ -1084,7 +1084,7 @@ pub const KestrelEditor = struct {
                 .layoutDirection = @intCast(c.CLAY_TOP_TO_BOTTOM),
             },
             .backgroundColor = clay_ui.color(Colors.bg_1),
-            .cornerRadius = clay_ui.radiusAll(5),
+            .cornerRadius = clay_ui.radiusAll(1),
             .clip = .{ .horizontal = true, .vertical = true },
         });
 

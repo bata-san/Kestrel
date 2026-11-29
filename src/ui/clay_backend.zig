@@ -397,7 +397,7 @@ pub const ClayContext = struct {
                 .layoutDirection = @intCast(clay.CLAY_LEFT_TO_RIGHT),
             },
             .backgroundColor = color(bg),
-            .cornerRadius = radiusAll(5),
+            .cornerRadius = radiusAll(2),
             .border = if (bd[3] > 0.001) .{
                 .color = color(bd),
                 .width = .{ .left = 1, .right = 1, .top = 1, .bottom = 1 },
@@ -437,7 +437,7 @@ pub const ClayContext = struct {
 
             self.open(tid, .{
                 .layout = .{
-                    .sizing = .{ .width = sizingFit(0, 0), .height = sizingFixed(24) },
+                    .sizing = .{ .width = sizingFit(0, 0), .height = sizingFixed(19) },
                     .padding = padXY(10, 0),
                     .childAlignment = .{ .x = @intCast(clay.CLAY_ALIGN_X_CENTER), .y = @intCast(clay.CLAY_ALIGN_Y_CENTER) },
                 },
@@ -459,14 +459,14 @@ pub const ClayContext = struct {
     pub fn searchField(self: *ClayContext, placeholder: []const u8, width_axis: clay.Clay_SizingAxis) void {
         self.open(null, .{
             .layout = .{
-                .sizing = .{ .width = width_axis, .height = sizingFixed(24) },
+                .sizing = .{ .width = width_axis, .height = sizingFixed(19) },
                 .padding = padXY(8, 0),
                 .childGap = 6,
                 .childAlignment = .{ .x = @intCast(clay.CLAY_ALIGN_X_LEFT), .y = @intCast(clay.CLAY_ALIGN_Y_CENTER) },
                 .layoutDirection = @intCast(clay.CLAY_LEFT_TO_RIGHT),
             },
             .backgroundColor = color(Colors.bg_0),
-            .cornerRadius = radiusAll(5),
+            .cornerRadius = radiusAll(2),
             .border = .{
                 .color = color(Colors.border),
                 .width = .{ .left = 1, .right = 1, .top = 1, .bottom = 1 },
@@ -487,14 +487,14 @@ pub const ClayContext = struct {
         const over = self.hovered(elem_id);
         self.open(elem_id, .{
             .layout = .{
-                .sizing = .{ .width = sizingGrow(0, 0), .height = sizingFixed(24) },
+                .sizing = .{ .width = sizingGrow(0, 0), .height = sizingFixed(19) },
                 .padding = padXY(6, 0),
                 .childGap = 6,
                 .childAlignment = .{ .x = @intCast(clay.CLAY_ALIGN_X_LEFT), .y = @intCast(clay.CLAY_ALIGN_Y_CENTER) },
                 .layoutDirection = @intCast(clay.CLAY_LEFT_TO_RIGHT),
             },
             .backgroundColor = color(if (over) Colors.bg_4 else Colors.bg_2),
-            .cornerRadius = radiusAll(4),
+            .cornerRadius = radiusAll(1),
         });
         self.icon(if (expanded.*) .chevron_down else .chevron_right, 11, Colors.text_lo);
         self.text(title, 11, Colors.text_hi);
@@ -515,7 +515,7 @@ pub const ClayContext = struct {
         const over = self.hovered(elem_id);
         self.open(elem_id, .{
             .layout = .{
-                .sizing = .{ .width = if (label.len > 0) sizingGrow(0, 0) else sizingFixed(32), .height = sizingFixed(22) },
+                .sizing = .{ .width = if (label.len > 0) sizingGrow(0, 0) else sizingFixed(32), .height = sizingFixed(19) },
                 .childGap = 8,
                 .childAlignment = .{ .x = @intCast(clay.CLAY_ALIGN_X_LEFT), .y = @intCast(clay.CLAY_ALIGN_Y_CENTER) },
                 .layoutDirection = @intCast(clay.CLAY_LEFT_TO_RIGHT),
@@ -528,7 +528,7 @@ pub const ClayContext = struct {
         // Authentic Blender 14x14 Checkbox
         self.open(null, .{
             .layout = .{
-                .sizing = .{ .width = sizingFixed(14), .height = sizingFixed(14) },
+                .sizing = .{ .width = sizingFixed(12), .height = sizingFixed(12) },
                 .childAlignment = .{ .x = @intCast(clay.CLAY_ALIGN_X_CENTER), .y = @intCast(clay.CLAY_ALIGN_Y_CENTER) },
             },
             .backgroundColor = color(if (value.*) Colors.accent else Colors.bg_4),
@@ -588,7 +588,7 @@ pub const ClayContext = struct {
 
         self.open(elem_id, .{
             .layout = .{
-                .sizing = .{ .width = sizingGrow(0, 0), .height = sizingFixed(22) },
+                .sizing = .{ .width = sizingGrow(0, 0), .height = sizingFixed(19) },
                 .childGap = 8,
                 .childAlignment = .{ .x = @intCast(clay.CLAY_ALIGN_X_LEFT), .y = @intCast(clay.CLAY_ALIGN_Y_CENTER) },
                 .layoutDirection = @intCast(clay.CLAY_LEFT_TO_RIGHT),
@@ -634,7 +634,7 @@ pub const ClayContext = struct {
 
         self.open(null, .{
             .layout = .{
-                .sizing = .{ .width = sizingGrow(0, 0), .height = sizingFixed(22) },
+                .sizing = .{ .width = sizingGrow(0, 0), .height = sizingFixed(19) },
                 .childGap = 6,
                 .childAlignment = .{ .x = @intCast(clay.CLAY_ALIGN_X_LEFT), .y = @intCast(clay.CLAY_ALIGN_Y_CENTER) },
                 .layoutDirection = @intCast(clay.CLAY_LEFT_TO_RIGHT),
@@ -664,14 +664,14 @@ pub const ClayContext = struct {
 
             self.open(aid, .{
                 .layout = .{
-                    .sizing = .{ .width = sizingGrow(0, 0), .height = sizingFixed(22) },
+                    .sizing = .{ .width = sizingGrow(0, 0), .height = sizingFixed(19) },
                     .padding = .{ .left = 4, .right = 5, .top = 0, .bottom = 0 },
                     .childGap = 4,
                     .childAlignment = .{ .x = @intCast(clay.CLAY_ALIGN_X_LEFT), .y = @intCast(clay.CLAY_ALIGN_Y_CENTER) },
                     .layoutDirection = @intCast(clay.CLAY_LEFT_TO_RIGHT),
                 },
                 .backgroundColor = color(if (self.active_id == aid.id) Colors.bg_3 else Colors.bg_0),
-                .cornerRadius = radiusAll(4),
+                .cornerRadius = radiusAll(1),
                 .border = .{
                     .color = color(if (self.active_id == aid.id) Colors.accent else if (over) Colors.border_hi else Colors.border),
                     .width = .{ .left = 1, .right = 1, .top = 1, .bottom = 1 },
@@ -711,14 +711,14 @@ pub const ClayContext = struct {
 
         self.open(elem_id, .{
             .layout = .{
-                .sizing = .{ .width = sizingGrow(0, 0), .height = sizingFixed(23) },
+                .sizing = .{ .width = sizingGrow(0, 0), .height = sizingFixed(18) },
                 .padding = .{ .left = indent, .right = 8, .top = 0, .bottom = 0 },
                 .childGap = 5,
                 .childAlignment = .{ .x = @intCast(clay.CLAY_ALIGN_X_LEFT), .y = @intCast(clay.CLAY_ALIGN_Y_CENTER) },
                 .layoutDirection = @intCast(clay.CLAY_LEFT_TO_RIGHT),
             },
             .backgroundColor = color(bg),
-            .cornerRadius = radiusAll(4),
+            .cornerRadius = radiusAll(1),
             .border = if (selected) .{
                 .color = color(Colors.accent),
                 .width = .{ .left = 2 },
@@ -980,42 +980,15 @@ pub const ClayContext = struct {
                                 emitDot(out_instances, inst_count, bb.x + bb.width * 0.5, bb.y + bb.height * 0.5, r, d.color, clip_min, clip_max);
                             },
                             .slider_track => |st| {
-                                // Authentic Blender #545454 number-slider bar with #4772B3 fill
-                                pushSdf(out_instances, inst_count, .{
-                                    .rect_min = .{ bb.x, bb.y },
-                                    .rect_max = .{ bb.x + bb.width, bb.y + bb.height },
-                                    .clip_min = clip_min,
-                                    .clip_max = clip_max,
-                                    .fill_rgba = if (st.active) Colors.border_hi else Colors.bg_4,
-                                    .border_rgba = Colors.bg_0,
-                                    .shadow_rgba = .{ 0, 0, 0, 0 },
-                                    .radius = .{ 3, 3, 3, 3 },
-                                    .border_width = 1.0,
-                                    .shadow_blur = 0,
-                                    .shadow_offset_y = 0,
-                                    .vibrancy_amount = 0,
-                                    .texture_slot = model.invalid_slot,
-                                    .kind = 0,
-                                });
+                                // Unadorned RE ENGINE style thin 2px track + crisp vertical tick handle
+                                const cy = bb.y + bb.height * 0.5;
+                                emitEdge(out_instances, inst_count, .{ bb.x, cy - 1.0 }, .{ bb.x + bb.width, cy + 1.0 }, clip_min, clip_max, Colors.border_hi);
                                 const fill_w = bb.width * std.math.clamp(st.norm, 0.0, 1.0);
-                                if (fill_w > 2.0) {
-                                    pushSdf(out_instances, inst_count, .{
-                                        .rect_min = .{ bb.x + 1.0, bb.y + 1.0 },
-                                        .rect_max = .{ bb.x + fill_w - 1.0, bb.y + bb.height - 1.0 },
-                                        .clip_min = clip_min,
-                                        .clip_max = clip_max,
-                                        .fill_rgba = Colors.accent,
-                                        .border_rgba = .{ 0, 0, 0, 0 },
-                                        .shadow_rgba = .{ 0, 0, 0, 0 },
-                                        .radius = .{ 2, 2, 2, 2 },
-                                        .border_width = 0,
-                                        .shadow_blur = 0,
-                                        .shadow_offset_y = 0,
-                                        .vibrancy_amount = 0,
-                                        .texture_slot = model.invalid_slot,
-                                        .kind = 0,
-                                    });
+                                if (fill_w > 1.0) {
+                                    emitEdge(out_instances, inst_count, .{ bb.x, cy - 1.0 }, .{ bb.x + fill_w, cy + 1.0 }, clip_min, clip_max, Colors.text_mid);
                                 }
+                                const kx = bb.x + fill_w;
+                                emitEdge(out_instances, inst_count, .{ kx - 1.5, cy - 5.5 }, .{ kx + 1.5, cy + 5.5 }, clip_min, clip_max, if (st.active) Colors.text_hi else Colors.text_mid);
                             },
                             .gizmo => {
                                 const gx = bb.x + bb.width * 0.5;
