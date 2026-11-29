@@ -502,7 +502,7 @@ fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.m
                 const fps_val = if (last_frame_ns > 0) @as(f64, ns_per_second) / @as(f64, @floatFromInt(last_frame_ns)) else 0.0;
                 const live_gpu_ms = if (gpu_timings) |*t| (if (t.summarizeFrames()) |fs| fs.p50_ms else 0.0) else 0.0;
                 const ui_extent: rhi.Extent2D = if (offscreen) |*t|
-                    t.extent
+                    t.targets[0].size
                 else if (window) |win| blk: {
                     const cs = win.clientSize();
                     break :blk .{ .width = cs.width, .height = cs.height };
