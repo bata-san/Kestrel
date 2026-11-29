@@ -329,12 +329,9 @@ pub const DemoOverlay = struct {
         const vp_h = h - vp_y - bottom_h;
         const by = vp_y + vp_h;
 
-        // Real sun elevation & azimuth from `view.sun_direction`
-        const sun = view.sun_direction;
-        const horiz = @sqrt(sun[0] * sun[0] + sun[2] * sun[2]);
-        var elev_deg = std.math.radiansToDegrees(std.math.atan2(sun[1], horiz));
-        var azim_deg = std.math.radiansToDegrees(std.math.atan2(sun[0], sun[2]));
-        if (azim_deg < 0) azim_deg += 360.0;
+        // Real sun elevation & azimuth from `view.sun_elevation` / `view.sun_azimuth`
+        var elev_deg: f32 = view.sun_elevation;
+        var azim_deg: f32 = @mod(view.sun_azimuth, 360.0);
 
         const p0 = top_h + 266;
         if (!snap.mouse_down) {
@@ -366,11 +363,13 @@ pub const DemoOverlay = struct {
                 switch (sid) {
                     0 => {
                         azim_deg = frac * 360.0;
-                        view.sun_direction = sunFromAngles(elev_deg, azim_deg);
+                        view.sun_elevation = elev_deg;
+                        view.sun_azimuth = azim_deg;
                     },
                     1 => {
                         elev_deg = 2.0 + frac * 85.0;
-                        view.sun_direction = sunFromAngles(elev_deg, azim_deg);
+                        view.sun_elevation = elev_deg;
+                        view.sun_azimuth = azim_deg;
                     },
                     2 => view.ev100 = 8.0 + frac * 10.0,
                     3 => view.exposure_compensation = -3.0 + frac * 6.0,
@@ -540,7 +539,7 @@ pub const DemoOverlay = struct {
         ui.text(vp_x + 642, top_h + 10, "3Dasset       Drop Board", 11.5, Palette.text_lo);
 
         ui.text(w - 190, top_h + 10, @tagName(view.debug_view), 11.5, Palette.text_mid);
-        const fov_txt = std.fmt.bufPrint(&fmt_buf, "FOV {d:.0}", .{std.math.radiansToDegrees(view.camera.fov_y)}) catch "FOV 45";
+        const fov_txt = std.fmt.bufPrint(&fmt_buf, "FOV {d:.0}", .{std.math.radiansToDegrees(view.camera.fov)}) catch "FOV 45";
         ui.text(w - 102, top_h + 10, fov_txt, 11.5, Palette.text_mid);
 
         // 3D Viewport Orientation Gizmo
