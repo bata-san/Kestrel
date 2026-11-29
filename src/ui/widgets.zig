@@ -351,7 +351,9 @@ pub const UiContext = struct {
                 .h = inner.h,
             };
             const is_sel = active_idx.* == @as(u8, @intCast(i));
+            const wid = hashId(lbl, id_base + i);
             const hovered = sr.contains(self.input.mouse_x, self.input.mouse_y);
+            if (hovered) self.state.hot_id = wid;
             if (hovered and self.input.mouse_pressed) {
                 active_idx.* = @intCast(i);
                 changed = true;
@@ -375,6 +377,7 @@ pub const UiContext = struct {
             const tw = self.measureText(lbl, 11.5) + 22.0;
             const tr: Rect = .{ .x = x, .y = r.y + 3.0, .w = tw, .h = r.h - 4.0 };
             const is_sel = active_idx.* == @as(u8, @intCast(i));
+            const wid = hashId(lbl, id_base + i);
             const hovered = tr.contains(self.input.mouse_x, self.input.mouse_y);
             if (hovered) self.state.hot_id = wid;
             if (hovered and self.input.mouse_pressed) {

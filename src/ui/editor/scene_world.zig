@@ -11,7 +11,7 @@ const Quat = core.math.Quat;
 
 /// Unity-like composable component bitflags attached to any GameObject entity.
 /// Every GameObject implicitly has a `Transform` (`LocalTransform` + `WorldTransform`).
-pub const ComponentMask = packed struct(u16) {
+pub const ComponentMask = bitpack struct(u16) {
     camera: bool = false,
     light: bool = false,
     volume: bool = false,

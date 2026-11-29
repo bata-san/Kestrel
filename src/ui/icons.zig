@@ -168,19 +168,19 @@ pub const IconCache = struct {
         inline for (@typeInfo(Icon).@"enum".fields, 0..) |field, idx| {
             const ic: Icon = @enumFromInt(field.value);
             const v0: u32 = @intCast(tmp_doc.vector_vertex_count);
-            const i0: u32 = @intCast(tmp_doc.vector_index_count);
+            const idx0: u32 = @intCast(tmp_doc.vector_index_count);
             appendIcon(&tmp_doc, scratch, ic, 0.0, 0.0, 1.0, .{ 1, 1, 1, 1 });
             const v1: u32 = @intCast(tmp_doc.vector_vertex_count);
-            const i1: u32 = @intCast(tmp_doc.vector_index_count);
+            const idx1: u32 = @intCast(tmp_doc.vector_index_count);
             // Make indices local to v0
-            for (tmp_doc.vector_indices[i0..i1]) |*ix| {
+            for (tmp_doc.vector_indices[idx0..idx1]) |*ix| {
                 ix.* -= v0;
             }
             spans[idx] = .{
                 .v_start = v0,
                 .v_count = v1 - v0,
-                .i_start = i0,
-                .i_count = i1 - i0,
+                .i_start = idx0,
+                .i_count = idx1 - idx0,
             };
         }
 
@@ -314,8 +314,8 @@ fn emitFilledPolygon(doc: *model.UiDocument, scratch: *Arena, pts: []const [2]f3
     const epts = scratch.allocSlice(earcut.KestrelEarcutPoint, pts.len) catch return;
     for (pts, 0..) |pt, i| epts[i] = .{ .x = pt[0], .y = pt[1] };
 
-    var ring_offsets = [_]u32{0};
-    var ring_counts = [_]u32{@intCast(pts.len)};
+    const ring_offsets = [_]u32{0};
+    const ring_counts = [_]u32{@intCast(pts.len)};
     var tmp_idx: [1024]u32 = undefined;
     const tri_count = earcut.kestrel_earcut_triangulate(epts.ptr, &ring_offsets, &ring_counts, 1, tmp_idx.ptr, @intCast(tmp_idx.len));
     if (tri_count == 0) return;
