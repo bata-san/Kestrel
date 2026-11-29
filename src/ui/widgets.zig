@@ -8,32 +8,33 @@ pub const Rect = dock.Rect;
 
 /// Apple HIG x shadcn/ui zinc dark surface & semantic tokens.
 pub const Colors = struct {
-    pub const bg_0: [4]f32 = .{ 0.035, 0.035, 0.043, 1.0 }; // #09090B canvas / topbar
-    pub const bg_1: [4]f32 = .{ 0.055, 0.055, 0.067, 1.0 }; // #0E0E11 dock surface
-    pub const bg_2: [4]f32 = .{ 0.078, 0.082, 0.094, 1.0 }; // #141518 elevated header / card
-    pub const bg_3: [4]f32 = .{ 0.114, 0.118, 0.133, 1.0 }; // #1D1E22 input / track / hover
-    pub const bg_4: [4]f32 = .{ 0.153, 0.157, 0.176, 1.0 }; // #27282D active / button hover
-    pub const border: [4]f32 = .{ 0.153, 0.157, 0.176, 1.0 }; // #27272A hairline
-    pub const border_hi: [4]f32 = .{ 0.247, 0.247, 0.275, 1.0 }; // #3F3F46 focus border
+    // Authentic shadcn/ui Zinc Dark Palette
+    pub const bg_0: [4]f32 = .{ 0.035, 0.035, 0.043, 1.0 }; // #09090B zinc-950 (background)
+    pub const bg_1: [4]f32 = .{ 0.055, 0.055, 0.063, 1.0 }; // #0E0E10 card / dock surface
+    pub const bg_2: [4]f32 = .{ 0.094, 0.094, 0.106, 1.0 }; // #18181B zinc-900 (muted / secondary)
+    pub const bg_3: [4]f32 = .{ 0.153, 0.153, 0.165, 1.0 }; // #27272A zinc-800 (accent / track)
+    pub const bg_4: [4]f32 = .{ 0.200, 0.200, 0.216, 1.0 }; // #333337 hover / active surface
+    pub const border: [4]f32 = .{ 0.153, 0.153, 0.165, 1.0 }; // #27272A zinc-800 hairline
+    pub const border_hi: [4]f32 = .{ 0.247, 0.247, 0.275, 1.0 }; // #3F3F46 zinc-700 focus ring
 
-    pub const accent: [4]f32 = .{ 0.231, 0.510, 0.965, 1.0 }; // #3B82F6 Apple / shadcn blue
-    pub const accent_dim: [4]f32 = .{ 0.231, 0.510, 0.965, 0.18 };
-    pub const accent_mid: [4]f32 = .{ 0.231, 0.510, 0.965, 0.30 };
-    pub const white_btn: [4]f32 = .{ 0.960, 0.965, 0.975, 1.0 };
-    pub const dark_fg: [4]f32 = .{ 0.050, 0.050, 0.060, 1.0 };
+    pub const accent: [4]f32 = .{ 0.980, 0.980, 0.980, 1.0 }; // #FAFAFA shadcn primary foreground
+    pub const accent_dim: [4]f32 = .{ 0.153, 0.153, 0.165, 1.0 }; // #27272A subtle zinc selection
+    pub const accent_mid: [4]f32 = .{ 0.247, 0.247, 0.275, 1.0 }; // #3F3F46 active ring
+    pub const white_btn: [4]f32 = .{ 0.980, 0.980, 0.980, 1.0 }; // #FAFAFA primary CTA
+    pub const dark_fg: [4]f32 = .{ 0.035, 0.035, 0.043, 1.0 }; // #09090B primary CTA text
 
-    pub const text_hi: [4]f32 = .{ 0.965, 0.969, 0.976, 1.0 }; // #F6F7F9
-    pub const text_mid: [4]f32 = .{ 0.650, 0.665, 0.700, 1.0 }; // #A6AAB3
-    pub const text_lo: [4]f32 = .{ 0.440, 0.455, 0.495, 1.0 }; // #70747E
+    pub const text_hi: [4]f32 = .{ 0.980, 0.980, 0.980, 1.0 }; // #FAFAFA zinc-50
+    pub const text_mid: [4]f32 = .{ 0.631, 0.631, 0.667, 1.0 }; // #A1A1AA zinc-400
+    pub const text_lo: [4]f32 = .{ 0.443, 0.443, 0.478, 1.0 }; // #71717A zinc-500
 
-    pub const emerald: [4]f32 = .{ 0.145, 0.765, 0.520, 1.0 };
-    pub const emerald_bg: [4]f32 = .{ 0.145, 0.765, 0.520, 0.14 };
-    pub const amber: [4]f32 = .{ 0.945, 0.690, 0.240, 1.0 };
-    pub const amber_bg: [4]f32 = .{ 0.945, 0.690, 0.240, 0.14 };
-    pub const red: [4]f32 = .{ 0.935, 0.325, 0.315, 1.0 };
-    pub const red_bg: [4]f32 = .{ 0.935, 0.325, 0.315, 0.15 };
-    pub const purple: [4]f32 = .{ 0.655, 0.545, 0.980, 1.0 };
-    pub const cyan: [4]f32 = .{ 0.220, 0.745, 0.975, 1.0 };
+    pub const emerald: [4]f32 = .{ 0.063, 0.725, 0.506, 1.0 }; // #10B981 emerald-500
+    pub const emerald_bg: [4]f32 = .{ 0.063, 0.725, 0.506, 0.14 };
+    pub const amber: [4]f32 = .{ 0.961, 0.620, 0.043, 1.0 }; // #F59E0B amber-500
+    pub const amber_bg: [4]f32 = .{ 0.961, 0.620, 0.043, 0.14 };
+    pub const red: [4]f32 = .{ 0.957, 0.247, 0.369, 1.0 }; // #F43F5E rose-500
+    pub const red_bg: [4]f32 = .{ 0.957, 0.247, 0.369, 0.15 };
+    pub const purple: [4]f32 = .{ 0.659, 0.333, 0.969, 1.0 }; // #A855F7 purple-500
+    pub const cyan: [4]f32 = .{ 0.220, 0.741, 0.973, 1.0 }; // #38BDF8 sky-400
     pub const clear: [4]f32 = .{ 0, 0, 0, 0 };
 };
 

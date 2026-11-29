@@ -686,7 +686,7 @@ pub const KestrelEditor = struct {
                 },
             });
 
-            // Top-right 3D Orientation Gizmo
+            // Top-right shadcn 3D Orientation Gizmo + Persp Pill
             ui.open(null, .{
                 .layout = .{
                     .sizing = .{ .width = clay_ui.sizingGrow(0, 0), .height = clay_ui.sizingFit(0, 0) },
@@ -695,9 +695,18 @@ pub const KestrelEditor = struct {
             });
             ui.spacer();
             ui.open(null, .{
-                .layout = .{ .sizing = .{ .width = clay_ui.sizingFixed(56), .height = clay_ui.sizingFixed(56) } },
+                .layout = .{
+                    .childGap = 6,
+                    .childAlignment = .{ .x = @intCast(c.CLAY_ALIGN_X_CENTER), .y = @intCast(c.CLAY_ALIGN_Y_TOP) },
+                    .layoutDirection = @intCast(c.CLAY_TOP_TO_BOTTOM),
+                },
+            });
+            ui.open(null, .{
+                .layout = .{ .sizing = .{ .width = clay_ui.sizingFixed(72), .height = clay_ui.sizingFixed(72) } },
                 .custom = .{ .customData = ui.pushCustom(.{ .gizmo = {} }) },
             });
+            ui.close();
+            ui.badge("Persp", .{ 0.035, 0.035, 0.043, 0.82 }, Colors.text_mid);
             ui.close();
             ui.close();
 
