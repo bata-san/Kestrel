@@ -31,6 +31,16 @@ pub const Icon = enum {
     chevron_up,
     plus,
     close,
+    box,
+    globe,
+    file,
+    terminal,
+    refresh,
+    trash,
+    sparkles,
+    film,
+    copy,
+    layout,
 };
 
 pub fn svgSource(icon: Icon) []const u8 {
@@ -60,28 +70,28 @@ pub fn svgSource(icon: Icon) []const u8 {
         \\<svg viewBox="0 0 24 24" width="24" height="24"><rect x="6" y="4" width="4" height="16" fill="#fff"/><rect x="14" y="4" width="4" height="16" fill="#fff"/></svg>
         ,
         .pointer =>
-        \\<svg viewBox="0 0 24 24" width="24" height="24"><polygon points="5,3 19,12 12,13 15,20 12,21 9,14 5,18" fill="#fff"/></svg>
+        \\<svg viewBox="0 0 24 24" width="24" height="24"><polygon points="5,3 19,12 12,13 9,20" fill="#fff"/></svg>
         ,
         .move =>
         \\<svg viewBox="0 0 24 24" width="24" height="24"><line x1="12" y1="3" x2="12" y2="21" stroke="#fff" stroke-width="1.8"/><line x1="3" y1="12" x2="21" y2="12" stroke="#fff" stroke-width="1.8"/><polyline points="9,6 12,3 15,6" fill="none" stroke="#fff" stroke-width="1.8"/><polyline points="9,18 12,21 15,18" fill="none" stroke="#fff" stroke-width="1.8"/><polyline points="6,9 3,12 6,15" fill="none" stroke="#fff" stroke-width="1.8"/><polyline points="18,9 21,12 18,15" fill="none" stroke="#fff" stroke-width="1.8"/></svg>
         ,
         .rotate =>
-        \\<svg viewBox="0 0 24 24" width="24" height="24"><circle cx="12" cy="12" r="7" fill="none" stroke="#fff" stroke-width="1.8"/><polyline points="16,4 19,8 14,9" fill="none" stroke="#fff" stroke-width="1.8"/></svg>
+        \\<svg viewBox="0 0 24 24" width="24" height="24"><circle cx="12" cy="12" r="7" fill="none" stroke="#fff" stroke-width="1.8"/><polygon points="18,4 21,10 15,10" fill="#fff"/></svg>
         ,
         .scale =>
         \\<svg viewBox="0 0 24 24" width="24" height="24"><rect x="4" y="10" width="10" height="10" fill="none" stroke="#fff" stroke-width="1.8"/><polyline points="14,4 20,4 20,10" fill="none" stroke="#fff" stroke-width="1.8"/><line x1="12" y1="12" x2="20" y2="4" stroke="#fff" stroke-width="1.8"/></svg>
         ,
         .grid =>
-        \\<svg viewBox="0 0 24 24" width="24" height="24"><rect x="3" y="3" width="18" height="18" fill="none" stroke="#fff" stroke-width="1.7"/><line x1="9" y1="3" x2="9" y2="21" stroke="#fff" stroke-width="1.5"/><line x1="15" y1="3" x2="15" y2="21" stroke="#fff" stroke-width="1.5"/><line x1="3" y1="9" x2="21" y2="9" stroke="#fff" stroke-width="1.5"/><line x1="3" y1="15" x2="21" y2="15" stroke="#fff" stroke-width="1.5"/></svg>
+        \\<svg viewBox="0 0 24 24" width="24" height="24"><rect x="3" y="3" width="7" height="7" fill="none" stroke="#fff" stroke-width="1.8"/><rect x="14" y="3" width="7" height="7" fill="none" stroke="#fff" stroke-width="1.8"/><rect x="3" y="14" width="7" height="7" fill="none" stroke="#fff" stroke-width="1.8"/><rect x="14" y="14" width="7" height="7" fill="none" stroke="#fff" stroke-width="1.8"/></svg>
         ,
         .eye =>
-        \\<svg viewBox="0 0 24 24" width="24" height="24"><path d="M2 12 C5 6 19 6 22 12 C19 18 5 18 2 12 Z" fill="none" stroke="#fff" stroke-width="1.8"/><circle cx="12" cy="12" r="3" fill="#fff"/></svg>
+        \\<svg viewBox="0 0 24 24" width="24" height="24"><polygon points="2,12 7,6 17,6 22,12 17,18 7,18" fill="none" stroke="#fff" stroke-width="1.8"/><circle cx="12" cy="12" r="3" fill="#fff"/></svg>
         ,
         .camera =>
-        \\<svg viewBox="0 0 24 24" width="24" height="24"><rect x="3" y="7" width="18" height="12" fill="none" stroke="#fff" stroke-width="1.8"/><circle cx="12" cy="13" r="3.2" fill="none" stroke="#fff" stroke-width="1.8"/><line x1="8" y1="7" x2="10" y2="4" stroke="#fff" stroke-width="1.8"/><line x1="14" y1="4" x2="16" y2="7" stroke="#fff" stroke-width="1.8"/><line x1="10" y1="4" x2="14" y2="4" stroke="#fff" stroke-width="1.8"/></svg>
+        \\<svg viewBox="0 0 24 24" width="24" height="24"><rect x="3" y="7" width="13" height="10" fill="none" stroke="#fff" stroke-width="1.8"/><polygon points="16,10 21,7 21,17 16,14" fill="#fff"/></svg>
         ,
         .search =>
-        \\<svg viewBox="0 0 24 24" width="24" height="24"><circle cx="10.5" cy="10.5" r="6" fill="none" stroke="#fff" stroke-width="1.9"/><line x1="15" y1="15" x2="20.5" y2="20.5" stroke="#fff" stroke-width="2.0"/></svg>
+        \\<svg viewBox="0 0 24 24" width="24" height="24"><circle cx="11" cy="11" r="6" fill="none" stroke="#fff" stroke-width="1.8"/><line x1="16" y1="16" x2="21" y2="21" stroke="#fff" stroke-width="2.0"/></svg>
         ,
         .chevron_down =>
         \\<svg viewBox="0 0 24 24" width="24" height="24"><polyline points="6,9 12,15 18,9" fill="none" stroke="#fff" stroke-width="2.0"/></svg>
@@ -101,75 +111,200 @@ pub fn svgSource(icon: Icon) []const u8 {
         .close =>
         \\<svg viewBox="0 0 24 24" width="24" height="24"><line x1="6" y1="6" x2="18" y2="18" stroke="#fff" stroke-width="2.0"/><line x1="18" y1="6" x2="6" y2="18" stroke="#fff" stroke-width="2.0"/></svg>
         ,
+        .box =>
+        \\<svg viewBox="0 0 24 24" width="24" height="24"><polygon points="12,2 21,7 21,17 12,22 3,17 3,7" fill="none" stroke="#fff" stroke-width="1.8"/><polyline points="3,7 12,12 21,7" fill="none" stroke="#fff" stroke-width="1.8"/><line x1="12" y1="12" x2="12" y2="22" stroke="#fff" stroke-width="1.8"/></svg>
+        ,
+        .globe =>
+        \\<svg viewBox="0 0 24 24" width="24" height="24"><circle cx="12" cy="12" r="9" fill="none" stroke="#fff" stroke-width="1.8"/><line x1="3" y1="12" x2="21" y2="12" stroke="#fff" stroke-width="1.6"/><ellipse cx="12" cy="12" rx="4" ry="9" fill="none" stroke="#fff" stroke-width="1.6"/></svg>
+        ,
+        .file =>
+        \\<svg viewBox="0 0 24 24" width="24" height="24"><polygon points="6,3 14,3 19,8 19,21 6,21" fill="none" stroke="#fff" stroke-width="1.8"/><polyline points="14,3 14,8 19,8" fill="none" stroke="#fff" stroke-width="1.8"/></svg>
+        ,
+        .terminal =>
+        \\<svg viewBox="0 0 24 24" width="24" height="24"><polyline points="4,17 10,11 4,5" fill="none" stroke="#fff" stroke-width="2.0"/><line x1="12" y1="19" x2="20" y2="19" stroke="#fff" stroke-width="2.0"/></svg>
+        ,
+        .refresh =>
+        \\<svg viewBox="0 0 24 24" width="24" height="24"><circle cx="12" cy="12" r="7" fill="none" stroke="#fff" stroke-width="1.8"/><polygon points="18,4 21,10 15,10" fill="#fff"/><polygon points="6,20 3,14 9,14" fill="#fff"/></svg>
+        ,
+        .trash =>
+        \\<svg viewBox="0 0 24 24" width="24" height="24"><line x1="4" y1="6" x2="20" y2="6" stroke="#fff" stroke-width="1.8"/><rect x="7" y="6" width="10" height="14" fill="none" stroke="#fff" stroke-width="1.8"/><line x1="9" y1="3" x2="15" y2="3" stroke="#fff" stroke-width="1.8"/></svg>
+        ,
+        .sparkles =>
+        \\<svg viewBox="0 0 24 24" width="24" height="24"><polygon points="12,2 14,9 21,12 14,15 12,22 10,15 3,12 10,9" fill="#fff"/></svg>
+        ,
+        .film =>
+        \\<svg viewBox="0 0 24 24" width="24" height="24"><rect x="3" y="4" width="18" height="16" fill="none" stroke="#fff" stroke-width="1.8"/><line x1="7" y1="4" x2="7" y2="20" stroke="#fff" stroke-width="1.6"/><line x1="17" y1="4" x2="17" y2="20" stroke="#fff" stroke-width="1.6"/><line x1="3" y1="12" x2="21" y2="12" stroke="#fff" stroke-width="1.6"/></svg>
+        ,
+        .copy =>
+        \\<svg viewBox="0 0 24 24" width="24" height="24"><rect x="9" y="9" width="11" height="11" fill="none" stroke="#fff" stroke-width="1.8"/><polyline points="5,15 4,15 4,4 15,4 15,5" fill="none" stroke="#fff" stroke-width="1.8"/></svg>
+        ,
+        .layout =>
+        \\<svg viewBox="0 0 24 24" width="24" height="24"><rect x="3" y="3" width="18" height="18" fill="none" stroke="#fff" stroke-width="1.8"/><line x1="3" y1="9" x2="21" y2="9" stroke="#fff" stroke-width="1.8"/><line x1="9" y1="9" x2="9" y2="21" stroke="#fff" stroke-width="1.8"/></svg>
+        ,
     };
 }
 
-/// Parses an SVG icon with NanoSVG and emits both earcut-triangulated fills and
-/// crisp stroke ribbon quads directly into the vector vertex/index buffers.
+/// Pre-tessellated normalized [0..1] triangle mesh cache for all `Icon` entries.
+/// Parsed ONCE via NanoSVG + earcut at startup; stamped dynamically every frame
+/// at any `(x, y, size, color)` with ZERO allocations and ZERO C calls per frame.
+pub const IconCache = struct {
+    pub const count = @typeInfo(Icon).@"enum".fields.len;
+
+    pub const Span = struct {
+        v_start: u32 = 0,
+        v_count: u32 = 0,
+        i_start: u32 = 0,
+        i_count: u32 = 0,
+    };
+
+    spans: [count]Span = @splat(.{}),
+    verts: [][2]f32,
+    indices: []u32,
+
+    pub fn init(persistent: *Arena, scratch: *Arena) !IconCache {
+        var tmp_doc = try model.UiDocument.init(scratch, .{ .nodes = 8, .paths = 16, .cubic_segs = 16, .vector_vertices = 16384, .vector_indices = 49152 });
+        var spans: [count]Span = @splat(.{});
+
+        inline for (@typeInfo(Icon).@"enum".fields, 0..) |field, idx| {
+            const ic: Icon = @enumFromInt(field.value);
+            const v0: u32 = @intCast(tmp_doc.vector_vertex_count);
+            const i0: u32 = @intCast(tmp_doc.vector_index_count);
+            appendIcon(&tmp_doc, scratch, ic, 0.0, 0.0, 1.0, .{ 1, 1, 1, 1 });
+            const v1: u32 = @intCast(tmp_doc.vector_vertex_count);
+            const i1: u32 = @intCast(tmp_doc.vector_index_count);
+            // Make indices local to v0
+            for (tmp_doc.vector_indices[i0..i1]) |*ix| {
+                ix.* -= v0;
+            }
+            spans[idx] = .{
+                .v_start = v0,
+                .v_count = v1 - v0,
+                .i_start = i0,
+                .i_count = i1 - i0,
+            };
+        }
+
+        const total_v = tmp_doc.vector_vertex_count;
+        const total_i = tmp_doc.vector_index_count;
+        const verts = try persistent.allocSlice([2]f32, @max(total_v, 1));
+        const indices = try persistent.allocSlice(u32, @max(total_i, 1));
+        for (0..total_v) |vi| verts[vi] = tmp_doc.vector_vertices[vi].pos;
+        @memcpy(indices[0..total_i], tmp_doc.vector_indices[0..total_i]);
+
+        return .{
+            .spans = spans,
+            .verts = verts[0..total_v],
+            .indices = indices[0..total_i],
+        };
+    }
+
+    pub fn stamp(
+        self: *const IconCache,
+        ic: Icon,
+        x: f32,
+        y: f32,
+        size: f32,
+        color: [4]f32,
+        out_verts: []model.VectorVertex,
+        v_count: *usize,
+        out_indices: []u32,
+        i_count: *usize,
+    ) void {
+        const sp = self.spans[@intFromEnum(ic)];
+        if (sp.i_count == 0) return;
+        if (v_count.* + sp.v_count > out_verts.len or i_count.* + sp.i_count > out_indices.len) return;
+
+        const base: u32 = @intCast(v_count.*);
+        for (0..sp.v_count) |k| {
+            const p = self.verts[sp.v_start + k];
+            out_verts[v_count.* + k] = .{
+                .pos = .{ x + p[0] * size, y + p[1] * size },
+                .color = color,
+            };
+        }
+        for (0..sp.i_count) |k| {
+            out_indices[i_count.* + k] = base + self.indices[sp.i_start + k];
+        }
+        v_count.* += sp.v_count;
+        i_count.* += sp.i_count;
+    }
+};
+
+/// Parses a 24x24 Lucide SVG icon via NanoSVG, triangulates filled shapes with earcut,
+/// and expands stroked polylines into crisp GPU triangles at `(x, y)` scaled to `size`.
 pub fn appendIcon(
     doc: *model.UiDocument,
     scratch: *Arena,
     icon: Icon,
     x: f32,
     y: f32,
-    size_px: f32,
+    size: f32,
     color: [4]f32,
 ) void {
-    const mark = scratch.mark();
-    defer scratch.resetTo(mark);
+    const src = svgSource(icon);
+    const copy = scratch.allocSlice(u8, src.len + 1) catch return;
+    @memcpy(copy[0..src.len], src);
+    copy[src.len] = 0;
 
-    const svg = svgSource(icon);
-    const copy = scratch.allocSlice(u8, svg.len + 1) catch return;
-    @memcpy(copy[0..svg.len], svg);
-    copy[svg.len] = 0;
+    const img = nsvg.nsvgParse(copy.ptr, "px", 96.0);
+    if (img == null) return;
+    defer nsvg.nsvgDelete(img);
 
-    const image = nsvg.nsvgParse(copy.ptr, "px", 96.0) orelse return;
-    defer nsvg.nsvgDelete(image);
+    const scale = size / 24.0;
+    const stroke_half_default = @max(1.8 * scale * 0.5, 0.025 * size);
 
-    const scale = size_px / @max(image.*.width, 1.0);
-    var shape = image.*.shapes;
+    var shape = img.*.shapes;
     while (shape != null) : (shape = shape.*.next) {
-        const s = shape.*;
-        const has_fill = s.fill.type == nsvg.NSVG_PAINT_COLOR;
-        const has_stroke = s.stroke.type == nsvg.NSVG_PAINT_COLOR and s.strokeWidth > 0.0;
-        const half_w = @max(s.strokeWidth * scale * 0.5, 0.72);
+        const sh = shape.*;
+        const has_fill = sh.fill.type != nsvg.NSVG_PAINT_NONE;
+        const has_stroke = sh.stroke.type != nsvg.NSVG_PAINT_NONE;
+        const half_w = if (sh.strokeWidth > 0.0)
+            @max(sh.strokeWidth * scale * 0.5, 0.025 * size)
+        else
+            stroke_half_default;
 
-        var path_ptr = s.paths;
-        while (path_ptr != null) : (path_ptr = path_ptr.*.next) {
-            const p = path_ptr.*;
+        var path = sh.paths;
+        while (path != null) : (path = path.*.next) {
+            const p = path.*;
             if (p.npts < 4) continue;
             const seg_count: usize = @intCast(@divTrunc(p.npts - 1, 3));
             if (seg_count == 0) continue;
 
-            const steps: usize = 6;
-            const max_pts = seg_count * steps + 2;
-            const pts = scratch.allocSlice([2]f32, max_pts) catch continue;
+            var pts_buf: [256][2]f32 = undefined;
             var npts: usize = 0;
-
+            const steps: usize = 6;
             for (0..seg_count) |si| {
-                const b = si * 6;
+                const base = si * 3 * 2;
                 const seg: model.CubicSeg = .{
-                    .p0 = .{ x + p.pts[b + 0] * scale, y + p.pts[b + 1] * scale },
-                    .c1 = .{ x + p.pts[b + 2] * scale, y + p.pts[b + 3] * scale },
-                    .c2 = .{ x + p.pts[b + 4] * scale, y + p.pts[b + 5] * scale },
-                    .p3 = .{ x + p.pts[b + 6] * scale, y + p.pts[b + 7] * scale },
+                    .p0 = .{ x + p.pts[base + 0] * scale, y + p.pts[base + 1] * scale },
+                    .c1 = .{ x + p.pts[base + 2] * scale, y + p.pts[base + 3] * scale },
+                    .c2 = .{ x + p.pts[base + 4] * scale, y + p.pts[base + 5] * scale },
+                    .p3 = .{ x + p.pts[base + 6] * scale, y + p.pts[base + 7] * scale },
                 };
-                for (0..steps) |st| {
-                    const t = @as(f32, @floatFromInt(st)) / @as(f32, @floatFromInt(steps));
-                    pts[npts] = evalCubic(seg, t);
+                if (si == 0 and npts < pts_buf.len) {
+                    pts_buf[npts] = seg.p0;
                     npts += 1;
                 }
-                if (si + 1 == seg_count and p.closed == 0) {
-                    pts[npts] = seg.p3;
-                    npts += 1;
+                for (1..steps + 1) |st| {
+                    if (npts >= pts_buf.len) break;
+                    const t = @as(f32, @floatFromInt(st)) / @as(f32, @floatFromInt(steps));
+                    const pt = evalCubic(seg, t);
+                    const prev = pts_buf[npts - 1];
+                    const dx = pt[0] - prev[0];
+                    const dy = pt[1] - prev[1];
+                    if (dx * dx + dy * dy > 1e-6) {
+                        pts_buf[npts] = pt;
+                        npts += 1;
+                    }
                 }
             }
+            if (npts < 2) continue;
 
             if (has_fill and npts >= 3) {
-                emitFilledPolygon(doc, scratch, pts[0..npts], color);
+                emitFilledPolygon(doc, scratch, pts_buf[0..npts], color);
             }
-            if (has_stroke and npts >= 2) {
-                emitStrokePolyline(doc, pts[0..npts], p.closed != 0, half_w, color);
+            if (has_stroke) {
+                emitStrokePolyline(doc, pts_buf[0..npts], p.closed != 0, half_w, color);
             }
         }
     }
@@ -179,9 +314,9 @@ fn emitFilledPolygon(doc: *model.UiDocument, scratch: *Arena, pts: []const [2]f3
     const epts = scratch.allocSlice(earcut.KestrelEarcutPoint, pts.len) catch return;
     for (pts, 0..) |pt, i| epts[i] = .{ .x = pt[0], .y = pt[1] };
 
-    const ring_offsets = [_]u32{0};
-    const ring_counts = [_]u32{@intCast(pts.len)};
-    const tmp_idx = scratch.allocSlice(u32, pts.len * 3) catch return;
+    var ring_offsets = [_]u32{0};
+    var ring_counts = [_]u32{@intCast(pts.len)};
+    var tmp_idx: [1024]u32 = undefined;
     const tri_count = earcut.kestrel_earcut_triangulate(epts.ptr, &ring_offsets, &ring_counts, 1, tmp_idx.ptr, @intCast(tmp_idx.len));
     if (tri_count == 0) return;
     if (doc.vector_vertex_count + pts.len > doc.vector_vertices.len or
@@ -206,7 +341,7 @@ fn emitStrokePolyline(doc: *model.UiDocument, pts: []const [2]f32, closed: bool,
         const dx = b[0] - a[0];
         const dy = b[1] - a[1];
         const len = @sqrt(dx * dx + dy * dy);
-        if (len < 1e-4) continue;
+        if (len < 1e-5) continue;
         const nx = -dy / len * half_w;
         const ny = dx / len * half_w;
 

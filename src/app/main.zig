@@ -362,11 +362,11 @@ fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.m
     defer pass.retire() catch {};
     var ui_scratch = try core.memory.Arena.init(16 * 1024 * 1024);
     defer ui_scratch.deinit() catch {};
-    var ui_overlay: ?ui.demo_overlay.DemoOverlay = if (opts.ui_demo)
-        try ui.demo_overlay.DemoOverlay.init(persistent, &ui_scratch, pipelines, opts.extent)
+    var ui_overlay: ?ui.editor.KestrelEditor = if (opts.ui_demo)
+        try ui.editor.KestrelEditor.init(persistent, &ui_scratch, pipelines, scene_label)
     else
         null;
-    defer if (ui_overlay) |overlay| overlay.retire();
+    defer if (ui_overlay) |*overlay| overlay.retire();
 
     var script_host = try engine.script.ScriptHost.init(persistent, 16 * 1024);
     defer script_host.shutdown();
@@ -470,14 +470,21 @@ fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.m
             {
                 const sim_zone = profiler.zone("Simulation");
                 defer sim_zone.end();
+                const run_sim = if (ui_overlay) |*ov| blk: {
+                    if (ov.step_requested) {
+                        ov.step_requested = false;
+                        break :blk true;
+                    }
+                    break :blk ov.playing;
+                } else true;
                 for (0..step.count) |_| {
                     simulate(sim_step_seconds);
-                    if (ui_overlay == null or ui_overlay.?.playing) {
+                    if (run_sim) {
                         script_host.fixedUpdate(@floatCast(sim_step_seconds));
                         script_ticks += 1;
                     }
                 }
-                if (ui_overlay == null or ui_overlay.?.playing) {
+                if (run_sim) {
                     script_host.update(@as(f32, @floatCast(@as(f64, @floatFromInt(elapsed_ns)) / ns_per_second)));
                 }
             }
@@ -505,6 +512,8 @@ fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.m
                     const cs = win.clientSize();
                     break :blk .{ .width = cs.width, .height = cs.height };
                 } else opts.extent;
+                const cursor = if (window) |win| win.cursorClientPos() else platform.window.Window.CursorPos{ .x = -1, .y = -1 };
+                const in_state = if (window) |win| win.inputState() else platform.input.InputState{};
                 overlay.update(
                     ui_extent,
                     &view,
@@ -524,8 +533,22 @@ fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.m
                         .script_dll_loaded = script_host.dll != null,
                         .dropped_files = dropped_files,
                         .frame_index = drawn,
+                        .mouse_x = cursor.x,
+                        .mouse_y = cursor.y,
+                        .mouse_down = in_state.mouse_buttons[0].down != 0,
+                        .mouse_pressed = in_state.mouse_buttons[0].pressed != 0,
+                        .mouse_released = in_state.mouse_buttons[0].released != 0,
+                        .wheel_y = @floatFromInt(in_state.wheel_vertical),
                     },
                 );
+                if (overlay.reload_dll_requested) {
+                    overlay.reload_dll_requested = false;
+                    if (script_host.dll != null) {
+                        script_host.reloadDll() catch |err| {
+                            overlay.console.pushFmt(.err, "DLL reload failed: {s}", .{@errorName(err)});
+                        };
+                    }
+                }
             }
             if (opts.scene.isPbr()) {
                 view.delta_seconds = if (opts.headless) 1.0 / 60.0 else @min(@as(f32, @floatFromInt(elapsed_ns)) / ns_per_second, 0.25);

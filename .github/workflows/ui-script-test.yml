@@ -1,6 +1,8 @@
 name: Kestrel UI & Script DLL Test
 
 on:
+  push:
+    branches: [feat/godot-component-editor]
   workflow_dispatch:
 
 permissions:

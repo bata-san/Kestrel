@@ -46,6 +46,8 @@ extern "user32" fn AdjustWindowRectExForDpi(rect: *Rect, style: u32, has_menu: i
 extern "user32" fn SetWindowPos(window: Hwnd, after: ?Hwnd, x: i32, y: i32, width: i32, height: i32, flags: u32) callconv(.winapi) i32;
 extern "user32" fn IsIconic(window: Hwnd) callconv(.winapi) i32;
 extern "user32" fn GetClientRect(window: Hwnd, rect: *Rect) callconv(.winapi) i32;
+extern "user32" fn GetCursorPos(point: *Point) callconv(.winapi) i32;
+extern "user32" fn ScreenToClient(window: Hwnd, point: *Point) callconv(.winapi) i32;
 extern "user32" fn GetWindowLongPtrW(window: Hwnd, index: i32) callconv(.winapi) isize;
 extern "user32" fn SetWindowLongPtrW(window: Hwnd, index: i32, value: isize) callconv(.winapi) isize;
 extern "user32" fn PeekMessageW(message: *Message, window: ?Hwnd, first: u32, last: u32, remove: u32) callconv(.winapi) i32;
@@ -160,6 +162,16 @@ pub const Window = struct {
     pub fn inputState(self: Window) input.InputState {
         const state = windowState(self.hwnd) orelse return .{};
         return state.input;
+    }
+
+    pub const CursorPos = struct { x: f32, y: f32 };
+
+    pub fn cursorClientPos(self: Window) CursorPos {
+        var pt: Point = .{ .x = 0, .y = 0 };
+        if (GetCursorPos(&pt) != 0) {
+            _ = ScreenToClient(self.hwnd, &pt);
+        }
+        return .{ .x = @floatFromInt(pt.x), .y = @floatFromInt(pt.y) };
     }
 
     pub fn clientSize(self: Window) ClientSize {

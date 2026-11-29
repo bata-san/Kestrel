@@ -7,9 +7,19 @@ pub const UploadBindings = struct {
     instances: rg.Ref(.transfer_dst),
 };
 
+pub const UploadWithVectorsBindings = struct {
+    instances: rg.Ref(.transfer_dst),
+    vector_vertices: rg.Ref(.transfer_dst),
+    vector_indices: rg.Ref(.transfer_dst),
+};
+
 pub const UploadArgs = struct {
     bytes_ptr: [*]const u8,
     bytes_len: usize,
+    vector_verts_ptr: [*]const u8 = undefined,
+    vector_verts_len: usize = 0,
+    vector_idx_ptr: [*]const u8 = undefined,
+    vector_idx_len: usize = 0,
 };
 
 pub const BlurBindings = struct {
@@ -45,11 +55,14 @@ pub const UiPassArgs = struct {
     instance_bytes: []const u8 = &.{},
     instance_count: u32,
     sampler_index: u32,
+    vector_vertex_bytes: []const u8 = &.{},
+    vector_index_bytes: []const u8 = &.{},
     vector_index_count: u32 = 0,
 };
 
 /// 3-pass zero-allocation live Studio UI RenderGraph pipeline:
-///   1) `UI upload`: streams live per-frame SDF/glyph instances via `rhi.updateBuffer` (64 KB chunks)
+///   1) `UI upload`: streams live per-frame SDF/glyph instances + dynamic SVG vector meshes
+///      via `rhi.updateBuffer` (64 KB chunks)
 ///   2) `UI backdrop blur`: downsamples & blurs tone-mapped scene into half-res frosted backdrop
 ///   3) `UI composite`: renders Studio chrome + TrueType text + NanoSVG/earcut vectors over `output`
 pub fn addUiPassWithBlur(
@@ -62,13 +75,29 @@ pub fn addUiPassWithBlur(
 ) !void {
     if (args.instance_count == 0 and args.vector_index_count == 0) return;
 
-    if (args.instance_bytes.len > 0) {
-        try builder.addPass("UI upload", UploadBindings{
-            .instances = instance_buffer.bind(.transfer_dst),
-        }, UploadArgs{
-            .bytes_ptr = args.instance_bytes.ptr,
-            .bytes_len = args.instance_bytes.len,
-        }, recordUpload);
+    const upload_vectors = args.vector_vertex_bytes.len > 0 and args.vector_index_bytes.len > 0 and vector_vertices != null and vector_indices != null;
+    if (args.instance_bytes.len > 0 or upload_vectors) {
+        if (upload_vectors) {
+            try builder.addPass("UI upload", UploadWithVectorsBindings{
+                .instances = instance_buffer.bind(.transfer_dst),
+                .vector_vertices = vector_vertices.?.bind(.transfer_dst),
+                .vector_indices = vector_indices.?.bind(.transfer_dst),
+            }, UploadArgs{
+                .bytes_ptr = args.instance_bytes.ptr,
+                .bytes_len = args.instance_bytes.len,
+                .vector_verts_ptr = args.vector_vertex_bytes.ptr,
+                .vector_verts_len = args.vector_vertex_bytes.len,
+                .vector_idx_ptr = args.vector_index_bytes.ptr,
+                .vector_idx_len = args.vector_index_bytes.len,
+            }, recordUploadWithVectors);
+        } else if (args.instance_bytes.len > 0) {
+            try builder.addPass("UI upload", UploadBindings{
+                .instances = instance_buffer.bind(.transfer_dst),
+            }, UploadArgs{
+                .bytes_ptr = args.instance_bytes.ptr,
+                .bytes_len = args.instance_bytes.len,
+            }, recordUpload);
+        }
     }
 
     const half_w = @max(args.viewport.width / 2, 1);
@@ -107,14 +136,30 @@ pub fn addUiPassWithBlur(
     }
 }
 
-fn recordUpload(ctx: rg.Context(UploadBindings), args: UploadArgs) anyerror!void {
-    const dst = ctx.buffer(.instances, 0);
-    const bytes = args.bytes_ptr[0..args.bytes_len];
+fn uploadChunks(cmd: rhi.CommandBuffer, dst: rhi.Buffer, bytes: []const u8) !void {
     var off: usize = 0;
     while (off < bytes.len) {
         const chunk = @min(bytes.len - off, 65536);
-        try rhi.updateBuffer(ctx.cmd, dst, @intCast(off), bytes[off .. off + chunk]);
+        try rhi.updateBuffer(cmd, dst, @intCast(off), bytes[off .. off + chunk]);
         off += chunk;
+    }
+}
+
+fn recordUpload(ctx: rg.Context(UploadBindings), args: UploadArgs) anyerror!void {
+    if (args.bytes_len > 0) {
+        try uploadChunks(ctx.cmd, ctx.buffer(.instances, 0), args.bytes_ptr[0..args.bytes_len]);
+    }
+}
+
+fn recordUploadWithVectors(ctx: rg.Context(UploadWithVectorsBindings), args: UploadArgs) anyerror!void {
+    if (args.bytes_len > 0) {
+        try uploadChunks(ctx.cmd, ctx.buffer(.instances, 0), args.bytes_ptr[0..args.bytes_len]);
+    }
+    if (args.vector_verts_len > 0) {
+        try uploadChunks(ctx.cmd, ctx.buffer(.vector_vertices, 0), args.vector_verts_ptr[0..args.vector_verts_len]);
+    }
+    if (args.vector_idx_len > 0) {
+        try uploadChunks(ctx.cmd, ctx.buffer(.vector_indices, 0), args.vector_idx_ptr[0..args.vector_idx_len]);
     }
 }
 
@@ -197,7 +242,9 @@ fn recordUiCommon(
             .pad = .{ 0, 0 },
         };
         try rhi.bindGraphicsPipeline(cmd, args.vector_pipeline);
-        try rhi.pushConstants(cmd, args.vector_pipeline, std.mem.asBytes(&vpush));
+        try rhi.pushConstants(ctx_cmd_fix: {
+            break :ctx_cmd_fix cmd;
+        }, args.vector_pipeline, std.mem.asBytes(&vpush));
         try rhi.bindIndices32(cmd, vector_ib);
         try rhi.drawIndexedRange(cmd, 0, args.vector_index_count, 0);
     }
