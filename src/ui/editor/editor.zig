@@ -211,7 +211,7 @@ pub const KestrelEditor = struct {
     pub fn update(
         self: *KestrelEditor,
         extent: rhi.Extent2D,
-        view: *renderer.View,
+        view: *renderer.render_scene.View,
         graph: ?*renderer.FrameGraph,
         snap: LiveSnapshot,
     ) void {
@@ -445,7 +445,7 @@ pub const KestrelEditor = struct {
         ui: *widgets.UiContext,
         bar: Rect,
         vp: Rect,
-        view: *renderer.View,
+        view: *renderer.render_scene.View,
         snap: LiveSnapshot,
     ) void {
         // Viewport Tab Bar (`Scene` | `Game` | `2D UI Board`)
@@ -459,7 +459,7 @@ pub const KestrelEditor = struct {
 
         const dbg_r: Rect = .{ .x = fov_r.x - 94.0, .y = bar.y + 4.0, .w = 88.0, .h = 26.0 };
         if (ui.button(widgets.hashId("vp_dbg", 0), dbg_r, @tagName(view.debug_view), .eye, .secondary)) {
-            const all_views = std.enums.values(renderer.DebugView);
+            const all_views = std.enums.values(renderer.render_scene.DebugView);
             const next_val = (@intFromEnum(view.debug_view) + 1) % all_views.len;
             view.debug_view = @enumFromInt(next_val);
         }
@@ -525,7 +525,7 @@ pub const KestrelEditor = struct {
         self: *KestrelEditor,
         ui: *widgets.UiContext,
         r: Rect,
-        view: *renderer.View,
+        view: *renderer.render_scene.View,
         graph: ?*renderer.FrameGraph,
         snap: LiveSnapshot,
     ) void {
@@ -697,7 +697,7 @@ pub const KestrelEditor = struct {
         self: *KestrelEditor,
         ui: *widgets.UiContext,
         r: Rect,
-        view: *renderer.View,
+        view: *renderer.render_scene.View,
         graph: ?*renderer.FrameGraph,
         snap: LiveSnapshot,
     ) void {
@@ -728,7 +728,7 @@ pub const KestrelEditor = struct {
         self: *KestrelEditor,
         ui: *widgets.UiContext,
         r: Rect,
-        view: *renderer.View,
+        view: *renderer.render_scene.View,
         graph: ?*renderer.FrameGraph,
         snap: LiveSnapshot,
     ) void {
@@ -917,7 +917,7 @@ pub const KestrelEditor = struct {
         self: *KestrelEditor,
         ui: *widgets.UiContext,
         body: Rect,
-        view: *renderer.View,
+        view: *renderer.render_scene.View,
         graph: ?*renderer.FrameGraph,
         snap: LiveSnapshot,
     ) void {
