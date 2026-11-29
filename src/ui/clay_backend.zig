@@ -537,7 +537,7 @@ pub const ClayContext = struct {
             },
         });
         if (value.*) {
-            self.dot(6, Colors.text_hi);
+            self.icon(.check, 10, Colors.text_hi);
         }
         self.close();
         self.close();
