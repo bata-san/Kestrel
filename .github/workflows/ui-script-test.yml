@@ -1,8 +1,6 @@
 name: Kestrel UI & Script DLL Test
 
 on:
-  push:
-    branches: [feat/ui-canvas-editor]
   workflow_dispatch:
 
 permissions:
