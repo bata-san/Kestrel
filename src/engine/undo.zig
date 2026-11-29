@@ -85,8 +85,8 @@ test "UndoStack push, undo, redo, and branch truncation" {
     try std.testing.expect(stack.canUndo());
     try std.testing.expect(!stack.canRedo());
 
-    const u1 = stack.popUndo().?;
-    try std.testing.expectEqual(true, u1.set_active.after);
+    const undone = stack.popUndo().?;
+    try std.testing.expectEqual(true, undone.set_active.after);
     try std.testing.expect(stack.canRedo());
 
     // Pushing a new edit truncates redo branch

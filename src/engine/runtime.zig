@@ -334,7 +334,7 @@ pub const EngineRuntime = struct {
         self.fixed_ticks += 1;
 
         if (self.physics_world) |*pw| {
-            pw.step(dt) catch {};
+            pw.step() catch {};
 
             var rows: [256]VisibleRow = undefined;
             const n = self.collectVisibleRows(&rows);
@@ -570,6 +570,101 @@ pub const EngineRuntime = struct {
     pub fn saveScene(self: *EngineRuntime) !usize {
         const snap = serializer.SceneSnapshot.capture(&self.scene, self.root, self.selected);
         return snap.saveToFile(self.scenePath());
+    }
+
+    pub fn loadScene(self: *EngineRuntime) !usize {
+        if (self.mode != .edit) try self.exitPlayMode();
+        const snap = try serializer.SceneSnapshot.loadFromFile(self.scenePath());
+        const res = try snap.restoreInto(&self.scene, self.root);
+        self.root = res.root;
+        self.selected = res.selected;
+        self.undo.clear();
+        return snap.count;
+    }
+
+    /// Casts a physics ray in Play Mode and returns the hit ECS `Entity` + world hit point.
+    pub const EntityRayHit = struct {
+        entity: Entity,
+        fraction: f32,
+        point: [3]f32,
+    };
+
+    pub fn raycast(self: *EngineRuntime, origin: [3]f32, delta: [3]f32) ?EntityRayHit {
+        const pw = &(self.physics_world orelse return null);
+        const hit = pw.castRay(
+            .{ .x = origin[0], .y = origin[1], .z = origin[2] },
+            .{ .x = delta[0], .y = delta[1], .z = delta[2] },
+        ) orelse return null;
+
+        var rows: [256]VisibleRow = undefined;
+        const n = self.collectVisibleRows(&rows);
+        for (rows[0..n]) |row| {
+            const rb = self.scene.world.get(row.entity, components.Rigidbody) orelse continue;
+            if (rb.runtime_body == hit.body) {
+                return .{
+                    .entity = row.entity,
+                    .fraction = hit.fraction,
+                    .point = .{ hit.point.x, hit.point.y, hit.point.z },
+                };
+            }
+        }
+        return null;
+    }
+
+    /// Unity-style Prefab instantiation: spawns a reusable template (`physics_box`, `point_light`, `script_actor`).
+    pub const PrefabKind = enum { physics_box, point_light, script_actor };
+
+    pub fn instantiatePrefab(self: *EngineRuntime, kind: PrefabKind, pos: [3]f32) !Entity {
+        var buf: [31]u8 = undefined;
+        const idx = self.spawn_counter;
+        self.spawn_counter += 1;
+        const e = switch (kind) {
+            .physics_box => try self.spawnWithDefaults(
+                .{ .translation = Vec3.init(pos[0], pos[1], pos[2]) },
+                self.root,
+                std.fmt.bufPrint(&buf, "PhysicsBox ({d})", .{idx}) catch "PhysicsBox",
+                .{ .tag = .player, .components = .{ .mesh_renderer = true, .rigidbody = true, .collider = true } },
+                .{},
+                .{},
+                .{},
+                .{},
+                .{ .motion = .dynamic, .mass = 1.5 },
+                .{ .shape = .box, .half_extents = .{ 0.5, 0.5, 0.5 } },
+                .{},
+                .{},
+            ),
+            .point_light => try self.spawnWithDefaults(
+                .{ .translation = Vec3.init(pos[0], pos[1], pos[2]) },
+                self.root,
+                std.fmt.bufPrint(&buf, "PointLight ({d})", .{idx}) catch "PointLight",
+                .{ .tag = .light, .components = .{ .light = true } },
+                .{},
+                .{ .kind = .point, .intensity = 2.5, .range = 18.0 },
+                .{},
+                .{},
+                .{},
+                .{},
+                .{},
+                .{},
+            ),
+            .script_actor => try self.spawnWithDefaults(
+                .{ .translation = Vec3.init(pos[0], pos[1], pos[2]) },
+                self.root,
+                std.fmt.bufPrint(&buf, "ScriptActor ({d})", .{idx}) catch "ScriptActor",
+                .{ .tag = .player, .components = .{ .mesh_renderer = true, .script = true } },
+                .{},
+                .{},
+                .{},
+                .{},
+                .{},
+                .{},
+                .{ .enabled = true, .script_id = idx },
+                .{},
+            ),
+        };
+        self.scene.updateTransforms(null);
+        self.selected = e;
+        return e;
     }
 
     pub fn entityCount(self: *const EngineRuntime) u32 {

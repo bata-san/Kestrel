@@ -235,15 +235,14 @@ pub const ScriptHost = struct {
         const self: *ScriptHost = @ptrCast(@alignCast(ctx));
         const rt = self.runtime orelse return 0;
         const e = rt.scene.findByName(name_ptr[0..name_len]) orelse return 0;
-        const bits: u64 = @bitCast(e);
-        return bits;
+        return @as(u64, e.bits);
     }
 
     fn hostGetPosition(ctx: *anyopaque, entity_raw: u64, out_pos: *Vec3C) callconv(.c) u32 {
         const self: *ScriptHost = @ptrCast(@alignCast(ctx));
         const rt = self.runtime orelse return 0;
         if (entity_raw == 0) return 0;
-        const e: ecs.Entity = @bitCast(entity_raw);
+        const e: ecs.Entity = .{ .bits = @truncate(entity_raw) };
         const lt = rt.scene.world.get(e, scene_mod.LocalTransform) orelse return 0;
         out_pos.* = .{ .x = lt.value.translation.x, .y = lt.value.translation.y, .z = lt.value.translation.z };
         return 1;
@@ -253,7 +252,7 @@ pub const ScriptHost = struct {
         const self: *ScriptHost = @ptrCast(@alignCast(ctx));
         const rt = self.runtime orelse return 0;
         if (entity_raw == 0) return 0;
-        const e: ecs.Entity = @bitCast(entity_raw);
+        const e: ecs.Entity = .{ .bits = @truncate(entity_raw) };
         const lt = rt.scene.world.getMut(e, scene_mod.LocalTransform) orelse return 0;
         lt.value.translation = core.math.Vec3.init(pos.x, pos.y, pos.z);
         return 1;

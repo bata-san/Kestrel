@@ -190,12 +190,88 @@ pub const SceneSnapshot = struct {
     pub fn saveToFile(self: *const SceneSnapshot, path: []const u8) !usize {
         var buf: [32 * 1024]u8 = undefined;
         const text = try self.formatText(&buf);
-        const f = try platform.file.File.createWrite(path);
+        const f = try platform.file.File.create(path);
         defer f.close();
         try f.writeAll(text);
         return text.len;
     }
+
+    /// Parses a `.kestrel` scene text buffer back into a `SceneSnapshot`.
+    pub fn parseText(text: []const u8) !SceneSnapshot {
+        var snap: SceneSnapshot = .{};
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        while (lines.next()) |raw_line| {
+            const line = std.mem.trim(u8, raw_line, " \r\t");
+            if (line.len == 0 or line[0] == '#') continue;
+            if (std.mem.startsWith(u8, line, "selected=")) {
+                snap.selected_index = std.fmt.parseInt(i32, line["selected=".len..], 10) catch -1;
+                continue;
+            }
+            if (!std.mem.startsWith(u8, line, "node[")) continue;
+            if (snap.count >= max_nodes) break;
+
+            var node: SerializedNode = .{};
+            if (extractField(line, "parent=")) |v| node.parent_index = std.fmt.parseInt(i32, v, 10) catch -1;
+            if (extractQuoted(line, "name=\"")) |nm| {
+                const n = @min(nm.len, node.name_buf.len);
+                @memcpy(node.name_buf[0..n], nm[0..n]);
+                node.name_len = @intCast(n);
+            }
+            if (extractField(line, "active=")) |v| node.header.active = (std.fmt.parseInt(u8, v, 10) catch 1) != 0;
+            if (extractField(line, "tag=")) |v| {
+                const tv = std.fmt.parseInt(u8, v, 10) catch 0;
+                node.header.tag = @enumFromInt(tv);
+            }
+            if (extractField(line, "mask=0x")) |v| {
+                const bits = std.fmt.parseInt(u16, v, 16) catch 0;
+                node.header.components = @bitCast(bits);
+            }
+            if (extractField(line, "pos=")) |v| node.pos = parseVec3(v);
+            if (extractField(line, "rot=")) |v| {
+                node.euler_deg = parseVec3(v);
+                node.header.euler_deg = node.euler_deg;
+            }
+            if (extractField(line, "scale=")) |v| node.scale = parseVec3(v);
+
+            snap.nodes[snap.count] = node;
+            snap.count += 1;
+        }
+        return snap;
+    }
+
+    pub fn loadFromFile(path: []const u8) !SceneSnapshot {
+        const f = try platform.file.File.openRead(path);
+        defer f.close();
+        var buf: [32 * 1024]u8 = undefined;
+        const data = try f.readToEnd(&buf);
+        return parseText(data);
+    }
 };
+
+fn extractField(line: []const u8, key: []const u8) ?[]const u8 {
+    const start = (std.mem.indexOf(u8, line, key) orelse return null) + key.len;
+    const rest = line[start..];
+    const end = std.mem.indexOfScalar(u8, rest, ' ') orelse rest.len;
+    return rest[0..end];
+}
+
+fn extractQuoted(line: []const u8, key: []const u8) ?[]const u8 {
+    const start = (std.mem.indexOf(u8, line, key) orelse return null) + key.len;
+    const rest = line[start..];
+    const end = std.mem.indexOfScalar(u8, rest, '"') orelse return null;
+    return rest[0..end];
+}
+
+fn parseVec3(s: []const u8) [3]f32 {
+    var out: [3]f32 = .{ 0, 0, 0 };
+    var it = std.mem.splitScalar(u8, s, ',');
+    var i: usize = 0;
+    while (it.next()) |tok| : (i += 1) {
+        if (i >= 3) break;
+        out[i] = std.fmt.parseFloat(f32, tok) catch 0;
+    }
+    return out;
+}
 
 test "SceneSnapshot captures and restores Unity-like ECS hierarchy with full fidelity" {
     var gs = try GameScene.init(std.testing.allocator, .{});
@@ -235,6 +311,10 @@ test "SceneSnapshot captures and restores Unity-like ECS hierarchy with full fid
     var text_buf: [4096]u8 = undefined;
     const text = try snap.formatText(&text_buf);
     try std.testing.expect(std.mem.indexOf(u8, text, "name=\"Player\"") != null);
+    const parsed = try SceneSnapshot.parseText(text);
+    try std.testing.expectEqual(@as(usize, 2), parsed.count);
+    try std.testing.expectEqualStrings("Player", parsed.nodes[1].name());
+    try std.testing.expectApproxEqAbs(@as(f32, 3.0), parsed.nodes[1].pos[0], 1e-2);
 
     // Mutate child in-place (simulating Play Mode), then restore snapshot!
     gs.world.getMut(child, scene_mod.LocalTransform).?.value.translation.x = 999.0;

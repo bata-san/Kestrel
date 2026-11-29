@@ -314,14 +314,22 @@ pub const KestrelEditor = struct {
 
         // Real File/Edit Actions: Save .kestrel, Undo, Redo
         var mx = r.x + 86.0;
-        if (ui.button(widgets.hashId("btn_save", 0), .{ .x = mx, .y = r.y + 6.0, .w = 52.0, .h = 26.0 }, "Save", null, .secondary)) {
+        if (ui.button(widgets.hashId("btn_save", 0), .{ .x = mx, .y = r.y + 6.0, .w = 48.0, .h = 26.0 }, "Save", null, .secondary)) {
             if (self.runtime.saveScene()) |bytes| {
                 self.console.pushFmt(.ok, "Saved scene '{s}' ({d} bytes)", .{ self.runtime.scenePath(), bytes });
             } else |err| {
                 self.console.pushFmt(.err, "Save failed: {s}", .{@errorName(err)});
             }
         }
-        mx += 56.0;
+        mx += 52.0;
+        if (ui.button(widgets.hashId("btn_load", 0), .{ .x = mx, .y = r.y + 6.0, .w = 48.0, .h = 26.0 }, "Load", null, .secondary)) {
+            if (self.runtime.loadScene()) |cnt| {
+                self.console.pushFmt(.ok, "Loaded '{s}' ({d} GameObjects)", .{ self.runtime.scenePath(), cnt });
+            } else |err| {
+                self.console.pushFmt(.err, "Load failed: {s}", .{@errorName(err)});
+            }
+        }
+        mx += 52.0;
         if (ui.button(widgets.hashId("btn_undo", 0), .{ .x = mx, .y = r.y + 6.0, .w = 48.0, .h = 26.0 }, "Undo", null, if (self.runtime.undo.canUndo()) .secondary else .ghost)) {
             if (self.runtime.undoLast()) self.console.push(.info, "Undo applied");
         }
@@ -435,6 +443,11 @@ pub const KestrelEditor = struct {
         if (ui.button(widgets.hashId("hier_del", 0), .{ .x = bar_split.top.x + 106.0, .y = bar_split.top.y, .w = 24.0, .h = 24.0 }, "", .trash, .danger)) {
             if (self.runtime.deleteSelected()) |deleted| {
                 if (deleted) self.console.push(.warn, "Deleted selected GameObject");
+            } else |_| {}
+        }
+        if (ui.button(widgets.hashId("hier_prefab", 0), .{ .x = bar_split.top.x + 136.0, .y = bar_split.top.y, .w = 80.0, .h = 24.0 }, "+ Prefab", null, .secondary)) {
+            if (self.runtime.instantiatePrefab(.physics_box, .{ 0.0, 5.0, 0.0 })) |_| {
+                self.console.push(.ok, "Instantiated PhysicsBox prefab (Rigidbody + Collider)");
             } else |_| {}
         }
 
