@@ -203,7 +203,7 @@ pub const EditorScene = struct {
     pub fn deleteSelected(self: *EditorScene) !bool {
         if (self.selected.isNone() or self.selected.eql(self.root)) return false;
         const parent = self.scene.parentOf(self.selected) orelse self.root;
-        try self.scene.destroyImmediate(self.selected, .cascade);
+        try self.scene.destroyImmediate(self.selected, .recursive);
         self.scene.updateTransforms(null);
         self.selected = parent;
         return true;
