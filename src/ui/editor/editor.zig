@@ -271,7 +271,8 @@ pub const KestrelEditor = struct {
         self.clay_ctx.beginLayout(.{ w, h }, input, dt);
 
         // =====================================================================
-        // Authentic Blender 4.x Non-Overlapping Rounded Area Layout (Clay v0.14)
+        // Standard Game Engine Layout (Blender x shadcn Hybrid on Clay v0.14)
+        // Left Hierarchy | Center Viewport + Bottom Dock | Right Inspector
         // =====================================================================
         self.clay_ctx.open(clay_ui.idStr("EditorRoot"), .{
             .layout = .{
@@ -280,10 +281,10 @@ pub const KestrelEditor = struct {
             },
         });
 
-        // 1. Blender Topbar (28px)
+        // 1. Top Toolbar
         self.buildTopBar(snap);
 
-        // 2. Main Tiled Workspace Row (Left: Viewport + Bottom Dock | Right: Outliner + Properties)
+        // 2. Main Workspace Row (Left Hierarchy + Center Viewport/Bottom | Right Inspector)
         self.clay_ctx.open(clay_ui.idStr("WorkspaceRow"), .{
             .layout = .{
                 .sizing = .{ .width = clay_ui.sizingGrow(0, 0), .height = clay_ui.sizingGrow(0, 0) },
@@ -292,34 +293,35 @@ pub const KestrelEditor = struct {
             },
         });
 
-        // 2A. Left Main Column: 3D Viewport Area + Bottom Timeline/Assets Area
+        // 2A. Left + Center + Bottom Column
         self.clay_ctx.open(clay_ui.idStr("MainLeftCol"), .{
             .layout = .{
                 .sizing = .{ .width = clay_ui.sizingGrow(0, 0), .height = clay_ui.sizingGrow(0, 0) },
                 .layoutDirection = @intCast(c.CLAY_TOP_TO_BOTTOM),
             },
         });
+        self.clay_ctx.open(clay_ui.idStr("UpperRow"), .{
+            .layout = .{
+                .sizing = .{ .width = clay_ui.sizingGrow(0, 0), .height = clay_ui.sizingGrow(0, 0) },
+                .layoutDirection = @intCast(c.CLAY_LEFT_TO_RIGHT),
+            },
+        });
+        self.buildHierarchy(w);
+        self.clay_ctx.splitterV(clay_ui.idStr("SplitLeft"), &self.layout.left_w, 200.0, w * 0.30, false);
         self.buildViewportChrome(view, snap);
+        self.clay_ctx.close(); // UpperRow
+
         self.clay_ctx.splitterH(clay_ui.idStr("SplitBottom"), &self.layout.bottom_h, 130.0, h * 0.45, true);
         self.buildBottomDock(view, graph, snap);
         self.clay_ctx.close(); // MainLeftCol
 
-        // 2B. Right Splitter + Classic Blender Right Stack (Top: Outliner | Bottom: Properties)
-        self.clay_ctx.splitterV(clay_ui.idStr("SplitRight"), &self.layout.right_w, 270.0, w * 0.36, true);
-        self.clay_ctx.open(clay_ui.idStr("RightStack"), .{
-            .layout = .{
-                .sizing = .{ .width = clay_ui.sizingGrow(0, 0), .height = clay_ui.sizingGrow(0, 0) },
-                .childGap = 3,
-                .layoutDirection = @intCast(c.CLAY_TOP_TO_BOTTOM),
-            },
-        });
-        self.buildHierarchy(w);
+        // 2B. Right Splitter + Full-Height Inspector
+        self.clay_ctx.splitterV(clay_ui.idStr("SplitRight"), &self.layout.right_w, 270.0, w * 0.35, true);
         self.buildRightDock(view, graph, snap);
-        self.clay_ctx.close(); // RightStack
 
         self.clay_ctx.close(); // WorkspaceRow
 
-        // 3. Blender Bottom Status Bar (22px)
+        // 3. Bottom Engine Status Bar (22px)
         self.buildStatusBar(snap);
 
         self.clay_ctx.close(); // EditorRoot
@@ -413,7 +415,7 @@ pub const KestrelEditor = struct {
         if (ui.button(clay_ui.idStr("SpaceMode"), if (self.local_space) "Local" else "Global", null, .secondary, null, 26)) {
             self.local_space = !self.local_space;
         }
-        if (ui.button(clay_ui.idStr("GridSnap"), "Snap", .grid, if (self.grid_snap) .active else .secondary, null, 26)) {
+        if (ui.button(clay_ui.idStr("GridSnap"), "Snap", .magnet, if (self.grid_snap) .active else .secondary, null, 26)) {
             self.grid_snap = !self.grid_snap;
         }
         ui.close();
@@ -484,11 +486,11 @@ pub const KestrelEditor = struct {
     // =========================================================================
     fn buildHierarchy(self: *KestrelEditor, viewport_w: f32) void {
         const ui = &self.clay_ctx;
-        _ = viewport_w;
+        const left_w = std.math.clamp(self.layout.left_w, 200.0, viewport_w * 0.30);
 
         ui.open(clay_ui.idStr("HierarchyDock"), .{
             .layout = .{
-                .sizing = .{ .width = clay_ui.sizingGrow(0, 0), .height = clay_ui.sizingFixed(225) },
+                .sizing = .{ .width = clay_ui.sizingFixed(left_w), .height = clay_ui.sizingGrow(0, 0) },
                 .layoutDirection = @intCast(c.CLAY_TOP_TO_BOTTOM),
             },
             .backgroundColor = clay_ui.color(Colors.bg_1),

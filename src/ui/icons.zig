@@ -41,6 +41,14 @@ pub const Icon = enum {
     film,
     copy,
     layout,
+    skip_back,
+    skip_forward,
+    check,
+    magnet,
+    wrench,
+    palette,
+    aperture,
+    orbit,
 };
 
 pub fn svgSource(icon: Icon) []const u8 {
@@ -140,6 +148,30 @@ pub fn svgSource(icon: Icon) []const u8 {
         ,
         .layout =>
         \\<svg viewBox="0 0 24 24" width="24" height="24"><rect x="3" y="3" width="18" height="18" fill="none" stroke="#fff" stroke-width="1.8"/><line x1="3" y1="9" x2="21" y2="9" stroke="#fff" stroke-width="1.8"/><line x1="9" y1="9" x2="9" y2="21" stroke="#fff" stroke-width="1.8"/></svg>
+        ,
+        .skip_back =>
+        \\<svg viewBox="0 0 24 24" width="24" height="24"><polygon points="19,20 9,12 19,4" fill="#fff"/><line x1="5" y1="19" x2="5" y2="5" stroke="#fff" stroke-width="2.0"/></svg>
+        ,
+        .skip_forward =>
+        \\<svg viewBox="0 0 24 24" width="24" height="24"><polygon points="5,4 15,12 5,20" fill="#fff"/><line x1="19" y1="5" x2="19" y2="19" stroke="#fff" stroke-width="2.0"/></svg>
+        ,
+        .check =>
+        \\<svg viewBox="0 0 24 24" width="24" height="24"><polyline points="4,12 9,17 20,6" fill="none" stroke="#fff" stroke-width="2.4"/></svg>
+        ,
+        .magnet =>
+        \\<svg viewBox="0 0 24 24" width="24" height="24"><path d="M6 4v7a6 6 0 0 0 12 0V4" fill="none" stroke="#fff" stroke-width="2.0"/><line x1="4" y1="7" x2="8" y2="7" stroke="#fff" stroke-width="2.0"/><line x1="16" y1="7" x2="20" y2="7" stroke="#fff" stroke-width="2.0"/></svg>
+        ,
+        .wrench =>
+        \\<svg viewBox="0 0 24 24" width="24" height="24"><circle cx="15" cy="9" r="5" fill="none" stroke="#fff" stroke-width="1.8"/><line x1="11" y1="13" x2="4" y2="20" stroke="#fff" stroke-width="2.2"/></svg>
+        ,
+        .palette =>
+        \\<svg viewBox="0 0 24 24" width="24" height="24"><circle cx="12" cy="12" r="9" fill="none" stroke="#fff" stroke-width="1.8"/><circle cx="9" cy="9" r="1.5" fill="#fff"/><circle cx="15" cy="9" r="1.5" fill="#fff"/><circle cx="8" cy="14" r="1.5" fill="#fff"/><circle cx="14" cy="15" r="2" fill="#fff"/></svg>
+        ,
+        .aperture =>
+        \\<svg viewBox="0 0 24 24" width="24" height="24"><circle cx="12" cy="12" r="9" fill="none" stroke="#fff" stroke-width="1.8"/><line x1="14.3" y1="8" x2="20" y2="18" stroke="#fff" stroke-width="1.6"/><line x1="9.7" y1="8" x2="21.2" y2="8" stroke="#fff" stroke-width="1.6"/><line x1="7.4" y1="12" x2="13.1" y2="2.1" stroke="#fff" stroke-width="1.6"/><line x1="9.7" y1="16" x2="4" y2="6" stroke="#fff" stroke-width="1.6"/><line x1="14.3" y1="16" x2="2.8" y2="16" stroke="#fff" stroke-width="1.6"/><line x1="16.6" y1="12" x2="10.9" y2="21.9" stroke="#fff" stroke-width="1.6"/></svg>
+        ,
+        .orbit =>
+        \\<svg viewBox="0 0 24 24" width="24" height="24"><circle cx="12" cy="12" r="3" fill="#fff"/><ellipse cx="12" cy="12" rx="9" ry="4.5" fill="none" stroke="#fff" stroke-width="1.8"/><circle cx="19" cy="9" r="2" fill="#fff"/></svg>
         ,
     };
 }

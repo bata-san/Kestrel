@@ -8,34 +8,34 @@ pub const Rect = dock.Rect;
 
 /// Apple HIG x shadcn/ui zinc dark surface & semantic tokens.
 pub const Colors = struct {
-    // Authentic Blender 4.x Dark Theme Palette
-    pub const bg_gutter: [4]f32 = .{ 0.086, 0.086, 0.086, 1.0 }; // #161616 area gutter
-    pub const bg_0: [4]f32 = .{ 0.114, 0.114, 0.114, 1.0 }; // #1D1D1D topbar / statusbar / icon rail
-    pub const bg_1: [4]f32 = .{ 0.157, 0.157, 0.157, 1.0 }; // #282828 region / outliner / properties
-    pub const bg_2: [4]f32 = .{ 0.188, 0.188, 0.188, 1.0 }; // #303030 panel / header / alt row
-    pub const bg_3: [4]f32 = .{ 0.239, 0.239, 0.239, 1.0 }; // #3D3D3D button / sub-panel
-    pub const bg_4: [4]f32 = .{ 0.329, 0.329, 0.329, 1.0 }; // #545454 number field / slider track / hover
-    pub const border: [4]f32 = .{ 0.239, 0.239, 0.239, 1.0 }; // #3D3D3D subtle outline
-    pub const border_hi: [4]f32 = .{ 0.360, 0.360, 0.360, 1.0 }; // #5C5C5C hover border
+    // Hybrid Blender x shadcn/ui Deep Charcoal-Zinc Palette
+    pub const bg_gutter: [4]f32 = .{ 0.055, 0.055, 0.065, 1.0 }; // #0E0E11 deep divider gutter
+    pub const bg_0: [4]f32 = .{ 0.075, 0.075, 0.088, 1.0 }; // #131316 topbar / statusbar / wells
+    pub const bg_1: [4]f32 = .{ 0.102, 0.102, 0.118, 1.0 }; // #1A1A1E dock surface
+    pub const bg_2: [4]f32 = .{ 0.133, 0.135, 0.153, 1.0 }; // #222227 panel / card / header
+    pub const bg_3: [4]f32 = .{ 0.173, 0.176, 0.200, 1.0 }; // #2C2D33 button / input field
+    pub const bg_4: [4]f32 = .{ 0.220, 0.224, 0.255, 1.0 }; // #383941 hover / slider track
+    pub const border: [4]f32 = .{ 0.184, 0.188, 0.216, 1.0 }; // #2F3037 crisp shadcn hairline
+    pub const border_hi: [4]f32 = .{ 0.275, 0.282, 0.322, 1.0 }; // #464852 focus border
 
-    pub const accent: [4]f32 = .{ 0.278, 0.447, 0.702, 1.0 }; // #4772B3 Blender Steel Blue
-    pub const accent_dim: [4]f32 = .{ 0.200, 0.302, 0.459, 1.0 }; // #334D75 muted selection row
-    pub const accent_mid: [4]f32 = .{ 0.337, 0.502, 0.761, 1.0 }; // #5680C2 active hover
-    pub const white_btn: [4]f32 = .{ 0.902, 0.902, 0.902, 1.0 }; // #E6E6E6
-    pub const dark_fg: [4]f32 = .{ 0.114, 0.114, 0.114, 1.0 }; // #1D1D1D
+    pub const accent: [4]f32 = .{ 0.290, 0.471, 0.761, 1.0 }; // #4A78C2 muted Blender Steel Blue
+    pub const accent_dim: [4]f32 = .{ 0.290, 0.471, 0.761, 0.20 }; // subtle active row
+    pub const accent_mid: [4]f32 = .{ 0.345, 0.525, 0.816, 1.0 }; // hover steel blue
+    pub const white_btn: [4]f32 = .{ 0.925, 0.929, 0.945, 1.0 }; // #ECEEF1
+    pub const dark_fg: [4]f32 = .{ 0.075, 0.075, 0.088, 1.0 }; // #131316
 
-    pub const text_hi: [4]f32 = .{ 0.902, 0.902, 0.902, 1.0 }; // #E6E6E6 primary text
-    pub const text_mid: [4]f32 = .{ 0.702, 0.702, 0.702, 1.0 }; // #B3B3B3 secondary label
-    pub const text_lo: [4]f32 = .{ 0.502, 0.502, 0.502, 1.0 }; // #808080 muted hint
+    pub const text_hi: [4]f32 = .{ 0.925, 0.929, 0.945, 1.0 }; // #ECEEF1 primary text
+    pub const text_mid: [4]f32 = .{ 0.675, 0.686, 0.725, 1.0 }; // #ACAFBA secondary label
+    pub const text_lo: [4]f32 = .{ 0.470, 0.482, 0.525, 1.0 }; // #787B86 muted hint
 
-    pub const emerald: [4]f32 = .{ 0.545, 0.863, 0.000, 1.0 }; // #8BDC00 Blender Y-axis green
-    pub const emerald_bg: [4]f32 = .{ 0.235, 0.380, 0.160, 0.65 };
-    pub const amber: [4]f32 = .{ 0.910, 0.490, 0.051, 1.0 }; // #E87D0D Blender active object orange
-    pub const amber_bg: [4]f32 = .{ 0.450, 0.260, 0.080, 0.65 };
-    pub const red: [4]f32 = .{ 1.000, 0.200, 0.322, 1.0 }; // #FF3352 Blender X-axis red
-    pub const red_bg: [4]f32 = .{ 0.460, 0.140, 0.180, 0.65 };
-    pub const purple: [4]f32 = .{ 0.620, 0.510, 0.820, 1.0 };
-    pub const cyan: [4]f32 = .{ 0.157, 0.565, 1.000, 1.0 }; // #2890FF Blender Z-axis blue
+    pub const emerald: [4]f32 = .{ 0.240, 0.745, 0.480, 1.0 }; // calm emerald (Y-axis / Play)
+    pub const emerald_bg: [4]f32 = .{ 0.240, 0.745, 0.480, 0.16 };
+    pub const amber: [4]f32 = .{ 0.910, 0.580, 0.180, 1.0 }; // calm amber (Lights / Active)
+    pub const amber_bg: [4]f32 = .{ 0.910, 0.580, 0.180, 0.16 };
+    pub const red: [4]f32 = .{ 0.920, 0.290, 0.365, 1.0 }; // calm rose (X-axis)
+    pub const red_bg: [4]f32 = .{ 0.920, 0.290, 0.365, 0.16 };
+    pub const purple: [4]f32 = .{ 0.635, 0.520, 0.890, 1.0 }; // camera accent
+    pub const cyan: [4]f32 = .{ 0.240, 0.640, 0.940, 1.0 }; // sky blue (Z-axis / Volume)
     pub const clear: [4]f32 = .{ 0, 0, 0, 0 };
 };
 
