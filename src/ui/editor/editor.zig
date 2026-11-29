@@ -408,7 +408,7 @@ pub const KestrelEditor = struct {
 
         for (rows[0..n_rows], 0..) |row, idx| {
             if (ry + row_h > r.bottom() - 6.0) break;
-            const meta = self.editor_scene.scene.world.getPtr(scene_world.GameObjectMeta, row.entity) orelse continue;
+            const meta = self.editor_scene.scene.world.getMut(row.entity, scene_world.GameObjectMeta) orelse continue;
             const name = self.editor_scene.scene.nameOf(row.entity) orelse "GameObject";
             const selected = row.entity.eql(self.editor_scene.selected);
 
@@ -500,7 +500,7 @@ pub const KestrelEditor = struct {
         else
             "None";
         var pill_buf: [96]u8 = undefined;
-        const pill_txt = if (self.editor_scene.scene.world.get(engine.scene.LocalTransform, self.editor_scene.selected)) |lt|
+        const pill_txt = if (self.editor_scene.scene.world.get(self.editor_scene.selected, engine.scene.LocalTransform)) |lt|
             std.fmt.bufPrint(&pill_buf, "{s}   ({d:.1}, {d:.1}, {d:.1})   Frame {d}", .{
                 sel_name,
                 lt.value.translation.x,
@@ -752,7 +752,7 @@ pub const KestrelEditor = struct {
             return;
         }
 
-        const meta = self.editor_scene.scene.world.getPtr(scene_world.GameObjectMeta, sel) orelse return;
+        const meta = self.editor_scene.scene.world.getMut(sel, scene_world.GameObjectMeta) orelse return;
         const name = self.editor_scene.scene.nameOf(sel) orelse "GameObject";
 
         // GameObject Header Card (Active toggle + Icon + Name + Tag)
@@ -773,7 +773,7 @@ pub const KestrelEditor = struct {
         _ = ui.sectionHeader(widgets.hashId("sec_tr", 0), .{ .x = body.x, .y = y, .w = body.w, .h = 24.0 }, "Transform", &self.sec_transform, "ECS");
         y += 28.0;
         if (self.sec_transform) {
-            if (self.editor_scene.scene.world.get(engine.scene.LocalTransform, sel)) |lt| {
+            if (self.editor_scene.scene.world.get(sel, engine.scene.LocalTransform)) |lt| {
                 var pos: [3]f32 = .{ lt.value.translation.x, lt.value.translation.y, lt.value.translation.z };
                 var rot: [3]f32 = meta.euler_deg;
                 var scl: [3]f32 = .{ lt.value.scale.x, lt.value.scale.y, lt.value.scale.z };

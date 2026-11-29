@@ -172,7 +172,7 @@ pub const EditorScene = struct {
         const nm = std.fmt.bufPrint(&buf, "{s} ({d})", .{ name_prefix[0..@min(name_prefix.len, 22)], self.spawn_counter }) catch "GameObject";
         self.spawn_counter += 1;
         try self.scene.setName(e, nm);
-        if (self.scene.world.getPtr(GameObjectMeta, target_parent)) |pm| {
+        if (self.scene.world.getMut(target_parent, GameObjectMeta)) |pm| {
             pm.expanded = true;
         }
         self.scene.updateTransforms(null);
@@ -183,8 +183,8 @@ pub const EditorScene = struct {
     pub fn duplicateSelected(self: *EditorScene) !?Entity {
         if (self.selected.isNone() or self.selected.eql(self.root)) return null;
         const parent = self.scene.parentOf(self.selected) orelse self.root;
-        const lt = self.scene.world.get(engine.scene.LocalTransform, self.selected) orelse engine.scene.LocalTransform{};
-        const meta = self.scene.world.get(GameObjectMeta, self.selected) orelse GameObjectMeta{};
+        const lt = if (self.scene.world.get(self.selected, engine.scene.LocalTransform)) |ptr| ptr.* else engine.scene.LocalTransform{};
+        const meta = if (self.scene.world.get(self.selected, GameObjectMeta)) |ptr| ptr.* else GameObjectMeta{};
         const src_name = self.scene.nameOf(self.selected) orelse "GameObject";
 
         var new_lt = lt;
@@ -210,7 +210,7 @@ pub const EditorScene = struct {
     }
 
     pub fn attachNextComponent(self: *EditorScene, e: Entity) ?[]const u8 {
-        const meta = self.scene.world.getPtr(GameObjectMeta, e) orelse return null;
+        const meta = self.scene.world.getMut(e, GameObjectMeta) orelse return null;
         if (!meta.components.mesh_renderer) {
             meta.components.mesh_renderer = true;
             return "MeshRenderer";
@@ -239,10 +239,10 @@ pub const EditorScene = struct {
     }
 
     pub fn applyLocalTransform(self: *EditorScene, e: Entity, pos: [3]f32, euler_deg: [3]f32, scale: [3]f32) void {
-        if (self.scene.world.getPtr(GameObjectMeta, e)) |m| {
+        if (self.scene.world.getMut(e, GameObjectMeta)) |m| {
             m.euler_deg = euler_deg;
         }
-        if (self.scene.world.getPtr(engine.scene.LocalTransform, e)) |lt| {
+        if (self.scene.world.getMut(e, engine.scene.LocalTransform)) |lt| {
             const rx = std.math.degreesToRadians(euler_deg[0]);
             const ry = std.math.degreesToRadians(euler_deg[1]);
             const rz = std.math.degreesToRadians(euler_deg[2]);
@@ -259,7 +259,7 @@ pub const EditorScene = struct {
     }
 
     pub fn entityCount(self: *const EditorScene) u32 {
-        return self.scene.world.stats().alive_entities;
+        return self.scene.world.stats().entities;
     }
 
     pub fn collectVisibleRows(self: *EditorScene, out: []VisibleRow) usize {
@@ -280,7 +280,7 @@ pub const EditorScene = struct {
         };
         count.* += 1;
 
-        const expanded = if (self.scene.world.get(GameObjectMeta, e)) |m| m.expanded else true;
+        const expanded = if (self.scene.world.get(e, GameObjectMeta)) |m| m.expanded else true;
         if (!expanded or child_count == 0) return;
 
         var child = self.scene.firstChild(e);
@@ -303,10 +303,10 @@ test "EditorScene Unity-style GameObject creation, component attachment, transfo
 
     const added = ed.attachNextComponent(go);
     try std.testing.expect(added != null);
-    try std.testing.expect(ed.scene.world.get(GameObjectMeta, go).?.components.zig_behaviour);
+    try std.testing.expect(ed.scene.world.get(go, GameObjectMeta).?.components.zig_behaviour);
 
     ed.applyLocalTransform(go, .{ 1.5, 2.5, -3.0 }, .{ 10, 20, 30 }, .{ 2, 2, 2 });
-    const lt = ed.scene.world.get(engine.scene.LocalTransform, go).?;
+    const lt = ed.scene.world.get(go, engine.scene.LocalTransform).?;
     try std.testing.expectApproxEqAbs(@as(f32, 1.5), lt.value.translation.x, 1e-4);
 
     const dup = (try ed.duplicateSelected()).?;

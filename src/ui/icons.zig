@@ -317,7 +317,7 @@ fn emitFilledPolygon(doc: *model.UiDocument, scratch: *Arena, pts: []const [2]f3
     const ring_offsets = [_]u32{0};
     const ring_counts = [_]u32{@intCast(pts.len)};
     var tmp_idx: [1024]u32 = undefined;
-    const tri_count = earcut.kestrel_earcut_triangulate(epts.ptr, &ring_offsets, &ring_counts, 1, tmp_idx.ptr, @intCast(tmp_idx.len));
+    const tri_count = earcut.kestrel_earcut_triangulate(epts.ptr, &ring_offsets, &ring_counts, 1, &tmp_idx, @intCast(tmp_idx.len));
     if (tri_count == 0) return;
     if (doc.vector_vertex_count + pts.len > doc.vector_vertices.len or
         doc.vector_index_count + tri_count > doc.vector_indices.len) return;
