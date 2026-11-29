@@ -342,16 +342,12 @@ pub const ClayContext = struct {
     pub fn badge(self: *ClayContext, label: []const u8, bg: [4]f32, fg: [4]f32) void {
         self.open(null, .{
             .layout = .{
-                .sizing = .{ .width = sizingFit(0, 0), .height = sizingFixed(19) },
-                .padding = padXY(7, 0),
+                .sizing = .{ .width = sizingFit(0, 0), .height = sizingFixed(18) },
+                .padding = padXY(6, 0),
                 .childAlignment = .{ .x = @intCast(clay.CLAY_ALIGN_X_CENTER), .y = @intCast(clay.CLAY_ALIGN_Y_CENTER) },
             },
             .backgroundColor = color(bg),
-            .cornerRadius = radiusAll(9),
-            .border = .{
-                .color = color(.{ fg[0], fg[1], fg[2], 0.25 }),
-                .width = .{ .left = 1, .right = 1, .top = 1, .bottom = 1 },
-            },
+            .cornerRadius = radiusAll(3),
         });
         self.text(label, 10, fg);
         self.close();
@@ -370,23 +366,20 @@ pub const ClayContext = struct {
         const pressed = self.active_id == elem_id.id and self.input.mouse_down;
 
         const bg: [4]f32 = switch (variant) {
-            .primary => if (pressed) .{ 0.85, 0.85, 0.87, 1.0 } else if (over) .{ 0.91, 0.91, 0.93, 1.0 } else Colors.white_btn,
-            .secondary => if (pressed) Colors.bg_4 else if (over) Colors.bg_3 else Colors.bg_2,
-            .ghost => if (over) Colors.bg_2 else Colors.clear,
-            .active => Colors.bg_3,
-            .danger => if (over) Colors.red_bg else Colors.bg_2,
+            .primary => if (pressed) Colors.accent_dim else if (over) Colors.accent_mid else Colors.accent,
+            .secondary => if (pressed) Colors.accent else if (over) Colors.bg_4 else Colors.bg_3,
+            .ghost => if (over) Colors.bg_3 else Colors.clear,
+            .active => Colors.accent,
+            .danger => if (over) Colors.red_bg else Colors.bg_3,
         };
         const bd: [4]f32 = switch (variant) {
-            .primary => Colors.white_btn,
-            .secondary => if (over) Colors.border_hi else Colors.border,
             .ghost => Colors.clear,
-            .active => Colors.border_hi,
-            .danger => .{ Colors.red[0], Colors.red[1], Colors.red[2], 0.45 },
+            else => Colors.bg_0,
         };
         const fg = switch (variant) {
-            .primary => Colors.dark_fg,
+            .primary => Colors.text_hi,
             .active => Colors.text_hi,
-            .danger => Colors.red,
+            .danger => Colors.text_hi,
             else => if (over) Colors.text_hi else Colors.text_mid,
         };
 
@@ -427,29 +420,13 @@ pub const ClayContext = struct {
         var changed = false;
         self.open(null, .{
             .layout = .{
-                .sizing = .{ .width = sizingGrow(0, 0), .height = sizingFixed(36) },
-                .padding = padXY(8, 0),
-                .childAlignment = .{ .x = @intCast(clay.CLAY_ALIGN_X_LEFT), .y = @intCast(clay.CLAY_ALIGN_Y_CENTER) },
+                .sizing = .{ .width = sizingGrow(0, 0), .height = sizingFixed(26) },
+                .padding = .{ .left = 6, .right = 6, .top = 2, .bottom = 0 },
+                .childGap = 2,
+                .childAlignment = .{ .x = @intCast(clay.CLAY_ALIGN_X_LEFT), .y = @intCast(clay.CLAY_ALIGN_Y_BOTTOM) },
                 .layoutDirection = @intCast(clay.CLAY_LEFT_TO_RIGHT),
             },
             .backgroundColor = color(Colors.bg_0),
-            .border = .{
-                .color = color(Colors.border),
-                .width = .{ .bottom = 1 },
-            },
-        });
-        // shadcn TabsList pill well
-        self.open(null, .{
-            .layout = .{
-                .sizing = .{ .width = sizingFit(0, 0), .height = sizingFixed(26) },
-                .padding = padAll(2),
-                .childGap = 2,
-                .childAlignment = .{ .x = @intCast(clay.CLAY_ALIGN_X_LEFT), .y = @intCast(clay.CLAY_ALIGN_Y_CENTER) },
-                .layoutDirection = @intCast(clay.CLAY_LEFT_TO_RIGHT),
-            },
-            .backgroundColor = color(Colors.bg_2),
-            .cornerRadius = radiusAll(6),
-            .border = .{ .color = color(Colors.border), .width = .{ .left = 1, .right = 1, .top = 1, .bottom = 1 } },
         });
         for (labels, 0..) |lbl, i| {
             const tid = idIdx(id_prefix, @intCast(i));
@@ -458,18 +435,14 @@ pub const ClayContext = struct {
 
             self.open(tid, .{
                 .layout = .{
-                    .sizing = .{ .width = sizingFit(0, 0), .height = sizingFixed(22) },
+                    .sizing = .{ .width = sizingFit(0, 0), .height = sizingFixed(24) },
                     .padding = padXY(10, 0),
                     .childAlignment = .{ .x = @intCast(clay.CLAY_ALIGN_X_CENTER), .y = @intCast(clay.CLAY_ALIGN_Y_CENTER) },
                 },
-                .backgroundColor = color(if (is_act) Colors.bg_0 else if (over) Colors.bg_3 else Colors.clear),
-                .cornerRadius = radiusAll(4),
-                .border = if (is_act) .{
-                    .color = color(Colors.border),
-                    .width = .{ .left = 1, .right = 1, .top = 1, .bottom = 1 },
-                } else .{},
+                .backgroundColor = color(if (is_act) Colors.bg_1 else if (over) Colors.bg_2 else Colors.clear),
+                .cornerRadius = .{ .topLeft = 4, .topRight = 4, .bottomLeft = 0, .bottomRight = 0 },
             });
-            self.text(lbl, 11, if (is_act or over) Colors.text_hi else Colors.text_lo);
+            self.text(lbl, 11, if (is_act or over) Colors.text_hi else Colors.text_mid);
             self.close();
 
             if (self.clicked(tid)) {
@@ -477,8 +450,7 @@ pub const ClayContext = struct {
                 changed = true;
             }
         }
-        self.close(); // TabsList
-        self.close(); // Bar
+        self.close();
         return changed;
     }
 
@@ -551,21 +523,22 @@ pub const ClayContext = struct {
             self.text(label, 11, if (over) Colors.text_hi else Colors.text_mid);
             self.spacer();
         }
-        // Switch track
+        // Authentic Blender 14x14 Checkbox
         self.open(null, .{
             .layout = .{
-                .sizing = .{ .width = sizingFixed(32), .height = sizingFixed(16) },
-                .padding = .{ .left = if (value.*) 16 else 2, .right = 2, .top = 2, .bottom = 2 },
-                .childAlignment = .{ .x = @intCast(clay.CLAY_ALIGN_X_LEFT), .y = @intCast(clay.CLAY_ALIGN_Y_CENTER) },
+                .sizing = .{ .width = sizingFixed(14), .height = sizingFixed(14) },
+                .childAlignment = .{ .x = @intCast(clay.CLAY_ALIGN_X_CENTER), .y = @intCast(clay.CLAY_ALIGN_Y_CENTER) },
             },
-            .backgroundColor = color(if (value.*) Colors.white_btn else Colors.bg_3),
-            .cornerRadius = radiusAll(8),
+            .backgroundColor = color(if (value.*) Colors.accent else Colors.bg_4),
+            .cornerRadius = radiusAll(3),
             .border = .{
-                .color = color(if (value.*) Colors.white_btn else if (over) Colors.border_hi else Colors.border),
+                .color = color(if (over) Colors.border_hi else Colors.bg_0),
                 .width = .{ .left = 1, .right = 1, .top = 1, .bottom = 1 },
             },
         });
-        self.dot(12, if (value.*) Colors.dark_fg else Colors.text_mid);
+        if (value.*) {
+            self.dot(6, Colors.text_hi);
+        }
         self.close();
         self.close();
 
@@ -792,8 +765,8 @@ pub const ClayContext = struct {
             size.* = std.math.clamp(self.drag_start_val + (if (invert) -dx else dx), min_v, max_v);
         }
         self.open(elem_id, .{
-            .layout = .{ .sizing = .{ .width = sizingFixed(4), .height = sizingGrow(0, 0) } },
-            .backgroundColor = color(if (self.active_id == elem_id.id or over) Colors.accent else Colors.border),
+            .layout = .{ .sizing = .{ .width = sizingFixed(3), .height = sizingGrow(0, 0) } },
+            .backgroundColor = color(if (self.active_id == elem_id.id or over) Colors.bg_4 else Colors.bg_gutter),
         });
         self.close();
     }
@@ -810,8 +783,8 @@ pub const ClayContext = struct {
             size.* = std.math.clamp(self.drag_start_val + (if (invert) -dy else dy), min_v, max_v);
         }
         self.open(elem_id, .{
-            .layout = .{ .sizing = .{ .width = sizingGrow(0, 0), .height = sizingFixed(4) } },
-            .backgroundColor = color(if (self.active_id == elem_id.id or over) Colors.accent else Colors.border),
+            .layout = .{ .sizing = .{ .width = sizingGrow(0, 0), .height = sizingFixed(3) } },
+            .backgroundColor = color(if (self.active_id == elem_id.id or over) Colors.bg_4 else Colors.bg_gutter),
         });
         self.close();
     }
@@ -1005,17 +978,17 @@ pub const ClayContext = struct {
                                 emitDot(out_instances, inst_count, bb.x + bb.width * 0.5, bb.y + bb.height * 0.5, r, d.color, clip_min, clip_max);
                             },
                             .slider_track => |st| {
-                                const cy = bb.y + bb.height * 0.5;
+                                // Authentic Blender #545454 number-slider bar with #4772B3 fill
                                 pushSdf(out_instances, inst_count, .{
-                                    .rect_min = .{ bb.x, cy - 2.0 },
-                                    .rect_max = .{ bb.x + bb.width, cy + 2.0 },
+                                    .rect_min = .{ bb.x, bb.y },
+                                    .rect_max = .{ bb.x + bb.width, bb.y + bb.height },
                                     .clip_min = clip_min,
                                     .clip_max = clip_max,
-                                    .fill_rgba = Colors.bg_3,
-                                    .border_rgba = .{ 0, 0, 0, 0 },
+                                    .fill_rgba = if (st.active) Colors.border_hi else Colors.bg_4,
+                                    .border_rgba = Colors.bg_0,
                                     .shadow_rgba = .{ 0, 0, 0, 0 },
-                                    .radius = .{ 2, 2, 2, 2 },
-                                    .border_width = 0,
+                                    .radius = .{ 3, 3, 3, 3 },
+                                    .border_width = 1.0,
                                     .shadow_blur = 0,
                                     .shadow_offset_y = 0,
                                     .vibrancy_amount = 0,
@@ -1023,13 +996,13 @@ pub const ClayContext = struct {
                                     .kind = 0,
                                 });
                                 const fill_w = bb.width * std.math.clamp(st.norm, 0.0, 1.0);
-                                if (fill_w > 1.0) {
+                                if (fill_w > 2.0) {
                                     pushSdf(out_instances, inst_count, .{
-                                        .rect_min = .{ bb.x, cy - 2.0 },
-                                        .rect_max = .{ bb.x + fill_w, cy + 2.0 },
+                                        .rect_min = .{ bb.x + 1.0, bb.y + 1.0 },
+                                        .rect_max = .{ bb.x + fill_w - 1.0, bb.y + bb.height - 1.0 },
                                         .clip_min = clip_min,
                                         .clip_max = clip_max,
-                                        .fill_rgba = Colors.white_btn,
+                                        .fill_rgba = Colors.accent,
                                         .border_rgba = .{ 0, 0, 0, 0 },
                                         .shadow_rgba = .{ 0, 0, 0, 0 },
                                         .radius = .{ 2, 2, 2, 2 },
@@ -1041,24 +1014,6 @@ pub const ClayContext = struct {
                                         .kind = 0,
                                     });
                                 }
-                                const kx = bb.x + fill_w;
-                                emitDot(out_instances, inst_count, kx, cy, if (st.active) 7.0 else 6.0, Colors.white_btn, clip_min, clip_max);
-                                pushSdf(out_instances, inst_count, .{
-                                    .rect_min = .{ kx - 6.0, cy - 6.0 },
-                                    .rect_max = .{ kx + 6.0, cy + 6.0 },
-                                    .clip_min = clip_min,
-                                    .clip_max = clip_max,
-                                    .fill_rgba = .{ 0, 0, 0, 0 },
-                                    .border_rgba = Colors.bg_0,
-                                    .shadow_rgba = .{ 0, 0, 0, 0 },
-                                    .radius = .{ 6, 6, 6, 6 },
-                                    .border_width = 1.5,
-                                    .shadow_blur = 0,
-                                    .shadow_offset_y = 0,
-                                    .vibrancy_amount = 0,
-                                    .texture_slot = model.invalid_slot,
-                                    .kind = 0,
-                                });
                             },
                             .gizmo => {
                                 const gx = bb.x + bb.width * 0.5;
@@ -1069,14 +1024,14 @@ pub const ClayContext = struct {
                                     .rect_max = .{ gx + disc_r, gy + disc_r },
                                     .clip_min = clip_min,
                                     .clip_max = clip_max,
-                                    .fill_rgba = .{ 0.035, 0.035, 0.043, 0.82 },
-                                    .border_rgba = Colors.border,
-                                    .shadow_rgba = .{ 0, 0, 0, 0.35 },
+                                    .fill_rgba = .{ 0.114, 0.114, 0.114, 0.28 },
+                                    .border_rgba = .{ 0, 0, 0, 0 },
+                                    .shadow_rgba = .{ 0, 0, 0, 0 },
                                     .radius = .{ disc_r, disc_r, disc_r, disc_r },
-                                    .border_width = 1.0,
-                                    .shadow_blur = 10.0,
-                                    .shadow_offset_y = 4.0,
-                                    .vibrancy_amount = 0.65,
+                                    .border_width = 0,
+                                    .shadow_blur = 0,
+                                    .shadow_offset_y = 0,
+                                    .vibrancy_amount = 0,
                                     .texture_slot = model.invalid_slot,
                                     .kind = 0,
                                 });
