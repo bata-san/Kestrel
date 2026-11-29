@@ -321,7 +321,7 @@ float3 rtShadeHit(
         albedo *= rtSampleMapLod(surf.base_map, uv, hitLod).rgb;
 
     float rough = surf.roughness;
-    float metal = surf.metalliclic;
+    float metal = surf.metallic;
     if (surf.mr_map.image != 0xffffffff)
     {
         float4 mr = rtSampleMapLod(surf.mr_map, uv, hitLod);
