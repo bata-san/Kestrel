@@ -1,8 +1,6 @@
 name: Kestrel UI & Script DLL Test
 
 on:
-  push:
-    branches: [feat/ui-canvas-editor]
   workflow_dispatch:
 
 permissions:
@@ -91,7 +89,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          .\zig-out\bin\kestrel.exe --headless --scene spheres --ui-demo --width 1920 --height 1080 --frames 12 --screenshot zig-out/ui-demo-1080p.png
+          .\zig-out\bin\kestrel.exe --headless --scene spheres --ui-demo --game-dll zig-out/bin/kestrel_game.dll --width 1920 --height 1080 --frames 16 --screenshot zig-out/ui-demo-1080p.png
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload UI Screenshot Artifact

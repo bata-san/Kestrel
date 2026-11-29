@@ -4,6 +4,7 @@ const core = @import("core");
 const rhi = @import("rhi");
 const rg = @import("rendergraph");
 const renderer = @import("renderer");
+const engine = @import("engine");
 const ui = @import("ui");
 const asset = @import("asset");
 const app_options = @import("app_options");
@@ -41,6 +42,7 @@ const Options = struct {
     ev100: f32 = 14,
     debug_lines: bool = false,
     ui_demo: bool = false,
+    game_dll: ?[]const u8 = null,
     extent: rhi.Extent2D = headless.extent,
     frames: ?u64 = null,
     exposure: ?renderer.render_scene.Exposure = null,
@@ -159,6 +161,8 @@ fn parseOptions(iter: *std.process.Args.Iterator, allocator: std.mem.Allocator) 
             opts.debug_lines = true;
         } else if (std.mem.eql(u8, arg, "--ui-demo")) {
             opts.ui_demo = true;
+        } else if (std.mem.eql(u8, arg, "--game-dll")) {
+            opts.game_dll = iter.next() orelse return error.MissingGameDllPath;
         } else if (std.mem.eql(u8, arg, "--width")) {
             opts.extent.width = try std.fmt.parseUnsigned(u32, iter.next() orelse return error.MissingWidth, 10);
         } else if (std.mem.eql(u8, arg, "--height")) {
@@ -356,12 +360,37 @@ fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.m
     else
         try renderer.Scene.init(opts.scene, pipelines);
     defer pass.retire() catch {};
-    var ui_overlay: ?ui.demo_overlay.DemoOverlay = if (opts.ui_demo) blk: {
-        var ui_scratch = try core.memory.Arena.init(16 * 1024 * 1024);
-        defer ui_scratch.deinit() catch {};
-        break :blk try ui.demo_overlay.DemoOverlay.init(persistent, &ui_scratch, pipelines, opts.extent);
-    } else null;
+    var ui_scratch = try core.memory.Arena.init(16 * 1024 * 1024);
+    defer ui_scratch.deinit() catch {};
+    var ui_overlay: ?ui.demo_overlay.DemoOverlay = if (opts.ui_demo)
+        try ui.demo_overlay.DemoOverlay.init(persistent, &ui_scratch, pipelines, opts.extent)
+    else
+        null;
     defer if (ui_overlay) |overlay| overlay.retire();
+
+    var script_host = try engine.script.ScriptHost.init(persistent, 16 * 1024);
+    defer script_host.shutdown();
+    if (opts.game_dll) |dll_path| {
+        script_host.loadDll(dll_path, "zig-out/bin") catch |err| {
+            log.write(.err, .app, .{ .event = .script_load_failed, .reason = err });
+        };
+    }
+    var script_ticks: u64 = 0;
+    var dropped_files: u32 = 0;
+    var last_frame_ns: u64 = 16_666_667;
+    var last_cpu_ms: f64 = 0;
+    var live_vram_mb: f64 = 0;
+    if (rhi.memoryStats()) |mem| {
+        var total_bytes: u64 = 0;
+        for (mem.heaps[0..mem.heap_count]) |heap| {
+            if (heap.device_local) total_bytes += heap.occupied_bytes;
+        }
+        live_vram_mb = @as(f64, @floatFromInt(total_bytes)) / (1024.0 * 1024.0);
+    } else |_| {}
+    const scene_label: []const u8 = if (opts.scene == .model and opts.models.len > 0)
+        std.fs.path.basename(opts.models[0].path)
+    else
+        @tagName(opts.scene);
 
     var graph: renderer.FrameGraph = .{};
     defer graph.retire() catch {};
@@ -371,7 +400,7 @@ fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.m
     graph.graph.async_compute = if (opts.scene == .graph10 and opts.rg_async == .auto) .off else opts.rg_async;
     graph.graph.aliasing = !opts.rg_no_alias;
     graph.graph.paranoid = opts.rg_paranoid;
-    var gpu_timings: ?rg.GpuTimings = if (opts.metrics_out != null) try .init(allocator, core.metrics.default_capacity) else null;
+    var gpu_timings: ?rg.GpuTimings = if (opts.metrics_out != null or opts.ui_demo) try .init(allocator, core.metrics.default_capacity) else null;
     defer if (gpu_timings) |*timings| timings.deinit(allocator);
     if (gpu_timings) |*timings| graph.graph.timings = timings;
     var offscreen: ?headless.Offscreen = if (opts.headless) try .init(opts.extent) else null;
@@ -436,16 +465,71 @@ fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.m
                 view.camera = fly.camera;
                 updateViewer(&view, &packet.sample);
             }
-            if (opts.scene.isPbr()) {
-                view.delta_seconds = if (opts.headless) 1.0 / 60.0 else @min(@as(f32, @floatFromInt(elapsed_ns)) / ns_per_second, 0.25);
-                pass.updateView(view);
-            }
             const step = advanceSimulation(remainder, elapsed_ns, opts.sim_hz);
             remainder = step.remainder;
             {
                 const sim_zone = profiler.zone("Simulation");
                 defer sim_zone.end();
-                for (0..step.count) |_| simulate(sim_step_seconds);
+                for (0..step.count) |_| {
+                    simulate(sim_step_seconds);
+                    if (ui_overlay == null or ui_overlay.?.playing) {
+                        script_host.fixedUpdate(@floatCast(sim_step_seconds));
+                        script_ticks += 1;
+                    }
+                }
+                if (ui_overlay == null or ui_overlay.?.playing) {
+                    script_host.update(@as(f32, @floatCast(@as(f64, @floatFromInt(elapsed_ns)) / ns_per_second)));
+                }
+            }
+            if (ui_overlay) |*overlay| {
+                if (window) |win| {
+                    var drop_path_buf: [platform.drop.max_path_bytes]u8 = undefined;
+                    while (win.popDroppedFile(&drop_path_buf)) |dropped| {
+                        ui_scratch.reset();
+                        _ = ui.drop_bridge.handleDroppedPath(
+                            &overlay.doc,
+                            &ui_scratch,
+                            .none,
+                            dropped.path,
+                            .{ dropped.x, dropped.y },
+                            ui.model.invalid_slot,
+                            .{ 256, 256 },
+                        ) catch {};
+                        dropped_files += 1;
+                    }
+                }
+                const rg_stats = graph.stats();
+                const fps_val = if (last_frame_ns > 0) @as(f64, ns_per_second) / @as(f64, @floatFromInt(last_frame_ns)) else 0.0;
+                const live_gpu_ms = if (gpu_timings) |*t| (if (t.summarizeFrames()) |fs| fs.p50_ms else 0.0) else 0.0;
+                const ui_extent: rhi.Extent2D = if (window) |win| blk: {
+                    const cs = win.clientSize();
+                    break :blk .{ .width = cs.width, .height = cs.height };
+                } else opts.extent;
+                overlay.update(
+                    ui_extent,
+                    &view,
+                    &graph,
+                    .{
+                        .scene_name = scene_label,
+                        .fps = fps_val,
+                        .cpu_ms = last_cpu_ms,
+                        .gpu_ms = live_gpu_ms,
+                        .vram_mb = live_vram_mb,
+                        .rg_hits = rg_stats.hits,
+                        .rg_misses = rg_stats.misses,
+                        .rg_aliasing = graph.graph.aliasing,
+                        .rg_async = graph.graph.async_compute,
+                        .script_ticks = script_ticks,
+                        .script_reloads = script_host.reload_count,
+                        .script_dll_loaded = script_host.dll != null,
+                        .dropped_files = dropped_files,
+                        .frame_index = drawn,
+                    },
+                );
+            }
+            if (opts.scene.isPbr()) {
+                view.delta_seconds = if (opts.headless) 1.0 / 60.0 else @min(@as(f32, @floatFromInt(elapsed_ns)) / ns_per_second, 0.25);
+                pass.updateView(view);
             }
             {
                 const render_zone = profiler.zone("Render");
@@ -471,6 +555,8 @@ fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.m
         };
         profiler.frameMark();
         const frame_ns = platform.time.ticksToNs(platform.time.now() - start);
+        last_frame_ns = frame_ns;
+        last_cpu_ms = @as(f64, @floatFromInt(frame_ns)) / 1_000_000.0;
         const allocations = counting.allocationCount() -% allocations_before;
         metrics.record(frame_ns, allocations);
         if (opts.check_zero_alloc and allocations != 0) {

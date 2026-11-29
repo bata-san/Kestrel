@@ -11,10 +11,10 @@ pub const atlas_width: u32 = 512;
 pub const atlas_height: u32 = 512;
 pub const first_char: u8 = 32;
 pub const char_count: usize = 95; // ASCII 32..126
-pub const baked_pixel_height: f32 = 28.0;
+pub const baked_pixel_height: f32 = 30.0;
 
-/// GPU-backed antialiased TrueType font atlas rasterized via `stb_truetype`
-/// (loads Windows Segoe UI / Arial, falling back to a crisp procedural bitmap if absent).
+/// GPU-backed antialiased TrueType font atlas rasterized via `stb_truetype`.
+/// Prioritizes bundled IBM Plex Sans JP (`assets/fonts/IBMPlexSansJP-Regular.ttf`, OFL-1.1).
 pub const FontAtlas = struct {
     texture: rhi.Texture,
     view: rhi.TextureView,
@@ -33,9 +33,10 @@ pub const FontAtlas = struct {
 
         var baked: [char_count]stbtt.stbtt_bakedchar = std.mem.zeroes([char_count]stbtt.stbtt_bakedchar);
         const font_paths = [_][]const u8{
+            "assets/fonts/IBMPlexSansJP-Regular.ttf",
+            "assets\\fonts\\IBMPlexSansJP-Regular.ttf",
             "C:\\Windows\\Fonts\\segoeui.ttf",
             "C:\\Windows\\Fonts\\arial.ttf",
-            "C:\\Windows\\Fonts\\consola.ttf",
         };
 
         var loaded_ttf = false;
@@ -64,8 +65,6 @@ pub const FontAtlas = struct {
             }
         }
 
-        // Convert R8 alpha into white premultiply-ready RGBA8 (255, 255, 255, alpha)
-        // so bilinear filtering on the GPU never bleeds dark fringes around glyphs.
         const rgba = try scratch.allocSlice(u8, atlas_width * atlas_height * 4);
         for (0..atlas_width * atlas_height) |i| {
             rgba[i * 4 + 0] = 255;
@@ -79,7 +78,7 @@ pub const FontAtlas = struct {
             .height = atlas_height,
             .format = .rgba8_unorm,
             .usage = .{ .sampled = true, .transfer_dst = true },
-            .name = "UI font atlas",
+            .name = "UI font atlas (IBM Plex Sans JP)",
         });
         errdefer rhi.destroyTexture(tex) catch {};
 
@@ -108,7 +107,7 @@ pub const FontAtlas = struct {
             .view = view,
             .tex_slot = tex_slot,
             .texture_index = tex_idx,
-            // Pre-registered bindless linear clamp sampler in descriptor_sets.zig
+            // Pre-registered bindless linear + clamp-to-edge sampler in descriptor_sets.zig
             .sampler_index = 2,
             .baked = baked,
             .is_truetype = loaded_ttf,
@@ -116,12 +115,11 @@ pub const FontAtlas = struct {
     }
 
     pub fn retire(self: FontAtlas) void {
-
+        rhi.retireBinding(self.tex_slot) catch {};
         rhi.destroyTextureView(self.view) catch {};
         rhi.destroyTexture(self.texture) catch {};
     }
 
-    /// Emits crisp antialiased glyph quads into `out` (kind == 3) for single-draw-call rendering.
     pub fn appendText(
         self: *const FontAtlas,
         out: []model.UiSdfInstance,

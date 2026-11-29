@@ -128,6 +128,7 @@ pub fn build(b: *std.Build) void {
     b.installFile("src/platform/third_party/xxhash/LICENSE", "licenses/xxhash.txt");
     b.installFile("src/platform/third_party/nanosvg/LICENSE.txt", "licenses/nanosvg.txt");
     b.installFile("src/platform/third_party/earcut/LICENSE", "licenses/earcut.txt");
+    b.installFile("assets/fonts/OFL.txt", "licenses/ibm-plex-sans-jp-ofl.txt");
 
     const game_dll_mod = b.createModule(.{
         .root_source_file = b.path("src/game/root.zig"),
