@@ -321,7 +321,7 @@ float3 rtShadeHit(
         albedo *= rtSampleMapLod(surf.base_map, uv, hitLod).rgb;
 
     float rough = surf.roughness;
-    float metal = surf.metallic;
+    float metal = surf.metalliclic;
     if (surf.mr_map.image != 0xffffffff)
     {
         float4 mr = rtSampleMapLod(surf.mr_map, uv, hitLod);
@@ -446,6 +446,110 @@ float rtTraceShadow(SceneStreams* streams, float3 origin, float3 dir, float tMin
     }
     return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0.0 : 1.0;
 }
+
+#if USE_RAY_QUERY && !TRANSPARENT_PASS
+// Physical refractive caustics & Beer-Lambert colored transmission for sunlight passing
+// through thick dielectric volumes (TLAS mask 0x04). Returns float3(1.0) if no glass is hit.
+float3 rtTraceSunCaustics(SceneStreams* streams, float3 worldPos, float3 geomN, float3 sunDir)
+{
+    const float bias = 0.002;
+    RayDesc ray;
+    ray.Origin = worldPos + geomN * bias;
+    ray.TMin = bias;
+    ray.Direction = sunDir;
+    ray.TMax = 40.0;
+
+    // 1. Find closest glass entry interface along sunDir (mask 0x04 = thick transmissive glass)
+    RayQuery<RAY_FLAG_NONE> qIn;
+    qIn.TraceRayInline(sceneTlas, RAY_FLAG_NONE, 0x04u, ray);
+    while (qIn.Proceed())
+    {
+        if (qIn.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
+        {
+            if (rtAlphaTest(streams, qIn.CandidateInstanceID(), qIn.CandidatePrimitiveIndex(), qIn.CandidateTriangleBarycentrics()))
+                qIn.CommitNonOpaqueTriangleHit();
+        }
+    }
+    if (qIn.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return float3(1.0);
+
+    uint hitId = qIn.CommittedInstanceID();
+    if (hitId >= streams->rt_instance_count) return float3(1.0);
+    RtInstance hit = streams->rt_instances[hitId];
+    Surface surf = streams->surfaces[hit.material_id];
+    float transmission = saturate(surf.transmission) * (1.0 - saturate(surf.metallic));
+    if (transmission <= 0.01) return float3(1.0);
+
+    float ior = max(surf.ior, 1.05);
+    Placement placement = streams->placements[hit.placement_id];
+    uint tri = hit.first_index + qIn.CommittedPrimitiveIndex() * 3;
+    uint i0 = streams->indices[tri] + hit.vertex_base;
+    uint i1 = streams->indices[tri + 1] + hit.vertex_base;
+    uint i2 = streams->indices[tri + 2] + hit.vertex_base;
+    float2 b = qIn.CommittedTriangleBarycentrics();
+    float3 localNIn = rtLoadVec3(streams->normals, i0) * (1.0 - b.x - b.y)
+        + rtLoadVec3(streams->normals, i1) * b.x + rtLoadVec3(streams->normals, i2) * b.y;
+    float3 nIn = normalize(applyMatrix(placement.normal, float4(localNIn, 0.0)).xyz);
+    if (dot(nIn, sunDir) > 0.0) nIn = -nIn;
+
+    float tIn = qIn.CommittedRayT();
+    float3 entryPos = ray.Origin + sunDir * tIn;
+    float cosIn = saturate(-dot(nIn, sunDir));
+    float tEntry = 1.0 - fresnelDielectric(cosIn, 1.0, ior);
+
+    // 2. Find exit interface of the same glass volume to measure optical path & lens curvature
+    float path = max(surf.thickness, 0.01);
+    float3 nOut = -nIn;
+    RayDesc rayOut;
+    rayOut.Origin = entryPos + sunDir * 0.002;
+    rayOut.TMin = 0.001;
+    rayOut.Direction = sunDir;
+    rayOut.TMax = max(0.05, path * 6.0);
+
+    RayQuery<RAY_FLAG_NONE> qOut;
+    qOut.TraceRayInline(sceneTlas, RAY_FLAG_NONE, 0x04u, rayOut);
+    while (qOut.Proceed())
+    {
+        if (qOut.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE) continue;
+        uint cid = qOut.CandidateInstanceID();
+        if (cid >= streams->rt_instance_count) continue;
+        RtInstance cand = streams->rt_instances[cid];
+        if (cand.placement_id == hit.placement_id && cand.material_id == hit.material_id &&
+            rtAlphaTest(streams, cid, qOut.CandidatePrimitiveIndex(), qOut.CandidateTriangleBarycentrics()))
+            qOut.CommitNonOpaqueTriangleHit();
+    }
+    if (qOut.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+    {
+        path = qOut.CommittedRayT() + 0.002;
+        uint otri = hit.first_index + qOut.CommittedPrimitiveIndex() * 3;
+        uint oi0 = streams->indices[otri] + hit.vertex_base;
+        uint oi1 = streams->indices[otri + 1] + hit.vertex_base;
+        uint oi2 = streams->indices[otri + 2] + hit.vertex_base;
+        float2 ob = qOut.CommittedTriangleBarycentrics();
+        float3 localNOut = rtLoadVec3(streams->normals, oi0) * (1.0 - ob.x - ob.y)
+            + rtLoadVec3(streams->normals, oi1) * ob.x + rtLoadVec3(streams->normals, oi2) * ob.y;
+        nOut = normalize(applyMatrix(placement.normal, float4(localNOut, 0.0)).xyz);
+        if (dot(nOut, sunDir) < 0.0) nOut = -nOut;
+    }
+
+    float cosOut = saturate(dot(nOut, sunDir));
+    float tExit = 1.0 - fresnelDielectric(cosOut, ior, 1.0);
+
+    // Beer-Lambert volume absorption + thin tint fallback
+    float3 absorb = surf.attenuation.w > 0.0
+        ? volumeAttenuation(surf.attenuation, path)
+        : lerp(surf.thin_transmission_tint.rgb, saturate(surf.base.rgb), surf.thin_transmission_tint.w);
+
+    // Energy-conserving refractive lens caustic focusing:
+    // Curved opposing faces focus light into a bright core while darkening grazing Fresnel rims;
+    // flat panes transmit smoothly without artificial hotspots.
+    float curvature = saturate(1.0 - abs(dot(nIn, nOut))) * 0.5 + saturate(-dot(nIn, nOut)) * 0.5;
+    float alignment = cosIn * cosOut;
+    float rimShadow = lerp(0.18, 1.0, pow(alignment, 1.25));
+    float focalGain = 1.0 + curvature * pow(alignment, 3.0) * (ior - 1.0) * 3.2;
+    float3 caustic = max(absorb * (tEntry * tExit * rimShadow * focalGain), float3(0.04));
+    return lerp(float3(1.0), caustic, transmission);
+}
+#endif
 
 #if USE_RAY_QUERY && TRANSPARENT_PASS
 // Find the exit of the same authored volume. The ordinary opaque ray
