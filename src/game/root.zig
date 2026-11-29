@@ -1,6 +1,7 @@
 //! Sample hot-reloadable Kestrel game/script DLL (`zig build game-dll`).
 //! State lives exclusively in the engine's persistent Arena (`host.state_memory`),
-//! so rebuilding and reloading `kestrel_game.dll` preserves live gameplay and UI state.
+//! so rebuilding and reloading `kestrel_game.dll` preserves live gameplay state
+//! while driving real ECS GameObjects via the C-ABI `HostApi`.
 
 const engine = @import("engine");
 const script = engine.script;
@@ -33,6 +34,18 @@ fn gameFixedUpdate(host: *const script.HostApi, dt: f32) callconv(.c) void {
     const s = getState(host);
     s.fixed_ticks += 1;
     s.elapsed_sec += dt;
+
+    // Drive the live "Game Manager" ECS GameObject along a smooth figure-8 orbit
+    const target_name = "Game Manager";
+    const go = host.find_game_object(host.host_ctx, target_name.ptr, target_name.len);
+    if (go != 0) {
+        var pos: script.Vec3C = .{
+            .x = @sin(s.elapsed_sec * 0.9) * 2.0,
+            .y = 1.0 + @cos(s.elapsed_sec * 1.8) * 0.25,
+            .z = @cos(s.elapsed_sec * 0.9) * 2.0,
+        };
+        _ = host.set_position(host.host_ctx, go, &pos);
+    }
 }
 
 fn gameUpdate(_: *const script.HostApi, _: f32) callconv(.c) void {}
@@ -41,7 +54,6 @@ fn gameOnSignal(host: *const script.HostApi, sig: *const script.Signal) callconv
     const s = getState(host);
     s.active_ui_state = sig.signal_id;
 
-    // Echo confirmation back to the UI StateMachine / Timeline node.
     const reply: script.Signal = .{
         .target_node = sig.target_node,
         .signal_id = sig.signal_id,

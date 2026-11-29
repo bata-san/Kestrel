@@ -13,7 +13,6 @@ pub const icons = @import("icons.zig");
 pub const dock = @import("dock.zig");
 pub const widgets = @import("widgets.zig");
 pub const editor = @import("editor/editor.zig");
-pub const scene_world = @import("editor/scene_world.zig");
 pub const filesystem = @import("editor/filesystem.zig");
 pub const log_console = @import("editor/log_console.zig");
 pub const render_pass = @import("render_pass.zig");
@@ -29,7 +28,6 @@ pub const EditorChrome = theme.EditorChrome;
 test {
     _ = render_pass;
     _ = dock;
-    _ = scene_world;
 }
 
 test "unified board-to-runtime promotion, frustum culling, and hit-testing" {

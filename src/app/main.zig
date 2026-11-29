@@ -374,6 +374,7 @@ fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.m
 
     var script_host = try engine.script.ScriptHost.init(persistent, 16 * 1024);
     defer script_host.shutdown();
+    if (ui_overlay) |*ov| script_host.attachRuntime(&ov.runtime);
     if (opts.game_dll) |dll_path| {
         script_host.loadDll(dll_path, "zig-out/bin") catch |err| {
             log.write(.err, .app, .{ .event = .script_load_failed, .reason = err });
@@ -475,11 +476,12 @@ fn runFrames(opts: Options, window: ?platform.window.Window, persistent: *core.m
                         ov.step_requested = false;
                         break :blk true;
                     }
-                    break :blk ov.playing;
+                    break :blk ov.runtime.mode == .play;
                 } else true;
                 for (0..step.count) |_| {
                     simulate(sim_step_seconds);
                     if (run_sim) {
+                        if (ui_overlay) |*ov| ov.runtime.fixedUpdate(@floatCast(sim_step_seconds));
                         script_host.fixedUpdate(@floatCast(sim_step_seconds));
                         script_ticks += 1;
                     }
