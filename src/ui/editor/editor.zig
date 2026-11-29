@@ -271,7 +271,7 @@ pub const KestrelEditor = struct {
         self.clay_ctx.beginLayout(.{ w, h }, input, dt);
 
         // =====================================================================
-        // Root Declarative Clay Flexbox Tree
+        // Authentic Blender 4.x Non-Overlapping Rounded Area Layout (Clay v0.14)
         // =====================================================================
         self.clay_ctx.open(clay_ui.idStr("EditorRoot"), .{
             .layout = .{
@@ -280,47 +280,48 @@ pub const KestrelEditor = struct {
             },
         });
 
-        // 1. Top Toolbar (38px)
+        // 1. Blender Topbar (28px)
         self.buildTopBar(snap);
 
-        // 2. Main Workspace Row (Left+Center+Bottom | Right Inspector)
+        // 2. Main Tiled Workspace Row (Left: Viewport + Bottom Dock | Right: Outliner + Properties)
         self.clay_ctx.open(clay_ui.idStr("WorkspaceRow"), .{
             .layout = .{
                 .sizing = .{ .width = clay_ui.sizingGrow(0, 0), .height = clay_ui.sizingGrow(0, 0) },
+                .padding = .{ .left = 3, .right = 3, .top = 3, .bottom = 3 },
                 .layoutDirection = @intCast(c.CLAY_LEFT_TO_RIGHT),
             },
         });
 
-        // 2A. Left + Center + Bottom Column
+        // 2A. Left Main Column: 3D Viewport Area + Bottom Timeline/Assets Area
         self.clay_ctx.open(clay_ui.idStr("MainLeftCol"), .{
             .layout = .{
                 .sizing = .{ .width = clay_ui.sizingGrow(0, 0), .height = clay_ui.sizingGrow(0, 0) },
                 .layoutDirection = @intCast(c.CLAY_TOP_TO_BOTTOM),
             },
         });
-
-        // 2A-1. Upper Row: Hierarchy | Splitter | 3D Viewport
-        self.clay_ctx.open(clay_ui.idStr("UpperRow"), .{
-            .layout = .{
-                .sizing = .{ .width = clay_ui.sizingGrow(0, 0), .height = clay_ui.sizingGrow(0, 0) },
-                .layoutDirection = @intCast(c.CLAY_LEFT_TO_RIGHT),
-            },
-        });
-        self.buildHierarchy(w);
-        self.clay_ctx.splitterV(clay_ui.idStr("SplitLeft"), &self.layout.left_w, 200.0, w * 0.32, false);
         self.buildViewportChrome(view, snap);
-        self.clay_ctx.close(); // UpperRow
-
-        // 2A-2. Horizontal Splitter + Bottom Dock
         self.clay_ctx.splitterH(clay_ui.idStr("SplitBottom"), &self.layout.bottom_h, 130.0, h * 0.45, true);
         self.buildBottomDock(view, graph, snap);
         self.clay_ctx.close(); // MainLeftCol
 
-        // 2B. Right Splitter + Full-Height Inspector Dock
-        self.clay_ctx.splitterV(clay_ui.idStr("SplitRight"), &self.layout.right_w, 260.0, w * 0.35, true);
+        // 2B. Right Splitter + Classic Blender Right Stack (Top: Outliner | Bottom: Properties)
+        self.clay_ctx.splitterV(clay_ui.idStr("SplitRight"), &self.layout.right_w, 270.0, w * 0.36, true);
+        self.clay_ctx.open(clay_ui.idStr("RightStack"), .{
+            .layout = .{
+                .sizing = .{ .width = clay_ui.sizingGrow(0, 0), .height = clay_ui.sizingGrow(0, 0) },
+                .childGap = 3,
+                .layoutDirection = @intCast(c.CLAY_TOP_TO_BOTTOM),
+            },
+        });
+        self.buildHierarchy(w);
         self.buildRightDock(view, graph, snap);
+        self.clay_ctx.close(); // RightStack
 
         self.clay_ctx.close(); // WorkspaceRow
+
+        // 3. Blender Bottom Status Bar (22px)
+        self.buildStatusBar(snap);
+
         self.clay_ctx.close(); // EditorRoot
 
         // Push authoritative ECS Light / Volume / Camera components to the Vulkan renderer View
@@ -483,14 +484,15 @@ pub const KestrelEditor = struct {
     // =========================================================================
     fn buildHierarchy(self: *KestrelEditor, viewport_w: f32) void {
         const ui = &self.clay_ctx;
-        const left_w = std.math.clamp(self.layout.left_w, 200.0, viewport_w * 0.32);
+        _ = viewport_w;
 
         ui.open(clay_ui.idStr("HierarchyDock"), .{
             .layout = .{
-                .sizing = .{ .width = clay_ui.sizingFixed(left_w), .height = clay_ui.sizingGrow(0, 0) },
+                .sizing = .{ .width = clay_ui.sizingGrow(0, 0), .height = clay_ui.sizingFixed(225) },
                 .layoutDirection = @intCast(c.CLAY_TOP_TO_BOTTOM),
             },
             .backgroundColor = clay_ui.color(Colors.bg_1),
+            .cornerRadius = clay_ui.radiusAll(5),
             .clip = .{ .horizontal = true, .vertical = true },
         });
 
@@ -770,6 +772,7 @@ pub const KestrelEditor = struct {
                 .layoutDirection = @intCast(c.CLAY_TOP_TO_BOTTOM),
             },
             .backgroundColor = clay_ui.color(Colors.bg_1),
+            .cornerRadius = clay_ui.radiusAll(5),
             .clip = .{ .horizontal = true, .vertical = true },
         });
 
@@ -1012,6 +1015,7 @@ pub const KestrelEditor = struct {
                 .layoutDirection = @intCast(c.CLAY_TOP_TO_BOTTOM),
             },
             .backgroundColor = clay_ui.color(Colors.bg_1),
+            .cornerRadius = clay_ui.radiusAll(5),
             .clip = .{ .horizontal = true, .vertical = true },
         });
 
@@ -1269,6 +1273,33 @@ pub const KestrelEditor = struct {
         ui.text(ui.fmt("Upscaler: {s} ({s})", .{ @tagName(view.upscaler), @tagName(view.upscaler_quality) }), 11, Colors.text_mid);
         ui.text(ui.fmt("Ray Tracing Mode: {s}", .{@tagName(view.rt_mode)}), 11, Colors.text_mid);
         ui.text(ui.fmt("Clay Render Commands: {d}", .{self.clay_ctx.last_command_count}), 11, Colors.text_mid);
+    }
+
+    fn buildStatusBar(self: *KestrelEditor, snap: LiveSnapshot) void {
+        const ui = &self.clay_ctx;
+        ui.open(clay_ui.idStr("StatusBar"), .{
+            .layout = .{
+                .sizing = .{ .width = clay_ui.sizingGrow(0, 0), .height = clay_ui.sizingFixed(22) },
+                .padding = clay_ui.padXY(10, 0),
+                .childGap = 12,
+                .childAlignment = .{ .y = @intCast(c.CLAY_ALIGN_Y_CENTER) },
+                .layoutDirection = @intCast(c.CLAY_LEFT_TO_RIGHT),
+            },
+            .backgroundColor = clay_ui.color(Colors.bg_0),
+            .border = .{ .color = clay_ui.color(Colors.bg_gutter), .width = .{ .top = 1 } },
+        });
+        ui.text("LMB: Select   MMB: Orbit   Shift+MMB: Pan   Wheel: Zoom", 10, Colors.text_lo);
+        ui.spacer();
+        ui.text(ui.fmt("Objects: {d} ({d} arch)  |  GPU Sync: {d}  |  Jolt: {d}  |  {d:.0} fps  |  VRAM: {d:.0} MB  |  Clay: {d}", .{
+            self.runtime.entityCount(),
+            self.runtime.archetypeCount(),
+            self.runtime.synced_mesh_count,
+            self.runtime.physics_body_count,
+            snap.fps,
+            snap.vram_mb,
+            self.clay_ctx.last_command_count,
+        }), 10, Colors.text_mid);
+        ui.close();
     }
 
     // =========================================================================
