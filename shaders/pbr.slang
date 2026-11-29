@@ -767,6 +767,10 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
 
     // Exact physical CIE/Hillaire direct solar irradiance (environment[9].rgb) with CSM + contact + micro shadow.
     float3 sunIncident = environment[9].rgb * (visibility * contactShadow * microShadow);
+#if USE_RAY_QUERY && !TRANSPARENT_PASS
+    if (visibility > 0.01 && dot(geometricNormal, frame->sun) > 0.0)
+        sunIncident *= rtTraceSunCaustics(push.streams, input.world, geometricNormal, frame->sun);
+#endif
     result += directBrdf(sunIncident, frame->sun, n, v, nv, rough, a2, f0, diffuse, compensation);
     // Thin-leaf backlit translucency (SSS) for alpha-cutout foliage.
     if (surface.alpha == 1 && metal < 0.1)
@@ -796,9 +800,11 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
     {
         // Geometric coverage still controls fixed-function alpha blending.
         // Optical transmission is an energy mix inside the covered fragment.
-        float nvGlass = saturate(dot(geometricNormal, v));
+        float3 glassN = dot(n, v) >= 0.0 ? n : -n;
+        float nvGlass = saturate(dot(glassN, v));
         float ior = surface.ior;
-        float fresnel = ior == 0.0 ? 1.0 : fresnelDielectric(nvGlass, 1.0, ior);
+        float safeIor = max(ior, 1.0);
+        float fresnel = ior == 0.0 ? 1.0 : fresnelDielectric(nvGlass, 1.0, safeIor);
         float3 reflected = indirectSpecRadiance;
 #if USE_RAY_QUERY
         float rayWeight = 1.0 - smoothstep(0.10, 0.42, rough);
@@ -806,7 +812,7 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
         if (rayWeight > 0.0 && fresnel > 0.0)
         {
             bool hit;
-            float3 ray = reflect(-v, n);
+            float3 ray = reflect(-v, glassN);
             float3 spec = rtTraceReflection(frame, push.streams, shadowSlots, input.world + geometricNormal * 0.008, ray, 0.015, 55.0, rough, hit);
             reflected = lerp(reflected, spec, rayWeight);
         }
@@ -825,9 +831,10 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
                 // Convert the separation between parallel local planes to
                 // world units. This also handles nonuniform model scale.
                 Matrix model = push.streams->placements[push.instance_id].world;
-                float3 localPlaneNormal = float3(dot(geometricNormal, model.c0.xyz), dot(geometricNormal, model.c1.xyz), dot(geometricNormal, model.c2.xyz));
-                internalRay = refract(-v, geometricNormal, rcp(ior));
-                path = thickness * length(localPlaneNormal) / max(0.15, -dot(geometricNormal, internalRay));
+                float3 localPlaneNormal = float3(dot(glassN, model.c0.xyz), dot(glassN, model.c1.xyz), dot(glassN, model.c2.xyz));
+                internalRay = refract(-v, glassN, rcp(safeIor));
+                if (dot(internalRay, internalRay) < 1e-6) internalRay = -v;
+                path = thickness * length(localPlaneNormal) / max(0.15, -dot(glassN, internalRay));
             }
             float3 background = sampleTransmissionBackdrop(frame, input.clip.xy, input.world, v, internalRay, path, rough);
             float4 thinTint = surface.thin_transmission_tint;
@@ -839,21 +846,23 @@ float4 sceneFragment(Varying input, bool front : SV_IsFrontFace) : SV_Target
                 float3 exitNormal;
                 if (rtVolumeExit(push.streams, push.instance_id, push.material_id, input.world, internalRay, max(0.05, path * 4.0), exitPath, exitNormal))
                 {
-                    float3 exitRay = refract(internalRay, exitNormal, ior);
-                    float exitWeight = 1.0 - fresnelDielectric(saturate(dot(exitNormal, -internalRay)), ior, 1.0);
+                    float3 exitPos = input.world + internalRay * exitPath;
+                    float3 exitRay = refract(internalRay, exitNormal, safeIor);
+                    float exitWeight = 1.0 - fresnelDielectric(saturate(dot(exitNormal, -internalRay)), safeIor, 1.0);
+                    bool tirHit;
+                    float3 tirDir = reflect(internalRay, exitNormal);
+                    float3 internalRefl = rtTraceReflection(frame, push.streams, shadowSlots, exitPos + exitNormal * 0.002, tirDir, 0.001, 55.0, rough, tirHit);
+                    tint = volumeAttenuation(surface.attenuation, lerp(path, exitPath, rayWeight));
                     if (dot(exitRay, exitRay) > 1e-6 && exitWeight > 0.0)
                     {
                         bool hit;
-                        float3 exitPos = input.world + internalRay * exitPath;
                         float3 traced = rtTraceReflection(frame, push.streams, shadowSlots, exitPos + exitRay * 0.002, exitRay, 0.001, 55.0, rough, hit);
-                        background = lerp(background, lerp(reflected, traced, exitWeight), rayWeight);
-                        tint = volumeAttenuation(surface.attenuation, lerp(path, exitPath, rayWeight));
+                        background = lerp(background, lerp(internalRefl, traced, exitWeight), rayWeight);
                     }
                     else
                     {
-                        // Approximate total internal reflection with one
-                        // reflected contribution at the exit interface.
-                        background = lerp(background, reflected, rayWeight);
+                        // True internal reflection at the exit interface (TIR).
+                        background = lerp(background, internalRefl, rayWeight);
                     }
                 }
             }
